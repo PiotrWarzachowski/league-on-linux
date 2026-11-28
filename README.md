@@ -71,7 +71,7 @@ For comparison, the same 3440×1440 machine reported 200–240 FPS on Windows. T
 
 Installs dependencies, configures the build environment and compiles Darling-LoL. Requires at least **50 GiB** of disk space in total; a previous build/prefix already on disk counts toward it only when it is on the same filesystem as the checkout.
 
-Supported distributions: Fedora 44+, Arch Linux, Debian 14+, Ubuntu 26.04+. Hosts outside this list (for example Ubuntu 24.04 and its derivatives) can still install through a Fedora Toolbox container with `--toolbox`.
+Supported distributions: Fedora 44+, Arch Linux (including Artix), Debian 14+, Ubuntu 26.04+. Hosts outside this list (for example Ubuntu 24.04 and its derivatives) can still install through a Fedora Toolbox container with `--toolbox`.
 
 ```bash
 git clone https://github.com/PiotrWarzachowski/league-on-linux
