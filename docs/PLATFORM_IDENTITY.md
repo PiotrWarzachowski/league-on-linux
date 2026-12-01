@@ -426,6 +426,15 @@ no devices, volumes or data.
   loopback and point-to-point links. A link-local address carries its scope in
   `sin6_addr` bytes 2-3, the KAME way, which `getifaddrs` moves to
   `sin6_scope_id`.
+- Socket calls report macOS errno values (`EINPROGRESS` 36, `ECONNREFUSED`
+  61, `EPIPE` 32 from a refused non-blocking connect). One kernel difference
+  remains: macOS silently drops a TCP connection attempt to a port that is
+  bound but not yet listening, so the connect stays pending, while Linux
+  refuses it at once. The League client therefore logs about 90 fast
+  `SSL_ERROR_SYSCALL` retries in the guest, instead of about 9 `select() timed
+  out after 500ms` lines, before its backend starts listening; it connects
+  either way. The `errno is 22` in those lines is read after logging, not
+  from the socket.
 - Network interfaces have macOS names. `getifaddrs`,
   `if_nametoindex`/`if_indextoname`, `NET_RT_IFLIST`/`NET_RT_IFLIST2`,
   `SIOCGIFCONF`, the interface ioctls that take a name, the routing socket's
