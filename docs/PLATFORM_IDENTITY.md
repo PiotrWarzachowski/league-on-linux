@@ -374,6 +374,31 @@ does (measured on the reference Mac, 2026-11-26):
   macOS 15.5, which the Riot crash handler and CEF read.
 - The NIS domain is `kern.nisdomainname`, empty as on macOS; Darling listed
   it as `kern.domainname` with Linux's unset value `(none)`.
+- `sysctl` follows an Intel Mac on macOS 15.5 (`kern_mib.c` for x86_64):
+  string keys use format `A`; `hw.memsize`, `hw.pagesize` and the cache,
+  frequency and timebase sizes are 64-bit; the int-sized `*_compat` keys,
+  `hw.machine`, `hw.model` and `hw.vectorunit` are masked, so `sysctl -a` does
+  not list them while lookups by name or number still work. `hw.activecpu`
+  has the `HW_AVAILCPU` number and `hw.cputhreadtype` exists only with SMT.
+  `hw.cpufrequency_min`/`_max` equal `hw.cpufrequency`, the bus clock is
+  100 MHz and the timebase 1 GHz, with one performance level, `hw.perflevel0`
+  ("Standard"). The `machdep.cpu.*` feature and leaf 7 words, signature and
+  the `mwait`, `thermal`, `xsave`, `arch_perf`, `cache`, `address_bits` and
+  `tsc_ccc` nodes come from the same compat `cpuid` transform the game sees;
+  `machdep.tsc.frequency` is the host's measured TSC rate, because guest
+  `rdtsc` runs at the host rate. A buffer that is too small gets `ENOMEM`, and
+  a 4-byte buffer receives an 8-byte number as an int when it fits.
+  `kern.sysv.*`, `kern.maxvnodes`, `kern.clockrate`, `kern.sched` (`clutch`)
+  and the AIO, workqueue, tty and POSIX semaphore limits report macOS 15.5's
+  values. `security.mac.*` and identifier keys (`kern.uuid`,
+  `kern.bootsessionuuid`) are not presented.
+- `KERN_PROCARGS2` returns argc, the executable path padded with NULs to
+  8 bytes, argv and, for the caller's own uid or root, the environment, as
+  XNU's `sysctl_procargsx()` does; `KERN_PROCARGS` adds the path after it.
+  argc counts exactly the arguments (Darling counted one extra, empty one, so
+  `ps -o args` ended in a space). Unlike macOS there are no `apple[]` strings,
+  and another uid's argv is visible without its environment, because Darling's
+  `ps` and `pgrep` have no sysmond to ask instead.
 
 ## Guest system view: /dev, mounts, tools and caches
 

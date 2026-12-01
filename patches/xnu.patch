@@ -3233,10 +3233,10 @@ index 7d5ef80..95c6232 100644
 +	[539] = sys_task_read_for_pid,
  };
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
-index f273989..d3b372f 100644
+index f273989..7cc2306 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
-@@ -9,13 +9,19 @@
+@@ -9,10 +9,16 @@
  #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
  #include <darling/emulation/linux_premigration/ext/sys/utsname.h>
  #include <darling/emulation/common/simple.h>
@@ -3244,6 +3244,7 @@ index f273989..d3b372f 100644
 +#include <darling/emulation/common/cpu_topology.h>
 +#include <darling/emulation/common/cpu_frequency.h>
  #include <darling/emulation/common/string.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_machdep.h>
  
  extern kern_return_t mach_port_deallocate(ipc_space_t task, mach_port_name_t name);
 -extern kern_return_t host_info(mach_port_name_t host, int itype, void* hinfo, mach_msg_type_number_t* count);
@@ -3253,11 +3254,7 @@ index f273989..d3b372f 100644
  
  /* Darling specific */
  enum {
-+	_HW_ACTIVECPU = 26, // hw.activecpu's OID in XNU; unused in this table before
- 	_HW_PHYSICAL_CPU = 1000,
- 	_HW_PHYSICAL_CPU_MAX,
- 	_HW_LOGICAL_CPU,
-@@ -24,10 +30,20 @@ enum {
+@@ -24,10 +30,39 @@ enum {
  	_HW_CPUSUBTYPE,
  	_HW_CPUTHREADTYPE,
  	_HW_64BITCAPABLE,
@@ -3272,6 +3269,25 @@ index f273989..d3b372f 100644
 +	/* darling-lol: OID_AUTO keys an Intel Mac on macOS 15.5 has */
 +	_HW_CACHELINESIZE,
 +	_HW_CPUFAMILY,
++	_HW_CPUSUBFAMILY,
++	_HW_PAGESIZE64,
++	_HW_PAGESIZE32,
++	_HW_BUSFREQUENCY,
++	_HW_BUSFREQUENCY_MIN,
++	_HW_BUSFREQUENCY_MAX,
++	_HW_CPUFREQUENCY_MIN,
++	_HW_CPUFREQUENCY_MAX,
++	_HW_L1ICACHESIZE,
++	_HW_L1DCACHESIZE,
++	_HW_TBFREQUENCY,
++	_HW_MEMSIZE_USABLE,
++	_HW_OSENVIRONMENT,
++	_HW_EPHEMERAL_STORAGE,
++	_HW_USE_RECOVERY_SECURITYD,
++	_HW_USE_KERNELMANAGERD,
++	_HW_SERIALDEBUGMODE,
++	_HW_NPERFLEVELS,
++	_HW_PERFLEVEL0,
  };
  
  static sysctl_handler(handle_availcpu);
@@ -3279,7 +3295,7 @@ index f273989..d3b372f 100644
  static sysctl_handler(handle_physicalcpu);
  static sysctl_handler(handle_physicalcpu_max);
  static sysctl_handler(handle_logicalcpu);
-@@ -39,11 +55,101 @@ static sysctl_handler(handle_cpusubtype);
+@@ -39,43 +74,324 @@ static sysctl_handler(handle_cpusubtype);
  static sysctl_handler(handle_cputhreadtype);
  static sysctl_handler(handle_cpu64bitcapable);
  static sysctl_handler(handle_machine);
@@ -3295,7 +3311,37 @@ index f273989..d3b372f 100644
 +static sysctl_handler(handle_cachelinesize);
 +static sysctl_handler(handle_cachelinesize_compat);
 +static sysctl_handler(handle_cpufamily);
-+
++static sysctl_handler(handle_cpusubfamily);
++static sysctl_handler(handle_pagesize64);
++static sysctl_handler(handle_pagesize32);
++static sysctl_handler(handle_busfrequency);
++static sysctl_handler(handle_busfrequency_compat);
++static sysctl_handler(handle_tbfrequency);
++static sysctl_handler(handle_tbfrequency_compat);
++static sysctl_handler(handle_l1icachesize);
++static sysctl_handler(handle_l1dcachesize);
++static sysctl_handler(handle_l1icachesize_compat);
++static sysctl_handler(handle_l1dcachesize_compat);
++static sysctl_handler(handle_l2cachesize_compat);
++static sysctl_handler(handle_l3cachesize_compat);
++static sysctl_handler(handle_vectorunit);
++static sysctl_handler(handle_memsize_usable);
++static sysctl_handler(handle_no_devicetree_property);
++static sysctl_handler(handle_use_kernelmanagerd);
++static sysctl_handler(handle_serialdebugmode);
++static sysctl_handler(handle_nperflevels);
++static sysctl_handler(handle_perflevel_physicalcpu);
++static sysctl_handler(handle_perflevel_physicalcpu_max);
++static sysctl_handler(handle_perflevel_logicalcpu);
++static sysctl_handler(handle_perflevel_logicalcpu_max);
++static sysctl_handler(handle_perflevel_l1icachesize);
++static sysctl_handler(handle_perflevel_l1dcachesize);
++static sysctl_handler(handle_perflevel_l2cachesize);
++static sysctl_handler(handle_perflevel_cpusperl2);
++static sysctl_handler(handle_perflevel_l3cachesize);
++static sysctl_handler(handle_perflevel_cpusperl3);
++static sysctl_handler(handle_perflevel_name);
+ 
 +static int compat_optional_feature(unsigned int leaf, int reg, int bit, unsigned int host_word)
 +{
 +	const struct darling_cpu_identity* id = darling_compat_cpu_identity();
@@ -3319,7 +3365,13 @@ index f273989..d3b372f 100644
 +	unsigned int regs[4];
 +	__asm__("cpuid" : "=a" (regs[0]), "=b" (regs[1]), "=c" (regs[2]), "=d" (regs[3]) : "0" (leaf), "2" (0));
 +	if (darling_compat_profile_enabled())
++	{
++		/* darling-lol: leaf 7 as the game's cpuid sees it (the i7-9750H's
++		 * Coffee Lake feature set, never a bit the host lacks) */
++		if (leaf == 7)
++			darling_sysctl_cpuid(7, 0, regs);
 +		value = compat_optional_feature(leaf, reg, bit, regs[reg]);
++	}
 +	else
 +		value = (regs[reg] >> bit) & 1;
 +#endif
@@ -3347,6 +3399,20 @@ index f273989..d3b372f 100644
 +optional_handler(bmi1, 7, 1, 3)
 +optional_handler(bmi2, 7, 1, 8)
 +optional_handler(avx512f, 7, 1, 16)
++/* darling-lol: the rest of XNU's x86 hw.optional keys (kern_mib.c): leaf 7
++ * EBX ERMS, HLE, RTM, ADX, MPX, SGX, AVX-512 CD/DQ/BW/VL/IFMA, ECX AVX512VBMI */
++optional_handler(enfstrg, 7, 1, 9)
++optional_handler(rtm, 7, 1, 11)
++optional_handler(hle, 7, 1, 4)
++optional_handler(adx, 7, 1, 19)
++optional_handler(mpx, 7, 1, 14)
++optional_handler(sgx, 7, 1, 2)
++optional_handler(avx512cd, 7, 1, 28)
++optional_handler(avx512dq, 7, 1, 17)
++optional_handler(avx512bw, 7, 1, 30)
++optional_handler(avx512vl, 7, 1, 31)
++optional_handler(avx512ifma, 7, 1, 21)
++optional_handler(avx512vbmi, 7, 2, 1)
 +
 +enum {
 +	_HW_OPTIONAL = 1100,
@@ -3371,36 +3437,114 @@ index f273989..d3b372f 100644
 +	{ .oid = 16, .type = CTLTYPE_INT, .exttype = "I", .name = "bmi2", .handler = handle_optional_bmi2 },
 +	{ .oid = 17, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512f", .handler = handle_optional_avx512f },
 +	{ .oid = 18, .type = CTLTYPE_INT, .exttype = "I", .name = "x86_64", .handler = handle_cpu64bitcapable },
++	{ .oid = 19, .type = CTLTYPE_INT, .exttype = "I", .name = "enfstrg", .handler = handle_optional_enfstrg },
++	{ .oid = 20, .type = CTLTYPE_INT, .exttype = "I", .name = "rtm", .handler = handle_optional_rtm },
++	{ .oid = 21, .type = CTLTYPE_INT, .exttype = "I", .name = "hle", .handler = handle_optional_hle },
++	{ .oid = 22, .type = CTLTYPE_INT, .exttype = "I", .name = "adx", .handler = handle_optional_adx },
++	{ .oid = 23, .type = CTLTYPE_INT, .exttype = "I", .name = "mpx", .handler = handle_optional_mpx },
++	{ .oid = 24, .type = CTLTYPE_INT, .exttype = "I", .name = "sgx", .handler = handle_optional_sgx },
++	{ .oid = 25, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512cd", .handler = handle_optional_avx512cd },
++	{ .oid = 26, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512dq", .handler = handle_optional_avx512dq },
++	{ .oid = 27, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512bw", .handler = handle_optional_avx512bw },
++	{ .oid = 28, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512vl", .handler = handle_optional_avx512vl },
++	{ .oid = 29, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512ifma", .handler = handle_optional_avx512ifma },
++	{ .oid = 30, .type = CTLTYPE_INT, .exttype = "I", .name = "avx512vbmi", .handler = handle_optional_avx512vbmi },
 +	{ .oid = -1 }
 +};
- 
++
++/* darling-lol: hw.perflevel0, the one performance level of an Intel Mac
++ * (hw.nperflevels 1; XNU's x86 cluster is named "Standard"). Apple silicon's
++ * hw.perflevel1 answers ENOENT on Intel and is left out. */
++static const struct known_sysctl sysctls_hw_perflevel0[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "physicalcpu", .handler = handle_perflevel_physicalcpu },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "physicalcpu_max", .handler = handle_perflevel_physicalcpu_max },
++	{ .oid = 1002, .type = CTLTYPE_INT, .exttype = "I", .name = "logicalcpu", .handler = handle_perflevel_logicalcpu },
++	{ .oid = 1003, .type = CTLTYPE_INT, .exttype = "I", .name = "logicalcpu_max", .handler = handle_perflevel_logicalcpu_max },
++	{ .oid = 1004, .type = CTLTYPE_INT, .exttype = "I", .name = "l1icachesize", .handler = handle_perflevel_l1icachesize },
++	{ .oid = 1005, .type = CTLTYPE_INT, .exttype = "I", .name = "l1dcachesize", .handler = handle_perflevel_l1dcachesize },
++	{ .oid = 1006, .type = CTLTYPE_INT, .exttype = "I", .name = "l2cachesize", .handler = handle_perflevel_l2cachesize },
++	{ .oid = 1007, .type = CTLTYPE_INT, .exttype = "I", .name = "cpusperl2", .handler = handle_perflevel_cpusperl2 },
++	{ .oid = 1008, .type = CTLTYPE_INT, .exttype = "I", .name = "l3cachesize", .handler = handle_perflevel_l3cachesize },
++	{ .oid = 1009, .type = CTLTYPE_INT, .exttype = "I", .name = "cpusperl3", .handler = handle_perflevel_cpusperl3 },
++	{ .oid = 1010, .type = CTLTYPE_STRING, .exttype = "A", .name = "name", .handler = handle_perflevel_name },
++	{ .oid = -1 }
++};
++
++/* darling-lol: the hw.* MIB of an Intel Mac on macOS 15.5 (kern_mib.c, x86_64):
++ * formats as XNU registers them, CTLFLAG_MASKED for the deprecated int-sized
++ * *_compat keys (looked up by number) and hw.machine / hw.model, which
++ * `sysctl -a` does not list. There is no hw.availcpu: HW_AVAILCPU is named
++ * hw.activecpu. hw.pagesize is the 64-bit OID_AUTO key; the HW_PAGESIZE MIB
++ * libc's sysconf() uses is the int hw.pagesize_compat. */
++#define MASKED (CTLFLAG_RD | CTLFLAG_MASKED)
  const struct known_sysctl sysctls_hw[] = {
- 	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "", .name = "availcpu", .handler = handle_availcpu },
+-	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "", .name = "availcpu", .handler = handle_availcpu },
 -	{ .oid = HW_NCPU, .type = CTLTYPE_INT, .exttype = "", .name = "ncpu", .handler = handle_availcpu },
-+	{ .oid = _HW_ACTIVECPU, .type = CTLTYPE_INT, .exttype = "", .name = "activecpu", .handler = handle_availcpu },
-+	{ .oid = HW_NCPU, .type = CTLTYPE_INT, .exttype = "", .name = "ncpu", .handler = handle_ncpu },
- 	{ .oid = _HW_PHYSICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "physicalcpu", .handler = handle_physicalcpu },
- 	{ .oid = _HW_PHYSICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "", .name = "physicalcpu_max", .handler = handle_physicalcpu_max },
- 	{ .oid = _HW_LOGICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "logicalcpu", .handler = handle_logicalcpu },
-@@ -55,27 +161,106 @@ const struct known_sysctl sysctls_hw[] = {
- 	{ .oid = _HW_CPUTHREADTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputhreadtype", .handler = handle_cputhreadtype },
- 	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
- 	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "S", .name = "machine", .handler = handle_machine },
+-	{ .oid = _HW_PHYSICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "physicalcpu", .handler = handle_physicalcpu },
+-	{ .oid = _HW_PHYSICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "", .name = "physicalcpu_max", .handler = handle_physicalcpu_max },
+-	{ .oid = _HW_LOGICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "logicalcpu", .handler = handle_logicalcpu },
+-	{ .oid = _HW_LOGICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "", .name = "logicalcpu_max", .handler = handle_logicalcpu_max },
+-	{ .oid = HW_MEMSIZE, .type = CTLTYPE_QUAD, .exttype = "U", .name = "memsize", .handler = handle_memsize },
+-	{ .oid = HW_PAGESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "pagesize", .handler = handle_pagesize },
+-	{ .oid = _HW_CPUTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputype", .handler = handle_cputype },
+-	{ .oid = _HW_CPUSUBTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cpusubtype", .handler = handle_cpusubtype },
+-	{ .oid = _HW_CPUTHREADTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputhreadtype", .handler = handle_cputhreadtype },
+-	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
+-	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "S", .name = "machine", .handler = handle_machine },
 -	{ .oid = _HW_CPUFREQUENCY, .type = CTLTYPE_INT, .exttype = "", .name = "cpufrequency", .handler = handle_cpufrequency },
++	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "I", .name = "activecpu", .handler = handle_availcpu },
++	{ .oid = HW_NCPU, .type = CTLTYPE_INT, .exttype = "I", .name = "ncpu", .handler = handle_ncpu },
++	{ .oid = _HW_PHYSICAL_CPU, .type = CTLTYPE_INT, .exttype = "I", .name = "physicalcpu", .handler = handle_physicalcpu },
++	{ .oid = _HW_PHYSICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "I", .name = "physicalcpu_max", .handler = handle_physicalcpu_max },
++	{ .oid = _HW_LOGICAL_CPU, .type = CTLTYPE_INT, .exttype = "I", .name = "logicalcpu", .handler = handle_logicalcpu },
++	{ .oid = _HW_LOGICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "I", .name = "logicalcpu_max", .handler = handle_logicalcpu_max },
++	{ .oid = HW_MEMSIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "memsize", .handler = handle_memsize },
++	{ .oid = _HW_MEMSIZE_USABLE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "memsize_usable", .handler = handle_memsize_usable },
++	{ .oid = HW_PAGESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "pagesize_compat", .handler = handle_pagesize, .flags = MASKED },
++	{ .oid = _HW_PAGESIZE64, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "pagesize", .handler = handle_pagesize64 },
++	{ .oid = _HW_PAGESIZE32, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "pagesize32", .handler = handle_pagesize32 },
++	{ .oid = _HW_CPUTYPE, .type = CTLTYPE_INT, .exttype = "I", .name = "cputype", .handler = handle_cputype },
++	{ .oid = _HW_CPUSUBTYPE, .type = CTLTYPE_INT, .exttype = "I", .name = "cpusubtype", .handler = handle_cpusubtype },
++	{ .oid = _HW_CPUTHREADTYPE, .type = CTLTYPE_INT, .exttype = "I", .name = "cputhreadtype", .handler = handle_cputhreadtype },
++	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
++	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "A", .name = "machine", .handler = handle_machine, .flags = MASKED },
 +	{ .oid = _HW_OPTIONAL, .type = CTLTYPE_NODE, .exttype = "", .name = "optional", .subctls = sysctls_hw_optional },
-+	{ .oid = HW_MODEL, .type = CTLTYPE_STRING, .exttype = "S", .name = "model", .handler = handle_model },
++	{ .oid = HW_MODEL, .type = CTLTYPE_STRING, .exttype = "A", .name = "model", .handler = handle_model, .flags = MASKED },
 +	{ .oid = _HW_CPUFREQUENCY, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "cpufrequency", .handler = handle_cpufrequency },
-+	{ .oid = _HW_CPUFREQUENCY_COMPAT, .type = CTLTYPE_INT, .exttype = "I", .name = "cpufrequency_compat", .handler = handle_cpufrequency_compat },
++	{ .oid = _HW_CPUFREQUENCY_MIN, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "cpufrequency_min", .handler = handle_cpufrequency },
++	{ .oid = _HW_CPUFREQUENCY_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "cpufrequency_max", .handler = handle_cpufrequency },
++	{ .oid = _HW_CPUFREQUENCY_COMPAT, .type = CTLTYPE_INT, .exttype = "I", .name = "cpufrequency_compat", .handler = handle_cpufrequency_compat, .flags = MASKED },
++	{ .oid = _HW_BUSFREQUENCY, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "busfrequency", .handler = handle_busfrequency },
++	{ .oid = _HW_BUSFREQUENCY_MIN, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "busfrequency_min", .handler = handle_busfrequency },
++	{ .oid = _HW_BUSFREQUENCY_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "busfrequency_max", .handler = handle_busfrequency },
++	{ .oid = HW_BUS_FREQ, .type = CTLTYPE_INT, .exttype = "I", .name = "busfrequency_compat", .handler = handle_busfrequency_compat, .flags = MASKED },
++	{ .oid = _HW_TBFREQUENCY, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "tbfrequency", .handler = handle_tbfrequency },
++	{ .oid = HW_TB_FREQ, .type = CTLTYPE_INT, .exttype = "I", .name = "tbfrequency_compat", .handler = handle_tbfrequency_compat, .flags = MASKED },
 +	{ .oid = _HW_CACHECONFIG, .type = CTLTYPE_OPAQUE, .exttype = "Q", .name = "cacheconfig", .handler = handle_cacheconfig },
 +	{ .oid = _HW_CACHESIZE, .type = CTLTYPE_OPAQUE, .exttype = "Q", .name = "cachesize", .handler = handle_cachesize },
++	{ .oid = _HW_L1ICACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l1icachesize", .handler = handle_l1icachesize },
++	{ .oid = _HW_L1DCACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l1dcachesize", .handler = handle_l1dcachesize },
 +	{ .oid = _HW_L2CACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l2cachesize", .handler = handle_l2cachesize },
 +	{ .oid = _HW_L3CACHESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "l3cachesize", .handler = handle_l3cachesize },
++	{ .oid = HW_L1ICACHESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "l1icachesize_compat", .handler = handle_l1icachesize_compat, .flags = MASKED },
++	{ .oid = HW_L1DCACHESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "l1dcachesize_compat", .handler = handle_l1dcachesize_compat, .flags = MASKED },
++	{ .oid = HW_L2CACHESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "l2cachesize_compat", .handler = handle_l2cachesize_compat, .flags = MASKED },
++	{ .oid = HW_L3CACHESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "l3cachesize_compat", .handler = handle_l3cachesize_compat, .flags = MASKED },
++	{ .oid = HW_VECTORUNIT, .type = CTLTYPE_INT, .exttype = "I", .name = "vectorunit", .handler = handle_vectorunit, .flags = MASKED },
 +	{ .oid = _HW_PACKAGES, .type = CTLTYPE_INT, .exttype = "I", .name = "packages", .handler = handle_packages },
 +	/* darling-lol: present on an Intel Mac on macOS 15.5 */
 +	{ .oid = HW_BYTEORDER, .type = CTLTYPE_INT, .exttype = "I", .name = "byteorder", .handler = handle_byteorder },
 +	{ .oid = _HW_CACHELINESIZE, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "cachelinesize", .handler = handle_cachelinesize },
-+	{ .oid = HW_CACHELINE, .type = CTLTYPE_INT, .exttype = "I", .name = "cachelinesize_compat", .handler = handle_cachelinesize_compat },
++	{ .oid = HW_CACHELINE, .type = CTLTYPE_INT, .exttype = "I", .name = "cachelinesize_compat", .handler = handle_cachelinesize_compat, .flags = MASKED },
 +	{ .oid = _HW_CPUFAMILY, .type = CTLTYPE_INT, .exttype = "I", .name = "cpufamily", .handler = handle_cpufamily },
++	{ .oid = _HW_CPUSUBFAMILY, .type = CTLTYPE_INT, .exttype = "I", .name = "cpusubfamily", .handler = handle_cpusubfamily },
++	{ .oid = _HW_OSENVIRONMENT, .type = CTLTYPE_STRING, .exttype = "A", .name = "osenvironment", .handler = handle_no_devicetree_property },
++	{ .oid = _HW_EPHEMERAL_STORAGE, .type = CTLTYPE_INT, .exttype = "I", .name = "ephemeral_storage", .handler = handle_no_devicetree_property },
++	{ .oid = _HW_USE_RECOVERY_SECURITYD, .type = CTLTYPE_INT, .exttype = "I", .name = "use_recovery_securityd", .handler = handle_no_devicetree_property },
++	{ .oid = _HW_USE_KERNELMANAGERD, .type = CTLTYPE_INT, .exttype = "I", .name = "use_kernelmanagerd", .handler = handle_use_kernelmanagerd },
++	{ .oid = _HW_SERIALDEBUGMODE, .type = CTLTYPE_INT, .exttype = "I", .name = "serialdebugmode", .handler = handle_serialdebugmode },
++	{ .oid = _HW_NPERFLEVELS, .type = CTLTYPE_INT, .exttype = "I", .name = "nperflevels", .handler = handle_nperflevels },
++	{ .oid = _HW_PERFLEVEL0, .type = CTLTYPE_NODE, .exttype = "", .name = "perflevel0", .subctls = sysctls_hw_perflevel0 },
  	{ .oid = -1 }
  };
  
@@ -3492,7 +3636,7 @@ index f273989..d3b372f 100644
  sysctl_handler(handle_availcpu)
  {
  	sysctl_handle_size(sizeof(int));
-@@ -83,6 +268,13 @@ sysctl_handler(handle_availcpu)
+@@ -83,6 +399,13 @@ sysctl_handler(handle_availcpu)
  	return 0;
  }
  
@@ -3506,7 +3650,7 @@ index f273989..d3b372f 100644
  sysctl_handler(handle_physicalcpu)
  {
  	sysctl_handle_size(sizeof(int));
-@@ -111,6 +303,17 @@ sysctl_handler(handle_logicalcpu_max)
+@@ -111,6 +434,17 @@ sysctl_handler(handle_logicalcpu_max)
  	return 0;
  }
  
@@ -3524,7 +3668,22 @@ index f273989..d3b372f 100644
  sysctl_handler(handle_memsize)
  {
  
-@@ -169,16 +372,57 @@ sysctl_handler(handle_cputhreadtype)
+@@ -162,23 +496,71 @@ sysctl_handler(handle_cpusubtype)
+ 	return 0;
+ }
+ 
++/* darling-lol: XNU registers hw.cputhreadtype only when the CPU runs more than
++ * one thread per core, as CPU_THREADTYPE_INTEL_HTT (1); without SMT the key
++ * does not exist. darlingserver's host_info reported 0 (CPU_THREADTYPE_NONE). */
+ sysctl_handler(handle_cputhreadtype)
+ {
++	const struct host_basic_info* hinfo = gethostinfo();
++
++	if (hinfo->logical_cpu_max <= hinfo->physical_cpu_max)
++		return -ENOENT;
+ 	sysctl_handle_size(sizeof(int));
+-	*((int*) old) = gethostinfo()->cpu_threadtype;
++	*((int*) old) = CPU_THREADTYPE_INTEL_HTT;
  	return 0;
  }
  
@@ -3589,7 +3748,7 @@ index f273989..d3b372f 100644
  }
  
  sysctl_handler(handle_cpu64bitcapable)
-@@ -193,3 +437,248 @@ sysctl_handler(handle_machine)
+@@ -193,3 +575,433 @@ sysctl_handler(handle_machine)
  	copyout_string(need_uname()->machine, (char*) old, oldlen);
  	return 0;
  }
@@ -3838,8 +3997,193 @@ index f273989..d3b372f 100644
 +		*((unsigned int*) old) = host_cpufamily();
 +	return 0;
 +}
++
++// darling-lol: CPUSUBFAMILY_UNKNOWN, as XNU reports on every Intel Mac
++sysctl_handler(handle_cpusubfamily)
++{
++	sysctl_handle_size(sizeof(int));
++	*((int*) old) = 0;
++	return 0;
++}
++
++// darling-lol: hw.pagesize and hw.pagesize32 are 64-bit (an int buffer still
++// gets the value, as sysctl_io_number() allows); 4096 for every x86_64 task.
++sysctl_handler(handle_pagesize64)
++{
++	return sysctl_copyout_number(4096, sizeof(long long), old, oldlen);
++}
++
++sysctl_handler(handle_pagesize32)
++{
++	return sysctl_copyout_number(4096, sizeof(long long), old, oldlen);
++}
++
++/* darling-lol: an Intel Mac's EFI reports one fixed CPU clock, so
++ * hw.cpufrequency_min and hw.cpufrequency_max equal hw.cpufrequency (the
++ * compatibility part's 2.6 GHz base clock under compat), and its 100 MHz bus
++ * clock for hw.busfrequency(_min/_max). XNU copies the 64-bit values out
++ * as they are (an int buffer is ENOMEM); the int-sized *_compat MIBs carry the
++ * 32-bit clock rates. The x86_64 timebase is 1 GHz (mach_timebase_info 1/1). */
++#define INTEL_MAC_BUS_FREQUENCY 100000000ULL
++#define INTEL_MAC_TB_FREQUENCY 1000000000ULL
++
++sysctl_handler(handle_busfrequency)
++{
++	sysctl_handle_size(sizeof(uint64_t));
++	*((uint64_t*) old) = INTEL_MAC_BUS_FREQUENCY;
++	return 0;
++}
++
++sysctl_handler(handle_busfrequency_compat)
++{
++	sysctl_handle_size(sizeof(uint32_t));
++	*((uint32_t*) old) = (uint32_t) INTEL_MAC_BUS_FREQUENCY;
++	return 0;
++}
++
++sysctl_handler(handle_tbfrequency)
++{
++	return sysctl_copyout_number(INTEL_MAC_TB_FREQUENCY, sizeof(long long), old, oldlen);
++}
++
++sysctl_handler(handle_tbfrequency_compat)
++{
++	sysctl_handle_size(sizeof(int));
++	*((int*) old) = (int) INTEL_MAC_TB_FREQUENCY;
++	return 0;
++}
++
++// The L1 instruction cache: the compatibility part's (the same size as its L1D,
++// 32 KiB, as cpuid leaf 4 reports), or the host CPU 0's.
++static unsigned long long l1i_cache_size(void)
++{
++	char path[96], buf[64];
++
++	if (darling_compat_profile_enabled())
++		return (unsigned long long) darling_compat_cpu_identity()->l1d_kb << 10;
++
++	for (int index = 0; index < 10; index++)
++	{
++		const char* end;
++		unsigned long long value;
++
++		__simple_sprintf(path, HOST_CACHE_DIR "index%d/level", index);
++		if (!read_string(path, buf, sizeof(buf)))
++			break;
++		if (parse_ull(buf, NULL) != 1)
++			continue;
++		__simple_sprintf(path, HOST_CACHE_DIR "index%d/type", index);
++		if (!read_string(path, buf, sizeof(buf)) || buf[0] != 'I')
++			continue;
++		__simple_sprintf(path, HOST_CACHE_DIR "index%d/size", index);
++		if (!read_string(path, buf, sizeof(buf)))
++			continue;
++		value = parse_ull(buf, &end);
++		if (*end == 'K')
++			value <<= 10;
++		else if (*end == 'M')
++			value <<= 20;
++		return value;
++	}
++	return 0;
++}
++
++static unsigned long long cache_level_size(unsigned int level)
++{
++	unsigned long long size = 0;
++	unsigned int sharing = 0;
++
++	cache_level(level, &size, &sharing);
++	return size;
++}
++
++static unsigned int cache_level_sharing(unsigned int level)
++{
++	unsigned long long size = 0;
++	unsigned int sharing = 0;
++
++	cache_level(level, &size, &sharing);
++	return sharing;
++}
++
++static long copyout_u64(unsigned long long value, void* old, unsigned long* oldlen)
++{
++	sysctl_handle_size(sizeof(unsigned long long));
++	*((unsigned long long*) old) = value;
++	return 0;
++}
++
++static long copyout_i32(int value, void* old, unsigned long* oldlen)
++{
++	sysctl_handle_size(sizeof(int));
++	*((int*) old) = value;
++	return 0;
++}
++
++sysctl_handler(handle_l1icachesize) { return copyout_u64(l1i_cache_size(), old, oldlen); }
++sysctl_handler(handle_l1dcachesize) { return copyout_u64(cache_level_size(1), old, oldlen); }
++sysctl_handler(handle_l1icachesize_compat) { return copyout_i32((int) l1i_cache_size(), old, oldlen); }
++sysctl_handler(handle_l1dcachesize_compat) { return copyout_i32((int) cache_level_size(1), old, oldlen); }
++sysctl_handler(handle_l2cachesize_compat) { return copyout_i32((int) cache_level_size(2), old, oldlen); }
++sysctl_handler(handle_l3cachesize_compat) { return copyout_i32((int) cache_level_size(3), old, oldlen); }
++
++// darling-lol: hw.vectorunit is 1 on every x86_64 Mac (XNU's vector_unit is 9, AVX)
++sysctl_handler(handle_vectorunit) { return copyout_i32(1, old, oldlen); }
++
++// darling-lol: hw.memsize_usable; Darling knows no firmware-reserved part, so
++// it is the hw.memsize value.
++sysctl_handler(handle_memsize_usable)
++{
++	return copyout_u64(gethostinfo()->max_mem, old, oldlen);
++}
++
++// darling-lol: hw.osenvironment, hw.ephemeral_storage and
++// hw.use_recovery_securityd come from device-tree /chosen properties a normally
++// booted Intel Mac does not have: XNU answers EINVAL.
++sysctl_handler(handle_no_devicetree_property) { return -EINVAL; }
++
++// darling-lol: 1 with the fileset kernel collection macOS 15.5 boots
++sysctl_handler(handle_use_kernelmanagerd) { return copyout_i32(1, old, oldlen); }
++
++// darling-lol: 0 without the "serial" boot-arg
++sysctl_handler(handle_serialdebugmode) { return copyout_i32(0, old, oldlen); }
++
++/* darling-lol: one performance level. Its counts are hw.physicalcpu and
++ * hw.logicalcpu, its caches those of hw.cachesize / hw.cacheconfig (L1 and L2
++ * per core, L3 per package), as XNU's x86 ml_cpu_cache_sharing() reports. */
++sysctl_handler(handle_nperflevels) { return copyout_i32(1, old, oldlen); }
++sysctl_handler(handle_perflevel_physicalcpu) { return copyout_i32(gethostinfo()->physical_cpu, old, oldlen); }
++sysctl_handler(handle_perflevel_physicalcpu_max) { return copyout_i32(gethostinfo()->physical_cpu_max, old, oldlen); }
++sysctl_handler(handle_perflevel_logicalcpu) { return copyout_i32(gethostinfo()->logical_cpu, old, oldlen); }
++sysctl_handler(handle_perflevel_logicalcpu_max) { return copyout_i32(gethostinfo()->logical_cpu_max, old, oldlen); }
++sysctl_handler(handle_perflevel_l1icachesize) { return copyout_i32((int) l1i_cache_size(), old, oldlen); }
++sysctl_handler(handle_perflevel_l1dcachesize) { return copyout_i32((int) cache_level_size(1), old, oldlen); }
++sysctl_handler(handle_perflevel_l2cachesize) { return copyout_i32((int) cache_level_size(2), old, oldlen); }
++sysctl_handler(handle_perflevel_cpusperl2) { return copyout_i32((int) cache_level_sharing(2), old, oldlen); }
++
++sysctl_handler(handle_perflevel_l3cachesize)
++{
++	unsigned long long size = cache_level_size(3);
++
++	if (size == 0)
++		return -EINVAL;
++	return copyout_i32((int) size, old, oldlen);
++}
++
++sysctl_handler(handle_perflevel_cpusperl3)
++{
++	if (cache_level_size(3) == 0)
++		return -EINVAL;
++	return copyout_i32((int) cache_level_sharing(3), old, oldlen);
++}
++
++sysctl_handler(handle_perflevel_name)
++{
++	copyout_string("Standard", (char*) old, oldlen);
++	return 0;
++}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..dac7e31 100644
+index bd9cdc2..7564dd6 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -3858,7 +4202,7 @@ index bd9cdc2..dac7e31 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
-@@ -23,6 +25,23 @@
+@@ -23,13 +25,67 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -3879,10 +4223,56 @@ index bd9cdc2..dac7e31 100644
 +	_KERN_NUM_FILES,
 +	_KERN_TCSM_AVAILABLE,
 +	_KERN_TCSM_ENABLE,
++	_KERN_POSIX_SEM,
++	_KERN_POSIX_SEM_MAX,
++	_KERN_TTY_PTMX_MAX,
++	_KERN_WQ_STALLED_WINDOW_USECS,
++	_KERN_WQ_REDUCE_POOL_WINDOW_USECS,
++	_KERN_WQ_MAX_TIMER_INTERVAL_USECS,
++	_KERN_WQ_MAX_THREADS,
++	_KERN_WQ_MAX_CONSTRAINED_THREADS,
++	_KERN_DS_SUPGROUPS_SUPPORTED,
++	_KERN_SUGID_SCRIPTS,
++	_KERN_SINGLEUSER,
++	_KERN_MINIMALBOOT,
++	_KERN_AFFINITY_SETS_ENABLED,
++	_KERN_AFFINITY_SETS_MAPPING,
++	_KERN_SLIDE,
++	_KERN_STACK_SIZE,
++	_KERN_STACK_DEPTH_MAX,
++	_KERN_SCHED,
++	_KERN_HV_DISABLE,
++	_KERN_SERVERPERFMODE,
++	_KERN_MEMORYSTATUS_LEVEL,
++	_KERN_PTHREAD_MUTEX_DEFAULT_POLICY,
++	_KERN_SPECULATIVE_READS_DISABLED,
++};
  
- 	_KERN_SEMMNS = 1000,
+-	_KERN_SEMMNS = 1000,
++/* darling-lol: kern.sysv children in XNU's order (their OID_AUTO numbers on
++ * macOS 15.5 are 101..110) */
++enum {
++	_KSYSV_SHMMAX = 101,
++	_KSYSV_SHMMIN,
++	_KSYSV_SHMMNI,
++	_KSYSV_SHMSEG,
++	_KSYSV_SHMALL,
++	_KSYSV_SEMMNI,
++	_KSYSV_SEMMNS,
++	_KSYSV_SEMMNU,
++	_KSYSV_SEMMSL,
++	_KSYSV_SEMUME,
  };
-@@ -38,7 +57,6 @@ static sysctl_handler(handle_domainname);
+ 
+ static sysctl_handler(handle_msgbuf);
+ static sysctl_handler(handle_proc);
+-static sysctl_handler(handle_procargs32);
++static sysctl_handler(handle_procargs2);
++static sysctl_handler(handle_procargs);
+ static sysctl_handler(handle_argmax);
+ static sysctl_handler(handle_boottime);
+ static sysctl_handler(handle_ostype);
+@@ -38,7 +94,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -3890,7 +4280,7 @@ index bd9cdc2..dac7e31 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,17 +64,56 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,37 +101,225 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -3919,18 +4309,102 @@ index bd9cdc2..dac7e31 100644
 +static sysctl_handler(handle_num_files);
 +static sysctl_handler(handle_tcsm_available);
 +static sysctl_handler(handle_tcsm_enable);
++static sysctl_handler(handle_clockrate);
++static sysctl_handler(handle_hostid);
++static sysctl_handler(handle_job_control);
++static sysctl_handler(handle_saved_ids);
++static sysctl_handler(handle_maxvnodes);
++static sysctl_handler(handle_aiomax);
++static sysctl_handler(handle_aioprocmax);
++static sysctl_handler(handle_aiothreads);
++static sysctl_handler(handle_corefile);
++static sysctl_handler(handle_coredump);
++static sysctl_handler(handle_sugid_coredump);
++static sysctl_handler(handle_delayterm);
++static sysctl_handler(handle_shreg_private);
++static sysctl_handler(handle_posix_sem_max);
++static sysctl_handler(handle_tfp_policy);
++static sysctl_handler(handle_procname);
++static sysctl_handler(handle_rage_vnode);
++static sysctl_handler(handle_tty_ptmx_max);
++static sysctl_handler(handle_check_openevt);
++static sysctl_handler(handle_wq_stalled_window_usecs);
++static sysctl_handler(handle_wq_reduce_pool_window_usecs);
++static sysctl_handler(handle_wq_max_timer_interval_usecs);
++static sysctl_handler(handle_wq_max_threads);
++static sysctl_handler(handle_wq_max_constrained_threads);
++static sysctl_handler(handle_ds_supgroups_supported);
++static sysctl_handler(handle_sugid_scripts);
++static sysctl_handler(handle_singleuser);
++static sysctl_handler(handle_minimalboot);
++static sysctl_handler(handle_affinity_sets_enabled);
++static sysctl_handler(handle_affinity_sets_mapping);
++static sysctl_handler(handle_slide);
++static sysctl_handler(handle_stack_size);
++static sysctl_handler(handle_stack_depth_max);
++static sysctl_handler(handle_sched);
++static sysctl_handler(handle_hv_disable);
++static sysctl_handler(handle_serverperfmode);
++static sysctl_handler(handle_memorystatus_level);
++static sysctl_handler(handle_pthread_mutex_default_policy);
++static sysctl_handler(handle_speculative_reads_disabled);
++static sysctl_handler(handle_sysv_shmmax);
++static sysctl_handler(handle_sysv_shmmin);
++static sysctl_handler(handle_sysv_shmmni);
++static sysctl_handler(handle_sysv_shmseg);
++static sysctl_handler(handle_sysv_shmall);
++static sysctl_handler(handle_sysv_semmni);
++static sysctl_handler(handle_sysv_semmnu);
++static sysctl_handler(handle_sysv_semmsl);
++static sysctl_handler(handle_sysv_semume);
  
  extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
- extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen);
+-extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen);
++extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen, int argc_yes);
++extern bool darling_process_name(int pid, char* out, unsigned long size);
++extern long sys_getpid(void);
  extern int strlcpy(char* dst, const char* src, __SIZE_TYPE__ dst_size);
  extern __SIZE_TYPE__ strlen(const char* str);
 +extern int strcmp(const char* a, const char* b);
++extern int strncmp(const char* a, const char* b, __SIZE_TYPE__ n);
  
++/* darling-lol: the System V IPC limits of macOS 15.5 (bsd/kern/sysv_shm.c and
++ * sysv_sem.c defaults; Darling reported only semmns, as -1) */
  const struct known_sysctl sysctls_kern_sysv[] = {
- 	{ .oid = _KERN_SEMMNS, .type = CTLTYPE_INT, .exttype = "I", .name = "semmns", .handler = handle_sysv_semmns },
- 	{ .oid = -1 }
- };
- 
+-	{ .oid = _KERN_SEMMNS, .type = CTLTYPE_INT, .exttype = "I", .name = "semmns", .handler = handle_sysv_semmns },
++	{ .oid = _KSYSV_SHMMAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmmax", .handler = handle_sysv_shmmax },
++	{ .oid = _KSYSV_SHMMIN, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmmin", .handler = handle_sysv_shmmin },
++	{ .oid = _KSYSV_SHMMNI, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmmni", .handler = handle_sysv_shmmni },
++	{ .oid = _KSYSV_SHMSEG, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmseg", .handler = handle_sysv_shmseg },
++	{ .oid = _KSYSV_SHMALL, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmall", .handler = handle_sysv_shmall },
++	{ .oid = _KSYSV_SEMMNI, .type = CTLTYPE_INT, .exttype = "I", .name = "semmni", .handler = handle_sysv_semmni },
++	{ .oid = _KSYSV_SEMMNS, .type = CTLTYPE_INT, .exttype = "I", .name = "semmns", .handler = handle_sysv_semmns },
++	{ .oid = _KSYSV_SEMMNU, .type = CTLTYPE_INT, .exttype = "I", .name = "semmnu", .handler = handle_sysv_semmnu },
++	{ .oid = _KSYSV_SEMMSL, .type = CTLTYPE_INT, .exttype = "I", .name = "semmsl", .handler = handle_sysv_semmsl },
++	{ .oid = _KSYSV_SEMUME, .type = CTLTYPE_INT, .exttype = "I", .name = "semume", .handler = handle_sysv_semume },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_kern_posix_sem[] = {
++	{ .oid = _KERN_POSIX_SEM_MAX, .type = CTLTYPE_INT, .exttype = "L", .name = "max", .handler = handle_posix_sem_max },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_kern_posix[] = {
++	{ .oid = _KERN_POSIX_SEM, .type = CTLTYPE_NODE, .exttype = "", .name = "sem", .subctls = sysctls_kern_posix_sem },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_kern_tfp[] = {
++	{ .oid = KERN_TFP_POLICY, .type = CTLTYPE_INT, .exttype = "I", .name = "policy", .handler = handle_tfp_policy },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_kern_tty[] = {
++	{ .oid = _KERN_TTY_PTMX_MAX, .type = CTLTYPE_INT, .exttype = "I", .name = "ptmx_max", .handler = handle_tty_ptmx_max },
++	{ .oid = -1 }
++};
++
 +/* darling-lol: kern.ipc as macOS 15.5 reports it (xnu bsd/sys/sysctl.h KIPC_* MIBs) */
 +#ifndef KIPC_MAXSOCKBUF
 +#define KIPC_MAXSOCKBUF 1
@@ -3939,30 +4413,42 @@ index bd9cdc2..dac7e31 100644
 +#define KIPC_SOMAXCONN 3
 +#endif
 +const struct known_sysctl sysctls_kern_ipc[] = {
-+	{ .oid = KIPC_MAXSOCKBUF, .type = CTLTYPE_INT, .exttype = "I", .name = "maxsockbuf", .handler = handle_ipc_maxsockbuf },
++	{ .oid = KIPC_MAXSOCKBUF, .type = CTLTYPE_INT, .exttype = "IU", .name = "maxsockbuf", .handler = handle_ipc_maxsockbuf },
 +	{ .oid = KIPC_SOMAXCONN, .type = CTLTYPE_INT, .exttype = "I", .name = "somaxconn", .handler = handle_ipc_somaxconn },
-+	{ .oid = -1 }
-+};
-+
+ 	{ .oid = -1 }
+ };
+ 
  const struct known_sysctl sysctls_kern[] = {
  	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
  	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
-@@ -68,7 +125,7 @@ const struct known_sysctl sysctls_kern[] = {
+-	{ .oid = KERN_PROCARGS2, .type = CTLTYPE_STRUCT, .exttype = "", .name = "procargs2", .handler = handle_procargs32 },
++	{ .oid = KERN_PROCARGS, .type = CTLTYPE_STRUCT, .exttype = "", .name = "procargs", .handler = handle_procargs },
++	{ .oid = KERN_PROCARGS2, .type = CTLTYPE_STRUCT, .exttype = "", .name = "procargs2", .handler = handle_procargs2 },
+ 	{ .oid = KERN_ARGMAX, .type = CTLTYPE_INT, .exttype = "I", .name = "argmax", .handler = handle_argmax },
+ 	{ .oid = KERN_MAXPROC, .type = CTLTYPE_INT, .exttype = "I", .name = "maxproc", .handler = handle_maxproc },
+ 	{ .oid = KERN_NETBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "netboot", .handler = handle_netboot },
+ 	{ .oid = KERN_SAFEBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "safeboot", .handler = handle_safeboot },
  	{ .oid = KERN_BOOTTIME, .type = CTLTYPE_STRUCT, .exttype = "S,timeval", .name = "boottime", .handler = handle_boottime },
- 	{ .oid = KERN_OSTYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "ostype", .handler = handle_ostype },
- 	{ .oid = KERN_HOSTNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "hostname", .handler = handle_hostname },
+-	{ .oid = KERN_OSTYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "ostype", .handler = handle_ostype },
+-	{ .oid = KERN_HOSTNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "hostname", .handler = handle_hostname },
 -	{ .oid = KERN_DOMAINNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "domainname", .handler = handle_domainname },
-+	{ .oid = KERN_DOMAINNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "nisdomainname", .handler = handle_domainname },
- 	{ .oid = KERN_OSRELEASE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osrelease", .handler = handle_osrelease },
- 	{ .oid = KERN_VERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "version", .handler = handle_version },
- 	{ .oid = KERN_OSVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osversion", .handler = handle_osversion },
-@@ -76,7 +133,32 @@ const struct known_sysctl sysctls_kern[] = {
+-	{ .oid = KERN_OSRELEASE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osrelease", .handler = handle_osrelease },
+-	{ .oid = KERN_VERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "version", .handler = handle_version },
+-	{ .oid = KERN_OSVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osversion", .handler = handle_osversion },
++	{ .oid = KERN_OSTYPE, .type = CTLTYPE_STRING, .exttype = "A", .name = "ostype", .handler = handle_ostype },
++	{ .oid = KERN_HOSTNAME, .type = CTLTYPE_STRING, .exttype = "A", .name = "hostname", .handler = handle_hostname, .flags = CTLFLAG_RW },
++	{ .oid = KERN_DOMAINNAME, .type = CTLTYPE_STRING, .exttype = "A", .name = "nisdomainname", .handler = handle_domainname, .flags = CTLFLAG_RW },
++	{ .oid = KERN_OSRELEASE, .type = CTLTYPE_STRING, .exttype = "A", .name = "osrelease", .handler = handle_osrelease },
++	{ .oid = KERN_VERSION, .type = CTLTYPE_STRING, .exttype = "A", .name = "version", .handler = handle_version },
++	{ .oid = KERN_OSVERSION, .type = CTLTYPE_STRING, .exttype = "A", .name = "osversion", .handler = handle_osversion },
+ 	{ .oid = KERN_USRSTACK32, .type = CTLTYPE_INT, .exttype = "I", .name = "usrstack", .handler = handle_usrstack32 },
  	{ .oid = KERN_USRSTACK64, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "usrstack64", .handler = handle_usrstack64 },
- 	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osproductversion", .handler = handle_osproductversion },
+-	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osproductversion", .handler = handle_osproductversion },
++	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "A", .name = "osproductversion", .handler = handle_osproductversion },
  	{ .oid = KERN_OSREV, .type = CTLTYPE_INT, .exttype = "I", .name = "osrevision", .handler = handle_osrevision },
 +	{ .oid = _KERN_HV_VMM_PRESENT, .type = CTLTYPE_INT, .exttype = "I", .name = "hv_vmm_present", .handler = handle_hv_vmm_present },
 +	{ .oid = _KERN_OSVARIANT_STATUS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "osvariant_status", .handler = handle_osvariant_status },
-+	{ .oid = _KERN_OSRELEASETYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osreleasetype", .handler = handle_osreleasetype },
++	{ .oid = _KERN_OSRELEASETYPE, .type = CTLTYPE_STRING, .exttype = "A", .name = "osreleasetype", .handler = handle_osreleasetype },
 +	/* darling-lol: keys present on macOS 15.5 (24F74); values measured there or
 +	 * computed with XNU's formulas for the emulated 16 GB MacBookPro16,1 */
 +	{ .oid = KERN_MAXPROCPERUID, .type = CTLTYPE_INT, .exttype = "I", .name = "maxprocperuid", .handler = handle_maxprocperuid },
@@ -3986,13 +4472,72 @@ index bd9cdc2..dac7e31 100644
 +	{ .oid = _KERN_NUM_FILES, .type = CTLTYPE_INT, .exttype = "I", .name = "num_files", .handler = handle_num_files },
 +	{ .oid = _KERN_TCSM_AVAILABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "tcsm_available", .handler = handle_tcsm_available },
 +	{ .oid = _KERN_TCSM_ENABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "tcsm_enable", .handler = handle_tcsm_enable },
++	/* darling-lol: more keys an Intel Mac on macOS 15.5 has; values from XNU's
++	 * defaults and the reference Mac (see the handlers) */
++	{ .oid = KERN_MAXVNODES, .type = CTLTYPE_INT, .exttype = "I", .name = "maxvnodes", .handler = handle_maxvnodes },
++	{ .oid = KERN_HOSTID, .type = CTLTYPE_INT, .exttype = "I", .name = "hostid", .handler = handle_hostid },
++	{ .oid = KERN_CLOCKRATE, .type = CTLTYPE_STRUCT, .exttype = "S,clockinfo", .name = "clockrate", .handler = handle_clockrate },
++	{ .oid = KERN_JOB_CONTROL, .type = CTLTYPE_INT, .exttype = "I", .name = "job_control", .handler = handle_job_control },
++	{ .oid = KERN_SAVED_IDS, .type = CTLTYPE_INT, .exttype = "I", .name = "saved_ids", .handler = handle_saved_ids },
++	{ .oid = KERN_AIOMAX, .type = CTLTYPE_INT, .exttype = "I", .name = "aiomax", .handler = handle_aiomax },
++	{ .oid = KERN_AIOPROCMAX, .type = CTLTYPE_INT, .exttype = "I", .name = "aioprocmax", .handler = handle_aioprocmax },
++	{ .oid = KERN_AIOTHREADS, .type = CTLTYPE_INT, .exttype = "I", .name = "aiothreads", .handler = handle_aiothreads },
++	{ .oid = KERN_COREFILE, .type = CTLTYPE_STRING, .exttype = "A", .name = "corefile", .handler = handle_corefile },
++	{ .oid = KERN_COREDUMP, .type = CTLTYPE_INT, .exttype = "I", .name = "coredump", .handler = handle_coredump },
++	{ .oid = KERN_SUGID_COREDUMP, .type = CTLTYPE_INT, .exttype = "I", .name = "sugid_coredump", .handler = handle_sugid_coredump },
++	{ .oid = KERN_PROCDELAYTERM, .type = CTLTYPE_INT, .exttype = "I", .name = "delayterm", .handler = handle_delayterm },
++	{ .oid = KERN_SHREG_PRIVATIZABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "shreg_private", .handler = handle_shreg_private },
++	{ .oid = KERN_POSIX, .type = CTLTYPE_NODE, .exttype = "", .name = "posix", .subctls = sysctls_kern_posix },
++	{ .oid = KERN_TFP, .type = CTLTYPE_NODE, .exttype = "", .name = "tfp", .subctls = sysctls_kern_tfp },
++	{ .oid = KERN_PROCNAME, .type = CTLTYPE_STRING, .exttype = "A", .name = "procname", .handler = handle_procname },
++	{ .oid = KERN_RAGEVNODE, .type = CTLTYPE_INT, .exttype = "I", .name = "rage_vnode", .handler = handle_rage_vnode },
++	{ .oid = KERN_TTY, .type = CTLTYPE_NODE, .exttype = "", .name = "tty", .subctls = sysctls_kern_tty },
++	{ .oid = KERN_CHECKOPENEVT, .type = CTLTYPE_INT, .exttype = "I", .name = "check_openevt", .handler = handle_check_openevt },
++	{ .oid = _KERN_SPECULATIVE_READS_DISABLED, .type = CTLTYPE_INT, .exttype = "I", .name = "speculative_reads_disabled", .handler = handle_speculative_reads_disabled },
++	{ .oid = _KERN_WQ_STALLED_WINDOW_USECS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_stalled_window_usecs", .handler = handle_wq_stalled_window_usecs },
++	{ .oid = _KERN_WQ_REDUCE_POOL_WINDOW_USECS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_reduce_pool_window_usecs", .handler = handle_wq_reduce_pool_window_usecs },
++	{ .oid = _KERN_WQ_MAX_TIMER_INTERVAL_USECS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_max_timer_interval_usecs", .handler = handle_wq_max_timer_interval_usecs },
++	{ .oid = _KERN_WQ_MAX_THREADS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_max_threads", .handler = handle_wq_max_threads },
++	{ .oid = _KERN_WQ_MAX_CONSTRAINED_THREADS, .type = CTLTYPE_INT, .exttype = "I", .name = "wq_max_constrained_threads", .handler = handle_wq_max_constrained_threads },
++	{ .oid = _KERN_DS_SUPGROUPS_SUPPORTED, .type = CTLTYPE_INT, .exttype = "I", .name = "ds_supgroups_supported", .handler = handle_ds_supgroups_supported },
++	{ .oid = _KERN_SUGID_SCRIPTS, .type = CTLTYPE_INT, .exttype = "I", .name = "sugid_scripts", .handler = handle_sugid_scripts },
++	{ .oid = _KERN_SINGLEUSER, .type = CTLTYPE_INT, .exttype = "I", .name = "singleuser", .handler = handle_singleuser },
++	{ .oid = _KERN_MINIMALBOOT, .type = CTLTYPE_INT, .exttype = "I", .name = "minimalboot", .handler = handle_minimalboot },
++	{ .oid = _KERN_AFFINITY_SETS_ENABLED, .type = CTLTYPE_INT, .exttype = "I", .name = "affinity_sets_enabled", .handler = handle_affinity_sets_enabled },
++	{ .oid = _KERN_AFFINITY_SETS_MAPPING, .type = CTLTYPE_INT, .exttype = "I", .name = "affinity_sets_mapping", .handler = handle_affinity_sets_mapping },
++	{ .oid = _KERN_SLIDE, .type = CTLTYPE_INT, .exttype = "I", .name = "slide", .handler = handle_slide },
++	{ .oid = _KERN_STACK_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "stack_size", .handler = handle_stack_size },
++	{ .oid = _KERN_STACK_DEPTH_MAX, .type = CTLTYPE_INT, .exttype = "I", .name = "stack_depth_max", .handler = handle_stack_depth_max },
++	{ .oid = _KERN_SCHED, .type = CTLTYPE_STRING, .exttype = "A", .name = "sched", .handler = handle_sched },
++	{ .oid = _KERN_HV_DISABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "hv_disable", .handler = handle_hv_disable },
++	{ .oid = _KERN_SERVERPERFMODE, .type = CTLTYPE_INT, .exttype = "I", .name = "serverperfmode", .handler = handle_serverperfmode },
++	{ .oid = _KERN_MEMORYSTATUS_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_level", .handler = handle_memorystatus_level },
++	{ .oid = _KERN_PTHREAD_MUTEX_DEFAULT_POLICY, .type = CTLTYPE_INT, .exttype = "I", .name = "pthread_mutex_default_policy", .handler = handle_pthread_mutex_default_policy },
  	{ .oid = -1 }
  };
  
-@@ -118,18 +200,15 @@ sysctl_handler(handle_procargs32)
- 	return _sysctl_procargs(name[2], (char*) old, oldlen);
+@@ -111,25 +354,30 @@ sysctl_handler(handle_proc)
+ 	return _sysctl_proc(name[2], name[3], (struct kinfo_proc*) old, oldlen);
  }
  
+-sysctl_handler(handle_procargs32)
++// darling-lol: XNU wants the pid after the MIB (EINVAL without one)
++sysctl_handler(handle_procargs2)
+ {
+ 	if (nlen < 3)
+-		return -ENOENT;
+-	return _sysctl_procargs(name[2], (char*) old, oldlen);
++		return -EINVAL;
++	return _sysctl_procargs(name[2], (char*) old, oldlen, 1);
+ }
+ 
++sysctl_handler(handle_procargs)
++{
++	if (nlen < 3)
++		return -EINVAL;
++	return _sysctl_procargs(name[2], (char*) old, oldlen, 0);
++}
++
 +/* darling-lol: macOS has a fixed ARG_MAX of 1 MiB (kern.argmax 1048576 on
 + * macOS 15.5); a quarter of RLIMIT_STACK is the Linux rule. */
 +#define XNU_ARG_MAX (1024 * 1024)
@@ -4012,7 +4557,7 @@ index bd9cdc2..dac7e31 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +218,23 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +387,23 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -4042,7 +4587,7 @@ index bd9cdc2..dac7e31 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -230,7 +314,13 @@ sysctl_handler(handle_domainname)
+@@ -230,7 +483,13 @@ sysctl_handler(handle_domainname)
  	int rv = 0;
  	
  	need_uname();
@@ -4057,7 +4602,7 @@ index bd9cdc2..dac7e31 100644
  	
  	if (_new && newlen > 0)
  	{
-@@ -242,32 +332,213 @@ sysctl_handler(handle_domainname)
+@@ -242,49 +501,397 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -4271,7 +4816,195 @@ index bd9cdc2..dac7e31 100644
 +
 +	get_scaled_limits(&limits);
 +	*((int*) old) = num_files_value(allocated, limits.maxfiles);
+ 	return 0;
+ }
+ 
+-sysctl_handler(handle_netboot)
++/* darling-lol: constant keys. Generic XNU defaults, which the reference Mac
++ * (macOS 15.5) reports: kern.clockrate's hz 100, AIO limits 90/16/4
++ * (bsd/kern/kern_aio.c), POSIX semaphores 10000, 511 ptys, workqueue limits
++ * 200 us / 5 s / 50 ms / 512 / 64 threads, tfp policy 2
++ * (KERN_TFP_POLICY_DEFAULT), the 16 KiB x86_64 kernel stack, KASLR on. The
++ * Intel scheduler is the clutch scheduler: "edge" is the Apple silicon
++ * (AMP) one. kern.hostid is 0 on macOS 15.5 (it is no host identifier). */
++#define const_int_handler(_hname, _value) \
++	static sysctl_handler(_hname) { return copyout_int(_value, old, oldlen); }
++
++const_int_handler(handle_hostid, 0)
++const_int_handler(handle_job_control, 1)
++const_int_handler(handle_saved_ids, 1)
++const_int_handler(handle_aiomax, 90)
++const_int_handler(handle_aioprocmax, 16)
++const_int_handler(handle_aiothreads, 4)
++const_int_handler(handle_coredump, 1)
++const_int_handler(handle_sugid_coredump, 0)
++const_int_handler(handle_delayterm, 0)
++const_int_handler(handle_shreg_private, 0)
++const_int_handler(handle_tfp_policy, 2)
++const_int_handler(handle_rage_vnode, 0)
++const_int_handler(handle_tty_ptmx_max, 511)
++const_int_handler(handle_check_openevt, 0)
++const_int_handler(handle_speculative_reads_disabled, 0)
++const_int_handler(handle_wq_stalled_window_usecs, 200)
++const_int_handler(handle_wq_reduce_pool_window_usecs, 5000000)
++const_int_handler(handle_wq_max_timer_interval_usecs, 50000)
++const_int_handler(handle_wq_max_threads, 512)
++const_int_handler(handle_wq_max_constrained_threads, 64)
++const_int_handler(handle_ds_supgroups_supported, 1)
++const_int_handler(handle_sugid_scripts, 0)
++const_int_handler(handle_singleuser, 0)
++const_int_handler(handle_minimalboot, 0)
++const_int_handler(handle_affinity_sets_enabled, 1)
++const_int_handler(handle_affinity_sets_mapping, 1)
++const_int_handler(handle_slide, 1)
++const_int_handler(handle_stack_size, 16384)
++const_int_handler(handle_stack_depth_max, 0)
++const_int_handler(handle_hv_disable, 0)
++const_int_handler(handle_serverperfmode, 0)
++const_int_handler(handle_pthread_mutex_default_policy, 0)
++
++// kern.posix.sem.max is a long ("L"): XNU's sysctl_handle_long copies out
++// all 8 bytes, so an int buffer is ENOMEM.
++static sysctl_handler(handle_posix_sem_max)
+ {
+-	int* ovalue = (int*) old;
+-	if (!oldlen)
+-		return -EINVAL;
++	sysctl_handle_size(sizeof(long));
++	*((long*) old) = 10000;
 +	return 0;
++}
+ 
+-	if (*oldlen >= sizeof(int))
+-		*ovalue = 0;
+-	*oldlen = sizeof(int);
++// struct clockinfo from <sys/time.h>
++struct darling_clockinfo
++{
++	int hz;
++	int tick;
++	int tickadj;
++	int stathz;
++	int profhz;
++};
+ 
++static sysctl_handler(handle_clockrate)
++{
++	struct darling_clockinfo* info = (struct darling_clockinfo*) old;
++
++	sysctl_handle_size(sizeof(*info));
++	info->hz = 100;
++	info->tick = 1000000 / 100;
++	info->tickadj = 0;
++	info->stathz = 100;
++	info->profhz = 100;
+ 	return 0;
+ }
+ 
+-sysctl_handler(handle_safeboot)
++static sysctl_handler(handle_corefile)
++{
++	copyout_string("/cores/core.%P", (char*) old, oldlen);
++	return 0;
++}
++
++static sysctl_handler(handle_sched)
++{
++	copyout_string("clutch", (char*) old, oldlen);
++	return 0;
++}
++
++// The calling process's p_name: its executable's basename (2 * MAXCOMLEN).
++static sysctl_handler(handle_procname)
++{
++	char procname[2 * 16 + 1];
++
++	if (!darling_process_name((int) sys_getpid(), procname, sizeof(procname)))
++		procname[0] = '\0';
++	copyout_string(procname, (char*) old, oldlen);
++	return 0;
++}
++
++/* darling-lol: kern.maxvnodes is XNU's desiredvnodes, (memory / 64 KiB) + 1024
++ * capped at CONFIG_VNODES (263168 on macOS), from the memory hw.memsize reports:
++ * 263168 for the emulated 16 GB MacBookPro16,1. */
++#define XNU_CONFIG_VNODES 263168
++static int maxvnodes_value(unsigned long long memory)
++{
++	unsigned long long vnodes = memory / 65536 + 1024;
++
++	return (vnodes > XNU_CONFIG_VNODES) ? XNU_CONFIG_VNODES : (int) vnodes;
++}
++
++static sysctl_handler(handle_maxvnodes)
++{
++	unsigned long long memory = 0, host_real = 0;
++
++	darling_hw_memsize(&memory, &host_real);
++	return copyout_int(maxvnodes_value(memory), old, oldlen);
++}
++
++/* darling-lol: kern.memorystatus_level is the percentage of memory available
++ * (memorystatus_available_pages * 100 / total); Linux's MemAvailable is the same
++ * estimate. 100 when /proc/meminfo is unreadable. */
++static int memorystatus_level_value(unsigned long long total_kib, unsigned long long available_kib)
++{
++	unsigned long long level;
++
++	if (total_kib == 0)
++		return 100;
++	if (available_kib > total_kib)
++		available_kib = total_kib;
++	level = (available_kib * 100) / total_kib;
++	return (int) level;
++}
++
++static unsigned long long meminfo_field(const char* text, const char* key)
++{
++	const char* p = text;
++	unsigned long key_len = strlen(key);
++
++	while (*p)
++	{
++		if (strncmp(p, key, key_len) == 0)
++		{
++			unsigned long long value = 0;
++
++			p += key_len;
++			while (*p == ' ' || *p == '\t')
++				p++;
++			for (; *p >= '0' && *p <= '9'; p++)
++				value = value * 10 + (*p - '0');
++			return value;
++		}
++		while (*p && *p != '\n')
++			p++;
++		if (*p)
++			p++;
++	}
++	return 0;
++}
++
++static sysctl_handler(handle_memorystatus_level)
++{
++	char text[2048];
++	long len;
++	int fd;
++	unsigned long long total = 0, available = 0;
++
++	fd = sys_open_nocancel("/proc/meminfo", BSD_O_RDONLY, 0);
++	if (fd >= 0)
++	{
++		len = sys_read_nocancel(fd, text, sizeof(text) - 1);
++		close_internal(fd);
++		if (len > 0)
++		{
++			text[len] = 0;
++			total = meminfo_field(text, "MemTotal:");
++			available = meminfo_field(text, "MemAvailable:");
++		}
++	}
++	return copyout_int(memorystatus_level_value(total, available), old, oldlen);
 +}
 +
 +// darling-lol: the SystemVersionCompat.plist ProductVersion, measured on macOS 15.5
@@ -4285,10 +5018,55 @@ index bd9cdc2..dac7e31 100644
 +static sysctl_handler(handle_iossupportversion)
 +{
 +	copyout_string("18.5", (char*) old, oldlen);
++	return 0;
++}
++
++sysctl_handler(handle_netboot)
+ {
+ 	int* ovalue = (int*) old;
+ 	if (!oldlen)
+@@ -297,17 +904,38 @@ sysctl_handler(handle_safeboot)
  	return 0;
  }
  
-@@ -342,3 +613,39 @@ static sysctl_handler(handle_osrevision) {
+-sysctl_handler(handle_sysv_semmns)
++sysctl_handler(handle_safeboot)
+ {
+ 	int* ovalue = (int*) old;
+ 	if (!oldlen)
+ 		return -EINVAL;
++
+ 	if (*oldlen >= sizeof(int))
+-		*ovalue = -1;
++		*ovalue = 0;
+ 	*oldlen = sizeof(int);
++
+ 	return 0;
+ }
+ 
++/* darling-lol: macOS 15.5's System V IPC defaults (kern.sysv.* on the
++ * reference Mac; XNU's SHMMAX 4 MiB, SHMMIN 1, SHMMNI 32, SHMSEG 8, SHMALL 1024
++ * pages and seminfo's 87381 / 10). Darling reported kern.sysv.semmns as -1. */
++#define sysv_quad_handler(_hname, _value) \
++	static sysctl_handler(_hname) { return sysctl_copyout_number(_value, sizeof(long long), old, oldlen); }
++#define sysv_int_handler(_hname, _value) \
++	static sysctl_handler(_hname) { return sysctl_copyout_number(_value, sizeof(int), old, oldlen); }
++
++sysv_quad_handler(handle_sysv_shmmax, 4194304)
++sysv_quad_handler(handle_sysv_shmmin, 1)
++sysv_quad_handler(handle_sysv_shmmni, 32)
++sysv_quad_handler(handle_sysv_shmseg, 8)
++sysv_quad_handler(handle_sysv_shmall, 1024)
++sysv_int_handler(handle_sysv_semmni, 87381)
++sysv_int_handler(handle_sysv_semmns, 87381)
++sysv_int_handler(handle_sysv_semmnu, 87381)
++sysv_int_handler(handle_sysv_semmsl, 87381)
++sysv_int_handler(handle_sysv_semume, 10)
++
+ sysctl_handler(handle_usrstack32)
+ {
+ 	unsigned int* ovalue = (unsigned int*) old;
+@@ -342,3 +970,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -4329,10 +5107,10 @@ index bd9cdc2..dac7e31 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
-index 4319355..52536b9 100644
+index 4319355..edb4f18 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
-@@ -2,8 +2,12 @@
+@@ -2,18 +2,32 @@
  
  #include <sys/errno.h>
  #include <alloca.h>
@@ -4345,23 +5123,56 @@ index 4319355..52536b9 100644
  #include <darling/emulation/conversion/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
-@@ -14,6 +18,7 @@ extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);;
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
++#include <darling/emulation/linux_premigration/signal/cpuid_trace.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/common/base.h>
+ 
+ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
++extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ n);
+ extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);;
  
  enum {
  	_MACHDEP_CPU = 1000,
 +	_MACHDEP_VIRTUAL_ADDRESS_SIZE,
++	_MACHDEP_TSC,
++};
++
++enum {
++	_TSC_FREQUENCY = 1000,
  };
  
  enum {
-@@ -25,6 +30,7 @@ enum {
+@@ -25,6 +39,28 @@ enum {
  	_CPU_BRAND_STRING,
  	_CPU_FEATURES,
  	_CPU_CORE_COUNT,
 +	_CPU_THREAD_COUNT,
++	/* darling-lol: the rest of XNU's x86 machdep.cpu (bsd/dev/i386/sysctl.c) */
++	_CPU_MAX_EXT,
++	_CPU_EXTMODEL,
++	_CPU_EXTFAMILY,
++	_CPU_FEATURE_BITS,
++	_CPU_LEAF7_FEATURE_BITS,
++	_CPU_LEAF7_FEATURE_BITS_EDX,
++	_CPU_EXTFEATURE_BITS,
++	_CPU_SIGNATURE,
++	_CPU_BRAND,
++	_CPU_LEAF7_FEATURES,
++	_CPU_EXTFEATURES,
++	_CPU_LOGICAL_PER_PACKAGE,
++	_CPU_CORES_PER_PACKAGE,
++	_CPU_MWAIT,
++	_CPU_THERMAL,
++	_CPU_XSAVE,
++	_CPU_ARCH_PERF,
++	_CPU_CACHE,
++	_CPU_ADDRESS_BITS,
++	_CPU_TSC_CCC,
  };
  
  static sysctl_handler(handle_vendor);
-@@ -32,9 +38,40 @@ static sysctl_handler(handle_max_basic);
+@@ -32,24 +68,194 @@ static sysctl_handler(handle_max_basic);
  static sysctl_handler(handle_family);
  static sysctl_handler(handle_model);
  static sysctl_handler(handle_stepping);
@@ -4401,28 +5212,168 @@ index 4319355..52536b9 100644
  static sysctl_handler(handle_core_count);
 +static sysctl_handler(handle_thread_count);
 +static sysctl_handler(handle_virtual_address_size);
++
++static sysctl_handler(handle_max_ext);
++static sysctl_handler(handle_extmodel);
++static sysctl_handler(handle_extfamily);
++static sysctl_handler(handle_feature_bits);
++static sysctl_handler(handle_leaf7_feature_bits);
++static sysctl_handler(handle_leaf7_feature_bits_edx);
++static sysctl_handler(handle_extfeature_bits);
++static sysctl_handler(handle_signature);
++static sysctl_handler(handle_brand);
++static sysctl_handler(handle_leaf7_features);
++static sysctl_handler(handle_extfeatures);
++static sysctl_handler(handle_logical_per_package);
++static sysctl_handler(handle_cores_per_package);
++static sysctl_handler(handle_tsc_frequency);
++
++/* cpuid-derived int keys: leaf, subleaf, register (0-3 = eax-edx), first and
++ * last bit; XNU answers ENOENT when the leaf is above the maximum basic leaf. */
++#define leaf_field_handler(_name, _leaf, _subleaf, _reg, _lo, _hi) \
++	static sysctl_handler(handle_##_name) { return cpuid_field(old, oldlen, _leaf, _subleaf, _reg, _lo, _hi); }
++static long cpuid_field(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf, int reg, int lo, int hi);
++static long cpuid_leaf_words(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf);
++
++leaf_field_handler(mwait_linesize_min, 5, 0, 0, 0, 31)
++leaf_field_handler(mwait_linesize_max, 5, 0, 1, 0, 31)
++leaf_field_handler(mwait_extensions, 5, 0, 2, 0, 31)
++leaf_field_handler(mwait_sub_Cstates, 5, 0, 3, 0, 31)
++leaf_field_handler(thermal_sensor, 6, 0, 0, 0, 0)
++leaf_field_handler(thermal_dynamic_acceleration, 6, 0, 0, 1, 1)
++leaf_field_handler(thermal_invariant_APIC_timer, 6, 0, 0, 2, 2)
++leaf_field_handler(thermal_thresholds, 6, 0, 1, 0, 3)
++leaf_field_handler(thermal_ACNT_MCNT, 6, 0, 2, 0, 0)
++leaf_field_handler(thermal_core_power_limits, 6, 0, 0, 4, 4)
++leaf_field_handler(thermal_fine_grain_clock_mod, 6, 0, 0, 5, 5)
++leaf_field_handler(thermal_package_thermal_intr, 6, 0, 0, 6, 6)
++leaf_field_handler(thermal_hardware_feedback, 6, 0, 2, 1, 1)
++leaf_field_handler(thermal_energy_policy, 6, 0, 2, 3, 3)
++leaf_field_handler(arch_perf_version, 0xa, 0, 0, 0, 7)
++leaf_field_handler(arch_perf_number, 0xa, 0, 0, 8, 15)
++leaf_field_handler(arch_perf_width, 0xa, 0, 0, 16, 23)
++leaf_field_handler(arch_perf_events_number, 0xa, 0, 0, 24, 31)
++leaf_field_handler(arch_perf_events, 0xa, 0, 1, 0, 31)
++leaf_field_handler(arch_perf_fixed_number, 0xa, 0, 3, 0, 4)
++leaf_field_handler(arch_perf_fixed_width, 0xa, 0, 3, 5, 12)
++leaf_field_handler(tsc_ccc_numerator, 0x15, 0, 1, 0, 31)
++leaf_field_handler(tsc_ccc_denominator, 0x15, 0, 0, 0, 31)
++leaf_field_handler(cache_linesize, 0x80000006, 0, 2, 0, 7)
++leaf_field_handler(cache_size, 0x80000006, 0, 2, 16, 31)
++leaf_field_handler(address_bits_physical, 0x80000008, 0, 0, 0, 7)
++leaf_field_handler(address_bits_virtual, 0x80000008, 0, 0, 8, 15)
++static sysctl_handler(handle_cache_L2_associativity);
++static sysctl_handler(handle_xsave_extended_state) { return cpuid_leaf_words(old, oldlen, 0xd, 0); }
++static sysctl_handler(handle_xsave_extended_state1) { return cpuid_leaf_words(old, oldlen, 0xd, 1); }
++
++static const struct known_sysctl sysctls_machdep_cpu_mwait[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "linesize_min", .handler = handle_mwait_linesize_min },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "linesize_max", .handler = handle_mwait_linesize_max },
++	{ .oid = 1002, .type = CTLTYPE_INT, .exttype = "I", .name = "extensions", .handler = handle_mwait_extensions },
++	{ .oid = 1003, .type = CTLTYPE_INT, .exttype = "I", .name = "sub_Cstates", .handler = handle_mwait_sub_Cstates },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_cpu_thermal[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "sensor", .handler = handle_thermal_sensor },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "dynamic_acceleration", .handler = handle_thermal_dynamic_acceleration },
++	{ .oid = 1002, .type = CTLTYPE_INT, .exttype = "I", .name = "invariant_APIC_timer", .handler = handle_thermal_invariant_APIC_timer },
++	{ .oid = 1003, .type = CTLTYPE_INT, .exttype = "I", .name = "thresholds", .handler = handle_thermal_thresholds },
++	{ .oid = 1004, .type = CTLTYPE_INT, .exttype = "I", .name = "ACNT_MCNT", .handler = handle_thermal_ACNT_MCNT },
++	{ .oid = 1005, .type = CTLTYPE_INT, .exttype = "I", .name = "core_power_limits", .handler = handle_thermal_core_power_limits },
++	{ .oid = 1006, .type = CTLTYPE_INT, .exttype = "I", .name = "fine_grain_clock_mod", .handler = handle_thermal_fine_grain_clock_mod },
++	{ .oid = 1007, .type = CTLTYPE_INT, .exttype = "I", .name = "package_thermal_intr", .handler = handle_thermal_package_thermal_intr },
++	{ .oid = 1008, .type = CTLTYPE_INT, .exttype = "I", .name = "hardware_feedback", .handler = handle_thermal_hardware_feedback },
++	{ .oid = 1009, .type = CTLTYPE_INT, .exttype = "I", .name = "energy_policy", .handler = handle_thermal_energy_policy },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_cpu_xsave[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "IU", .name = "extended_state", .handler = handle_xsave_extended_state },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "IU", .name = "extended_state1", .handler = handle_xsave_extended_state1 },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_cpu_arch_perf[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "version", .handler = handle_arch_perf_version },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "number", .handler = handle_arch_perf_number },
++	{ .oid = 1002, .type = CTLTYPE_INT, .exttype = "I", .name = "width", .handler = handle_arch_perf_width },
++	{ .oid = 1003, .type = CTLTYPE_INT, .exttype = "I", .name = "events_number", .handler = handle_arch_perf_events_number },
++	{ .oid = 1004, .type = CTLTYPE_INT, .exttype = "I", .name = "events", .handler = handle_arch_perf_events },
++	{ .oid = 1005, .type = CTLTYPE_INT, .exttype = "I", .name = "fixed_number", .handler = handle_arch_perf_fixed_number },
++	{ .oid = 1006, .type = CTLTYPE_INT, .exttype = "I", .name = "fixed_width", .handler = handle_arch_perf_fixed_width },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_cpu_cache[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "linesize", .handler = handle_cache_linesize },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "L2_associativity", .handler = handle_cache_L2_associativity },
++	{ .oid = 1002, .type = CTLTYPE_INT, .exttype = "I", .name = "size", .handler = handle_cache_size },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_cpu_address_bits[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "physical", .handler = handle_address_bits_physical },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual", .handler = handle_address_bits_virtual },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_cpu_tsc_ccc[] = {
++	{ .oid = 1000, .type = CTLTYPE_INT, .exttype = "I", .name = "numerator", .handler = handle_tsc_ccc_numerator },
++	{ .oid = 1001, .type = CTLTYPE_INT, .exttype = "I", .name = "denominator", .handler = handle_tsc_ccc_denominator },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_machdep_tsc[] = {
++	{ .oid = _TSC_FREQUENCY, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "frequency", .handler = handle_tsc_frequency },
++	{ .oid = -1 }
++};
  
  const struct known_sysctl sysctls_machdep_cpu[] = {
-     { .oid = _CPU_MAX_BASIC, .type = CTLTYPE_INT, .exttype = "I", .name = "max_basic", .handler = handle_max_basic },
-@@ -42,14 +79,16 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
+-    { .oid = _CPU_MAX_BASIC, .type = CTLTYPE_INT, .exttype = "I", .name = "max_basic", .handler = handle_max_basic },
+-		{ .oid = _CPU_VENDOR, .type = CTLTYPE_STRING, .exttype = "S", .name = "vendor", .handler = handle_vendor },
++    { .oid = _CPU_MAX_BASIC, .type = CTLTYPE_INT, .exttype = "IU", .name = "max_basic", .handler = handle_max_basic },
++		{ .oid = _CPU_VENDOR, .type = CTLTYPE_STRING, .exttype = "A", .name = "vendor", .handler = handle_vendor },
      { .oid = _CPU_FAMILY, .type = CTLTYPE_INT, .exttype = "I", .name = "family", .handler = handle_family },
  		{ .oid = _CPU_MODEL, .type = CTLTYPE_INT, .exttype = "I", .name = "model", .handler = handle_model },
  		{ .oid = _CPU_STEPPING, .type = CTLTYPE_INT, .exttype = "I", .name = "stepping", .handler = handle_stepping },
 -		{ .oid = _CPU_BRAND_STRING, .type = CTLTYPE_STRING, .exttype = "S", .name = "vendor", .handler = handle_brand_string },
-+		{ .oid = _CPU_BRAND_STRING, .type = CTLTYPE_STRING, .exttype = "S", .name = "brand_string", .handler = handle_brand_string },
- 		{ .oid = _CPU_FEATURES, .type = CTLTYPE_STRING, .exttype = "S", .name = "features", .handler = handle_features },
+-		{ .oid = _CPU_FEATURES, .type = CTLTYPE_STRING, .exttype = "S", .name = "features", .handler = handle_features },
++		{ .oid = _CPU_BRAND_STRING, .type = CTLTYPE_STRING, .exttype = "A", .name = "brand_string", .handler = handle_brand_string },
++		{ .oid = _CPU_FEATURES, .type = CTLTYPE_STRING, .exttype = "A", .name = "features", .handler = handle_features },
  		{ .oid = _CPU_CORE_COUNT, .type = CTLTYPE_INT, .exttype = "I", .name = "core_count", .handler = handle_core_count },
 +		{ .oid = _CPU_THREAD_COUNT, .type = CTLTYPE_INT, .exttype = "I", .name = "thread_count", .handler = handle_thread_count },
++	{ .oid = _CPU_MAX_EXT, .type = CTLTYPE_INT, .exttype = "IU", .name = "max_ext", .handler = handle_max_ext },
++	{ .oid = _CPU_EXTMODEL, .type = CTLTYPE_INT, .exttype = "I", .name = "extmodel", .handler = handle_extmodel },
++	{ .oid = _CPU_EXTFAMILY, .type = CTLTYPE_INT, .exttype = "I", .name = "extfamily", .handler = handle_extfamily },
++	{ .oid = _CPU_FEATURE_BITS, .type = CTLTYPE_QUAD, .exttype = "IU", .name = "feature_bits", .handler = handle_feature_bits },
++	{ .oid = _CPU_LEAF7_FEATURE_BITS, .type = CTLTYPE_INT, .exttype = "IU", .name = "leaf7_feature_bits", .handler = handle_leaf7_feature_bits },
++	{ .oid = _CPU_LEAF7_FEATURE_BITS_EDX, .type = CTLTYPE_INT, .exttype = "IU", .name = "leaf7_feature_bits_edx", .handler = handle_leaf7_feature_bits_edx },
++	{ .oid = _CPU_EXTFEATURE_BITS, .type = CTLTYPE_QUAD, .exttype = "IU", .name = "extfeature_bits", .handler = handle_extfeature_bits },
++	{ .oid = _CPU_SIGNATURE, .type = CTLTYPE_INT, .exttype = "I", .name = "signature", .handler = handle_signature },
++	{ .oid = _CPU_BRAND, .type = CTLTYPE_INT, .exttype = "I", .name = "brand", .handler = handle_brand },
++	{ .oid = _CPU_LEAF7_FEATURES, .type = CTLTYPE_STRING, .exttype = "A", .name = "leaf7_features", .handler = handle_leaf7_features },
++	{ .oid = _CPU_EXTFEATURES, .type = CTLTYPE_STRING, .exttype = "A", .name = "extfeatures", .handler = handle_extfeatures },
++	{ .oid = _CPU_LOGICAL_PER_PACKAGE, .type = CTLTYPE_INT, .exttype = "I", .name = "logical_per_package", .handler = handle_logical_per_package },
++	{ .oid = _CPU_CORES_PER_PACKAGE, .type = CTLTYPE_INT, .exttype = "I", .name = "cores_per_package", .handler = handle_cores_per_package },
++	{ .oid = _CPU_MWAIT, .type = CTLTYPE_NODE, .exttype = "", .name = "mwait", .subctls = sysctls_machdep_cpu_mwait },
++	{ .oid = _CPU_THERMAL, .type = CTLTYPE_NODE, .exttype = "", .name = "thermal", .subctls = sysctls_machdep_cpu_thermal },
++	{ .oid = _CPU_XSAVE, .type = CTLTYPE_NODE, .exttype = "", .name = "xsave", .subctls = sysctls_machdep_cpu_xsave },
++	{ .oid = _CPU_ARCH_PERF, .type = CTLTYPE_NODE, .exttype = "", .name = "arch_perf", .subctls = sysctls_machdep_cpu_arch_perf },
++	{ .oid = _CPU_CACHE, .type = CTLTYPE_NODE, .exttype = "", .name = "cache", .subctls = sysctls_machdep_cpu_cache },
++	{ .oid = _CPU_ADDRESS_BITS, .type = CTLTYPE_NODE, .exttype = "", .name = "address_bits", .subctls = sysctls_machdep_cpu_address_bits },
++	{ .oid = _CPU_TSC_CCC, .type = CTLTYPE_NODE, .exttype = "", .name = "tsc_ccc", .subctls = sysctls_machdep_cpu_tsc_ccc },
  	{ .oid = -1 }
  };
  
  const struct known_sysctl sysctls_machdep[] = {
  	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
 +	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
++	{ .oid = _MACHDEP_TSC, .type = CTLTYPE_NODE, .exttype = "", .name = "tsc", .subctls = sysctls_machdep_tsc },
  	{ .oid = -1 }
  };
  
-@@ -70,31 +109,109 @@ const struct known_sysctl sysctls_machdep[] = {
+@@ -70,31 +276,109 @@ const struct known_sysctl sysctls_machdep[] = {
  #endif
  
  
@@ -4542,37 +5493,28 @@ index 4319355..52536b9 100644
  	v.name[12] = 0;
  	copyout_string(v.name, (char*) old, oldlen);
  
-@@ -103,211 +220,202 @@ sysctl_handler(handle_vendor)
+@@ -103,219 +387,651 @@ sysctl_handler(handle_vendor)
  
  sysctl_handler(handle_max_basic)
  {
 -	setup(0);
--
 +	unsigned int eax, ebx, ecx, edx;
  
--    __cpuid(level, eax, ebx, ecx, edx);
 +	if (darling_compat_profile_enabled())
 +		return copyout_int32(darling_compat_cpu_identity()->max_basic, old, oldlen);
  
--	copyout_int(eax, (char*)old,oldlen);
--
--	return 0;
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	cpuid_leaf(0, &eax, &ebx, &ecx, &edx);
 +	return copyout_int32(eax, old, oldlen);
- }
++}
  
- sysctl_handler(handle_family)
- {
--    setup(1);
--
--    __cpuid(level, eax, ebx, ecx, edx);
+-	copyout_int(eax, (char*)old,oldlen);
++sysctl_handler(handle_family)
++{
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
  
--    eax = eax >> 7;
--    eax &= 15;
--
--    copyout_int(eax, old, oldlen);
+-	return 0;
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
 +	else
@@ -4580,23 +5522,17 @@ index 4319355..52536b9 100644
 +		cpuid_leaf(1, &eax, &ebx, &ecx, &edx);
 +		signature = eax;
 +	}
- 
--    return 0;
++
 +	return copyout_int32(signature_family(signature), old, oldlen);
  }
  
- sysctl_handler(handle_model)
+-sysctl_handler(handle_family)
++sysctl_handler(handle_model)
  {
 -    setup(1);
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
- 
--    __cpuid(level, eax, ebx, ecx, edx);
--
--    eax = eax >> 3;
--    eax &= 15;
--
--    copyout_int(eax,(char*)old, oldlen);
++
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
 +	else
@@ -4605,21 +5541,18 @@ index 4319355..52536b9 100644
 +		signature = eax;
 +	}
  
--    return 0;
-+	return copyout_int32(signature_model(signature), old, oldlen);
- }
- 
- sysctl_handler(handle_stepping)
- {
--    setup(1);
--
 -    __cpuid(level, eax, ebx, ecx, edx);
--
++	return copyout_int32(signature_model(signature), old, oldlen);
++}
+ 
+-    eax = eax >> 7;
 -    eax &= 15;
++sysctl_handler(handle_stepping)
++{
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
  
--    copyout_int(eax,(char*)old, oldlen);
+-    copyout_int(eax, old, oldlen);
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
 +	else
@@ -4632,17 +5565,12 @@ index 4319355..52536b9 100644
 +	return copyout_int32(signature & 0xfu, old, oldlen);
  }
  
+-sysctl_handler(handle_model)
 +// Original cpuid-based implementation, replaced by the profile-aware brand string above
 +#if 0
- sysctl_handler(handle_brand_string)
++sysctl_handler(handle_brand_string)
  {
--    setup(0x80000000);
--
--    __cpuid(level,eax,ebx, ecx, edx);
--
--    if (eax < 0x80000004) // the information is not implemented
--        return 2;
--
+-    setup(1);
 +	union
 +	{
 +		unsigned int brand[12];
@@ -4650,25 +5578,15 @@ index 4319355..52536b9 100644
 +	} v;
 +	unsigned int eax, ebx, ecx, edx;
  
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	__asm__("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx) : "0" (0x80000000u), "2" (0));
  
--    union
--    {
--        unsigned int brand[12];
--        char name[49];
--    } v;
+-    eax = eax >> 3;
+-    eax &= 15;
 +	if (eax < 0x80000004) // the information is not implemented
 +		return -ENOENT;
  
--		for (int i = 1; i < 4; i++)
--		{
--				eax = 0x80000000+i;
--				__cpuid(level, eax, ebx, ecx, edx);
--				v.brand[0x0+(i-1)*4] = eax;
--				v.brand[0x1+(i-1)*4] = ebx;
--				v.brand[0x2+(i-1)*4] = ecx;
--				v.brand[0x3+(i-1)*4] = edx;
--		}
+-    copyout_int(eax,(char*)old, oldlen);
 +	for (unsigned int i = 0; i < 3; i++)
 +	{
 +		__asm__("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx) : "0" (0x80000002u + i), "2" (0));
@@ -4677,9 +5595,7 @@ index 4319355..52536b9 100644
 +		v.brand[i * 4 + 2] = ecx;
 +		v.brand[i * 4 + 3] = edx;
 +	}
- 
--    v.name[48] = 0;
--    copyout_string(v.name, (char*) old, oldlen);
++
 +	v.name[48] = 0;
 +	copyout_string(v.name, (char*) old, oldlen);
  
@@ -4688,8 +5604,10 @@ index 4319355..52536b9 100644
  }
 +#endif
  
- sysctl_handler(handle_features)
+-sysctl_handler(handle_stepping)
++sysctl_handler(handle_features)
  {
+-    setup(1);
 +	// Leaf 1 EDX then ECX, named and ordered like xnu's cpuid feature_map
 +	// (osfmk/i386/cpuid.c): a real i7-9750H prints "FPU VME ... PBE SSE3
 +	// PCLMULQDQ ... AVX1.0 RDRAND F16C". The old code read leaf 0, whose EDX is
@@ -4725,84 +5643,17 @@ index 4319355..52536b9 100644
 +		ecx = (ecx & id->leaf1_ecx) | (id->leaf1_ecx & id->leaf1_ecx_system);
 +	}
  
--    setup(1);
--
--    static const char features[][7] = {"FPU","VME", "DE", "PSE", "TSC", "MSR", "PAE", "MCE", "CX8", "APIC", "","SEP","MTRR","PGE",
--                        "MCA", "CMOV", "PAT", "PSE-36", "PSN", "CLFSH", "", "DS", "ACPI", "MMX", "FXSR", "SSE", "SSE2", "SS",
--                        "HTT", "TM","IA64","PBE"};
--
--    __cpuid(0,eax,ebx,ecx,edx);
--    int current_length = 0;
--
--    if (old != NULL)
--    {
--
--        char *outsr = (char*)old;
--
--        for (int i = 0; i < 32; i++)
--        {
--            if (i == 10 || i == 20)
--                continue;
--
--            if ( (edx & (1<<i)) && current_length < *oldlen)
--            {
--                if (current_length)
--                {
--                    outsr[current_length] = ' ';
--
--                    current_length++;
--                }
--                if (current_length < *oldlen)
--                {
--                    int len = __simple_strlen(features[i]);
--                    
--                    strncpy(outsr + current_length, features[i],
--                    *oldlen - current_length);
--
--                    current_length += len;
--                }
--            }
--        }
--
--        if (current_length < *oldlen)
--        {
--            outsr[current_length] = '\0';
--        }
--
--    }
--    else
--    {
--
--        for (int i = 0; i < 32; i++)
--        {
--
--            if (i == 10 || i == 20)
--                continue;
--
--            if (edx & (1<<i)) 
--            {
--                if (current_length != 0)
--                    current_length++;
--                
--                current_length += __simple_strlen(features[i]);
--            }
--
--        }
--
--        if (oldlen)
--            *oldlen = current_length;
--
--    }
--        
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	for (size_t i = 0; i < sizeof(features) / sizeof(features[0]); i++)
 +	{
 +		unsigned int word = features[i].bit < 32 ? edx : ecx;
 +		const char* name = features[i].name;
  
+-    eax &= 15;
 +		if (!(word & (1u << (features[i].bit & 31))))
 +			continue;
  
--    return 0;
+-    copyout_int(eax,(char*)old, oldlen);
 +		if (length != 0 && length < (int) sizeof(buffer) - 1)
 +			buffer[length++] = ' ';
 +		while (*name && length < (int) sizeof(buffer) - 1)
@@ -4810,16 +5661,17 @@ index 4319355..52536b9 100644
 +	}
 +	buffer[length] = '\0';
  
+-    return 0;
 +	copyout_string(buffer, (char*) old, oldlen);
 +	return 0;
  }
  
--
- // TODO: i doubt core count is ever going to change.
- //       this is something that could be cached if we had some way of doing something only once in libsystem_kernel (i.e. a simple version of dispatch_once).
- sysctl_handler(handle_core_count) {
--	// it's easier to use /proc/cpuinfo for this.
--	// using cpuid directly is more difficult because AMD processors don't use the same method as Intel processors.
+-sysctl_handler(handle_brand_string)
+-{
+-    setup(0x80000000);
++// TODO: i doubt core count is ever going to change.
++//       this is something that could be cached if we had some way of doing something only once in libsystem_kernel (i.e. a simple version of dispatch_once).
++sysctl_handler(handle_core_count) {
 +	// the topology probe (shared with the hw.* sysctls) reads the host's
 +	// package/core ids and caches the answer; fall back to /proc/cpuinfo when
 +	// the host doesn't expose /sys.
@@ -4827,61 +5679,52 @@ index 4319355..52536b9 100644
 +	size_t core_count = (topo->detected && !topo->fixed) ? topo->physical_online : 0;
 +	int infofd = -1;
  
--	int infofd = sys_open_nocancel("/proc/cpuinfo", BSD_O_RDONLY, 0);
--	struct rdline_buffer rbuf;
--	const char* line;
+-    __cpuid(level,eax,ebx, ecx, edx);
 +	if (core_count == 0) {
 +		// it's easier to use /proc/cpuinfo for this.
 +		// using cpuid directly is more difficult because AMD processors don't use the same method as Intel processors.
  
--	// a reasonable default
--	size_t core_count = 1;
+-    if (eax < 0x80000004) // the information is not implemented
+-        return 2;
 +		infofd = sys_open_nocancel("/proc/cpuinfo", BSD_O_RDONLY, 0);
 +		struct rdline_buffer rbuf;
 +		const char* line;
  
--	if (infofd < 0)
--		goto out;
 +		// a reasonable default
 +		core_count = 1;
  
--	_readline_init(&rbuf);
 +		if (infofd < 0)
 +			goto out;
  
--	while ((line = _readline(infofd, &rbuf)) != NULL) {
--		if (strncmp(line, "cpu cores", 9) != 0) {
--			continue;
--		}
+-    union
+-    {
+-        unsigned int brand[12];
+-        char name[49];
+-    } v;
 +		_readline_init(&rbuf);
  
--		// great, we've got "cpu cores"
--		// now find the actual number
--		while (*line != ':' && *line != '\0')
--			++line;
+-		for (int i = 1; i < 4; i++)
+-		{
+-				eax = 0x80000000+i;
+-				__cpuid(level, eax, ebx, ecx, edx);
+-				v.brand[0x0+(i-1)*4] = eax;
+-				v.brand[0x1+(i-1)*4] = ebx;
+-				v.brand[0x2+(i-1)*4] = ecx;
+-				v.brand[0x3+(i-1)*4] = edx;
 +		while ((line = _readline(infofd, &rbuf)) != NULL) {
 +			if (strncmp(line, "cpu cores", 9) != 0) {
 +				continue;
 +			}
- 
--		// shouldn't happen, but just in case
--		if (*line == '\0')
--			continue;
++
 +			// great, we've got "cpu cores"
 +			// now find the actual number
 +			while (*line != ':' && *line != '\0')
 +				++line;
- 
--		++line; // skip the colon
--		if (*line == '\0')
--			continue;
++
 +			// shouldn't happen, but just in case
 +			if (*line == '\0')
 +				continue;
- 
--		++line; // skip the space
--		if (*line == '\0')
--			continue;
++
 +			++line; // skip the colon
 +			if (*line == '\0')
 +				continue;
@@ -4889,19 +5732,21 @@ index 4319355..52536b9 100644
 +			++line; // skip the space
 +			if (*line == '\0')
 +				continue;
- 
--		core_count = __simple_atoi(line, NULL);
--		break;
++
 +			core_count = __simple_atoi(line, NULL);
 +			break;
-+		}
- 	}
- 
- out:
-@@ -319,3 +427,21 @@ out:
- 		*oldlen = sizeof(uint32_t);
- 	return 0;
- }
+ 		}
++	}
++
++out:
++	if (infofd >= 0)
++		close_internal(infofd);
++	if (old != NULL && oldlen && *oldlen >= sizeof(uint32_t))
++		*(uint32_t*)old = core_count;
++	if (oldlen)
++		*oldlen = sizeof(uint32_t);
++	return 0;
++}
 +
 +// The host's online logical CPU count (machdep.cpu.thread_count on macOS).
 +sysctl_handler(handle_thread_count) {
@@ -4919,6 +5764,526 @@ index 4319355..52536b9 100644
 +	if (oldlen)
 +		*oldlen = sizeof(uint32_t);
 +	return 0;
++}
++
++// ---------------------------------------------------------------------------
++// darling-lol: the rest of XNU's x86 machdep.cpu tree, from cpuid as guest code
++// sees it (cpuid_set_generic_info() and cpuid_set_cache_info() in
++// osfmk/i386/cpuid.c). Under the compat profile every leaf goes through the
++// cpuid trap's transform, so these keys, hw.optional and the game's own cpuid
++// cannot disagree. The TLB descriptors, microcode_version and processor_flag
++// (MSRs) are not reported.
+ 
+-    v.name[48] = 0;
+-    copyout_string(v.name, (char*) old, oldlen);
++void darling_sysctl_cpuid(unsigned int leaf, unsigned int subleaf, unsigned int regs[4])
++{
++	unsigned int a, b, c, d;
+ 
+-    return 0;
++	__asm__ ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "0"(leaf), "2"(subleaf));
++#ifdef __x86_64__
++	if (darling_compat_profile_enabled())
++		rclol_cpuid_trace_spoof(leaf, subleaf, &a, &b, &c, &d);
++#endif
++	regs[0] = a;
++	regs[1] = b;
++	regs[2] = c;
++	regs[3] = d;
+ }
+ 
+-sysctl_handler(handle_features)
++// XNU reads a leaf only when the maximum basic (or extended) leaf has it.
++static int cpuid_has_leaf(unsigned int leaf)
+ {
++	unsigned int regs[4];
+ 
+-    setup(1);
++	darling_sysctl_cpuid(leaf & 0x80000000u, 0, regs);
++	return leaf <= regs[0];
++}
+ 
+-    static const char features[][7] = {"FPU","VME", "DE", "PSE", "TSC", "MSR", "PAE", "MCE", "CX8", "APIC", "","SEP","MTRR","PGE",
+-                        "MCA", "CMOV", "PAT", "PSE-36", "PSN", "CLFSH", "", "DS", "ACPI", "MMX", "FXSR", "SSE", "SSE2", "SS",
+-                        "HTT", "TM","IA64","PBE"};
++static unsigned int bitfield(unsigned int word, int lo, int hi)
++{
++	unsigned int width = (unsigned int) (hi - lo + 1);
+ 
+-    __cpuid(0,eax,ebx,ecx,edx);
+-    int current_length = 0;
++	word >>= lo;
++	return width >= 32 ? word : (word & ((1u << width) - 1u));
++}
+ 
+-    if (old != NULL)
+-    {
++static long cpuid_field(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf, int reg, int lo, int hi)
++{
++	unsigned int regs[4];
+ 
+-        char *outsr = (char*)old;
++	if (!cpuid_has_leaf(leaf))
++		return -ENOENT;
++	darling_sysctl_cpuid(leaf, subleaf, regs);
++	return copyout_int32(bitfield(regs[reg], lo, hi), old, oldlen);
++}
+ 
+-        for (int i = 0; i < 32; i++)
+-        {
+-            if (i == 10 || i == 20)
+-                continue;
++// machdep.cpu.xsave.extended_state(1): the four leaf 0xd words
++static long cpuid_leaf_words(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf)
++{
++	unsigned int regs[4];
+ 
+-            if ( (edx & (1<<i)) && current_length < *oldlen)
+-            {
+-                if (current_length)
+-                {
+-                    outsr[current_length] = ' ';
++	if (!cpuid_has_leaf(leaf))
++		return -ENOENT;
++	if (oldlen == NULL)
++		return -EINVAL;
++	if (old == NULL)
++	{
++		*oldlen = sizeof(regs);
++		return 0;
++	}
++	if (*oldlen < sizeof(regs))
++		return -ENOMEM;
++	darling_sysctl_cpuid(leaf, subleaf, regs);
++	memcpy(old, regs, sizeof(regs));
++	*oldlen = sizeof(regs);
++	return 0;
++}
+ 
+-                    current_length++;
+-                }
+-                if (current_length < *oldlen)
+-                {
+-                    int len = __simple_strlen(features[i]);
+-                    
+-                    strncpy(outsr + current_length, features[i],
+-                    *oldlen - current_length);
++static long copyout_u64(unsigned long long value, void* old, unsigned long* oldlen)
++{
++	if (oldlen == NULL)
++		return -EINVAL;
++	if (old == NULL)
++	{
++		*oldlen = sizeof(value);
++		return 0;
++	}
++	if (*oldlen < sizeof(value))
++		return -ENOMEM;
++	*(unsigned long long*) old = value;
++	*oldlen = sizeof(value);
++	return 0;
++}
+ 
+-                    current_length += len;
+-                }
+-            }
+-        }
++#define CPUID_QUAD(hi, lo) (((unsigned long long) (hi) << 32) | (lo))
+ 
+-        if (current_length < *oldlen)
+-        {
+-            outsr[current_length] = '\0';
+-        }
++sysctl_handler(handle_max_ext)
++{
++	unsigned int regs[4];
+ 
+-    }
+-    else
+-    {
++	darling_sysctl_cpuid(0x80000000u, 0, regs);
++	return copyout_int32(regs[0], old, oldlen);
++}
+ 
+-        for (int i = 0; i < 32; i++)
+-        {
++sysctl_handler(handle_signature)
++{
++	unsigned int regs[4];
+ 
+-            if (i == 10 || i == 20)
+-                continue;
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_int32(regs[0], old, oldlen);
++}
+ 
+-            if (edx & (1<<i)) 
+-            {
+-                if (current_length != 0)
+-                    current_length++;
+-                
+-                current_length += __simple_strlen(features[i]);
+-            }
++sysctl_handler(handle_extmodel)
++{
++	unsigned int regs[4];
+ 
+-        }
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_int32(bitfield(regs[0], 16, 19), old, oldlen);
++}
+ 
+-        if (oldlen)
+-            *oldlen = current_length;
++sysctl_handler(handle_extfamily)
++{
++	unsigned int regs[4];
+ 
+-    }
+-        
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_int32(bitfield(regs[0], 20, 27), old, oldlen);
++}
+ 
++sysctl_handler(handle_brand)
++{
++	unsigned int regs[4];
+ 
+-    return 0;
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_int32(bitfield(regs[1], 0, 7), old, oldlen);
++}
+ 
++// machdep.cpu.feature_bits: leaf 1 ECX:EDX, the words machdep.cpu.features names
++sysctl_handler(handle_feature_bits)
++{
++	unsigned int regs[4];
++
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_u64(CPUID_QUAD(regs[2], regs[3]), old, oldlen);
+ }
+ 
++// Leaf 0x80000001 ECX:EDX with leaf 0x80000007's invariant-TSC bit folded in
++static unsigned long long extfeature_bits(void)
++{
++	unsigned int regs[4];
++	unsigned long long bits = 0;
+ 
+-// TODO: i doubt core count is ever going to change.
+-//       this is something that could be cached if we had some way of doing something only once in libsystem_kernel (i.e. a simple version of dispatch_once).
+-sysctl_handler(handle_core_count) {
+-	// it's easier to use /proc/cpuinfo for this.
+-	// using cpuid directly is more difficult because AMD processors don't use the same method as Intel processors.
++	if (cpuid_has_leaf(0x80000001u))
++	{
++		darling_sysctl_cpuid(0x80000001u, 0, regs);
++		bits = CPUID_QUAD(regs[2], regs[3]);
++	}
++	if (cpuid_has_leaf(0x80000007u))
++	{
++		darling_sysctl_cpuid(0x80000007u, 0, regs);
++		bits |= regs[3] & (1u << 8);
++	}
++	return bits;
++}
+ 
+-	int infofd = sys_open_nocancel("/proc/cpuinfo", BSD_O_RDONLY, 0);
+-	struct rdline_buffer rbuf;
+-	const char* line;
++sysctl_handler(handle_extfeature_bits)
++{
++	return copyout_u64(extfeature_bits(), old, oldlen);
++}
+ 
+-	// a reasonable default
+-	size_t core_count = 1;
++// Leaf 7 ECX:EBX and EDX; XNU answers ENOENT when a word is 0
++static void leaf7_words(unsigned long long* features, unsigned int* extfeatures)
++{
++	unsigned int regs[4];
++
++	*features = 0;
++	*extfeatures = 0;
++	if (!cpuid_has_leaf(7))
++		return;
++	darling_sysctl_cpuid(7, 0, regs);
++	*features = CPUID_QUAD(regs[2], regs[1]);
++	*extfeatures = regs[3];
++}
+ 
+-	if (infofd < 0)
+-		goto out;
++// CTLTYPE_INT, but XNU copies out the 64-bit word
++sysctl_handler(handle_leaf7_feature_bits)
++{
++	unsigned long long features;
++	unsigned int extfeatures;
+ 
+-	_readline_init(&rbuf);
++	leaf7_words(&features, &extfeatures);
++	if (features == 0)
++		return -ENOENT;
++	return copyout_u64(features, old, oldlen);
++}
+ 
+-	while ((line = _readline(infofd, &rbuf)) != NULL) {
+-		if (strncmp(line, "cpu cores", 9) != 0) {
+-			continue;
+-		}
++sysctl_handler(handle_leaf7_feature_bits_edx)
++{
++	unsigned long long features;
++	unsigned int extfeatures;
+ 
+-		// great, we've got "cpu cores"
+-		// now find the actual number
+-		while (*line != ':' && *line != '\0')
+-			++line;
++	leaf7_words(&features, &extfeatures);
++	if (extfeatures == 0)
++		return -ENOENT;
++	return copyout_int32(extfeatures, old, oldlen);
++}
+ 
+-		// shouldn't happen, but just in case
+-		if (*line == '\0')
+-			continue;
++struct cpuid_name
++{
++	unsigned long long mask;
++	const char* name;
++};
+ 
+-		++line; // skip the colon
+-		if (*line == '\0')
+-			continue;
++// XNU's extfeature_map, leaf7_feature_map and leaf7_extfeature_map
++static const struct cpuid_name extfeature_names[] = {
++	{ 1ULL << 11, "SYSCALL" }, { 1ULL << 20, "XD" }, { 1ULL << 26, "1GBPAGE" },
++	{ 1ULL << 29, "EM64T" }, { 1ULL << 32, "LAHF" }, { 1ULL << 37, "LZCNT" },
++	{ 1ULL << 40, "PREFETCHW" }, { 1ULL << 27, "RDTSCP" }, { 1ULL << 8, "TSCI" },
++	{ 0, 0 }
++};
+ 
+-		++line; // skip the space
+-		if (*line == '\0')
+-			continue;
++static const struct cpuid_name leaf7_feature_names[] = {
++	{ 1ULL << 0, "RDWRFSGS" }, { 1ULL << 1, "TSC_THREAD_OFFSET" }, { 1ULL << 2, "SGX" },
++	{ 1ULL << 3, "BMI1" }, { 1ULL << 4, "HLE" }, { 1ULL << 5, "AVX2" }, { 1ULL << 6, "FDPEO" },
++	{ 1ULL << 7, "SMEP" }, { 1ULL << 8, "BMI2" }, { 1ULL << 9, "ERMS" }, { 1ULL << 10, "INVPCID" },
++	{ 1ULL << 11, "RTM" }, { 1ULL << 12, "PQM" }, { 1ULL << 13, "FPU_CSDS" }, { 1ULL << 14, "MPX" },
++	{ 1ULL << 15, "PQE" }, { 1ULL << 16, "AVX512F" }, { 1ULL << 17, "AVX512DQ" },
++	{ 1ULL << 18, "RDSEED" }, { 1ULL << 19, "ADX" }, { 1ULL << 20, "SMAP" },
++	{ 1ULL << 21, "AVX512IFMA" }, { 1ULL << 23, "CLFSOPT" }, { 1ULL << 24, "CLWB" },
++	{ 1ULL << 25, "IPT" }, { 1ULL << 28, "AVX512CD" }, { 1ULL << 29, "SHA" },
++	{ 1ULL << 30, "AVX512BW" }, { 1ULL << 31, "AVX512VL" },
++	{ 1ULL << 32, "PREFETCHWT1" }, { 1ULL << 33, "AVX512VBMI" }, { 1ULL << 34, "UMIP" },
++	{ 1ULL << 35, "PKU" }, { 1ULL << 36, "OSPKE" }, { 1ULL << 37, "WAITPKG" },
++	{ 1ULL << 40, "GFNI" }, { 1ULL << 41, "VAES" }, { 1ULL << 42, "VPCLMULQDQ" },
++	{ 1ULL << 43, "AVX512VNNI" }, { 1ULL << 44, "AVX512BITALG" }, { 1ULL << 46, "AVX512VPOPCNTDQ" },
++	{ 1ULL << 54, "RDPID" }, { 1ULL << 57, "CLDEMOTE" }, { 1ULL << 59, "MOVDIRI" },
++	{ 1ULL << 60, "MOVDIRI64B" }, { 1ULL << 62, "SGXLC" },
++	{ 0, 0 }
++};
+ 
+-		core_count = __simple_atoi(line, NULL);
+-		break;
++static const struct cpuid_name leaf7_extfeature_names[] = {
++	{ 1ULL << 2, "AVX5124VNNIW" }, { 1ULL << 3, "AVX5124FMAPS" }, { 1ULL << 4, "FSREPMOV" },
++	{ 1ULL << 10, "MDCLEAR" }, { 1ULL << 13, "TSXFA" }, { 1ULL << 26, "IBRS" },
++	{ 1ULL << 27, "STIBP" }, { 1ULL << 28, "L1DF" }, { 1ULL << 29, "ACAPMSR" },
++	{ 1ULL << 30, "CCAPMSR" }, { 1ULL << 31, "SSBD" },
++	{ 0, 0 }
++};
++
++// cpuid_get_names(): the names of the set bits in table order, space separated
++static int cpuid_names(const struct cpuid_name* map, unsigned long long bits, char* buf, int length, int size)
++{
++	for (int i = 0; map[i].mask != 0; i++)
++	{
++		const char* name = map[i].name;
++
++		if (!(bits & map[i].mask))
++			continue;
++		if (length != 0 && length < size - 1)
++			buf[length++] = ' ';
++		while (*name && length < size - 1)
++			buf[length++] = *name++;
+ 	}
++	buf[length] = '\0';
++	return length;
++}
+ 
+-out:
+-	if (infofd >= 0)
+-		close_internal(infofd);
+-	if (old != NULL && oldlen && *oldlen >= sizeof(uint32_t))
+-		*(uint32_t*)old = core_count;
+-	if (oldlen)
+-		*oldlen = sizeof(uint32_t);
++sysctl_handler(handle_extfeatures)
++{
++	char buffer[512];
++
++	cpuid_names(extfeature_names, extfeature_bits(), buffer, 0, sizeof(buffer));
++	copyout_string(buffer, (char*) old, oldlen);
+ 	return 0;
+ }
++
++sysctl_handler(handle_leaf7_features)
++{
++	char buffer[512];
++	unsigned long long features;
++	unsigned int extfeatures;
++	int length;
++
++	leaf7_words(&features, &extfeatures);
++	if (features == 0 && extfeatures == 0)
++		return -ENOENT;
++	length = cpuid_names(leaf7_feature_names, features, buffer, 0, sizeof(buffer));
++	if (extfeatures != 0)
++	{
++		if (length < (int) sizeof(buffer) - 1)
++			buffer[length++] = ' ';
++		buffer[length] = '\0';
++		cpuid_names(leaf7_extfeature_names, extfeatures, buffer + length, 0, sizeof(buffer) - length);
++	}
++	copyout_string(buffer, (char*) old, oldlen);
++	return 0;
++}
++
++// Leaf 1 EBX[23:16] when the HTT bit is set; ENOENT otherwise
++sysctl_handler(handle_logical_per_package)
++{
++	unsigned int regs[4];
++
++	darling_sysctl_cpuid(1, 0, regs);
++	if (!(regs[3] & (1u << 28)))
++		return -ENOENT;
++	return copyout_int32(bitfield(regs[1], 16, 23), old, oldlen);
++}
++
++// Leaf 4 EAX[31:26] + 1 (1 without the deterministic cache leaf)
++sysctl_handler(handle_cores_per_package)
++{
++	unsigned int regs[4];
++	unsigned int cores = 1;
++
++	if (cpuid_has_leaf(4))
++	{
++		darling_sysctl_cpuid(4, 0, regs);
++		if (bitfield(regs[0], 0, 4) != 0)
++			cores = bitfield(regs[0], 26, 31) + 1;
++	}
++	return copyout_int32(cores, old, oldlen);
++}
++
++// The L2's ways from leaf 4, else leaf 0x80000006's encoding
++static sysctl_handler(handle_cache_L2_associativity)
++{
++	unsigned int regs[4];
++	unsigned int assoc = 0;
++
++	if (!cpuid_has_leaf(0x80000006u))
++		return -ENOENT;
++	darling_sysctl_cpuid(0x80000006u, 0, regs);
++	assoc = bitfield(regs[2], 12, 15);
++	if (assoc == 6)
++		assoc = 8;
++	else if (assoc == 8)
++		assoc = 16;
++	else if (assoc == 0xf)
++		assoc = 0xffff;
++
++	if (cpuid_has_leaf(4))
++	{
++		for (unsigned int index = 0; index < 16; index++)
++		{
++			darling_sysctl_cpuid(4, index, regs);
++			if (bitfield(regs[0], 0, 4) == 0)
++				break;
++			if (bitfield(regs[0], 5, 7) == 2 && bitfield(regs[0], 0, 4) == 3)
++				assoc = bitfield(regs[1], 22, 31) + 1;
++		}
++	}
++	return copyout_int32(assoc, old, oldlen);
++}
++
++/* darling-lol: machdep.tsc.frequency, which code converting rdtsc deltas to
++ * time reads (Abseil's cycle clock does). The guest's rdtsc runs at the
++ * host's TSC rate, so this is the host TSC frequency, measured once per process
++ * against CLOCK_MONOTONIC_RAW over 10 ms and rounded to 1 kHz (Linux's tsc_khz
++ * granularity). It is not the compatibility part's 2.592 GHz: a wrong rate
++ * would make every such clock run fast or slow. */
++struct tsc_timespec
++{
++	long tv_sec;
++	long tv_nsec;
++};
++
++#define TSC_LINUX_CLOCK_MONOTONIC_RAW 4
++#define TSC_CALIBRATION_NS 10000000LL
++
++static unsigned long long tsc_read(void)
++{
++	unsigned int lo, hi;
++
++	__asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
++	return ((unsigned long long) hi << 32) | lo;
++}
++
++static long long tsc_clock_ns(void)
++{
++	struct tsc_timespec ts;
++
++	if (LINUX_SYSCALL(__NR_clock_gettime, TSC_LINUX_CLOCK_MONOTONIC_RAW, &ts) != 0)
++		return -1;
++	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
++}
++
++// A clock reading bracketed by two TSC reads; the TSC value is their midpoint.
++static long long tsc_sample(unsigned long long* tsc)
++{
++	unsigned long long before = tsc_read();
++	long long ns = tsc_clock_ns();
++	unsigned long long after = tsc_read();
++
++	*tsc = before + (after - before) / 2;
++	return ns;
++}
++
++// cycles over ns, in Hz rounded to the nearest kHz
++static unsigned long long tsc_frequency_hz(unsigned long long cycles, long long ns)
++{
++	unsigned long long khz;
++
++	if (ns <= 0)
++		return 0;
++	khz = (cycles * 1000000ULL + (unsigned long long) ns / 2) / (unsigned long long) ns;
++	return khz * 1000ULL;
++}
++
++sysctl_handler(handle_tsc_frequency)
++{
++	static unsigned long long frequency;
++
++	if (frequency == 0 && old != NULL)
++	{
++		unsigned long long tsc0, tsc1;
++		long long ns0 = tsc_sample(&tsc0), ns1 = ns0;
++
++		if (ns0 < 0)
++			return -ENOENT;
++		while (ns1 >= 0 && ns1 - ns0 < TSC_CALIBRATION_NS)
++			ns1 = tsc_sample(&tsc1);
++		if (ns1 < 0)
++			return -ENOENT;
++		frequency = tsc_frequency_hz(tsc1 - tsc0, ns1 - ns0);
++		if (frequency == 0)
++			return -ENOENT;
++	}
++	return copyout_u64(frequency, old, oldlen);
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
 index 8fabdda..47379f1 100644
@@ -6433,10 +7798,10 @@ index 0a8f1e4..9651453 100644
  
  	if (cmd != NULL)
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
-index 10f39a5..29747d4 100644
+index 10f39a5..9647640 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
-@@ -42,11 +42,15 @@ const struct known_sysctl sysctls_root = {
+@@ -42,16 +42,48 @@ const struct known_sysctl sysctls_root = {
  
  void copyout_string(const char* str, char* out, unsigned long* out_len)
  {
@@ -6456,7 +7821,40 @@ index 10f39a5..29747d4 100644
  
  	if (out_len != NULL)
  		*out_len = len;
-@@ -130,7 +134,10 @@ long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsign
+ }
+ 
++long sysctl_copyout_number(long long value, unsigned long value_size, void* old, unsigned long* oldlen)
++{
++	if (oldlen == NULL)
++		return -EFAULT;
++	if (old == NULL)
++	{
++		*oldlen = value_size;
++		return 0;
++	}
++	if (value_size == sizeof(int) || (*oldlen == sizeof(int) && value_size == sizeof(long long)))
++	{
++		int small = (int) value;
++
++		if ((long long) small != value)
++			return -ERANGE;
++		if (*oldlen < sizeof(int))
++			return -ENOMEM;
++		*(int*) old = small;
++		*oldlen = sizeof(int);
++		return 0;
++	}
++	if (*oldlen < value_size)
++		return -ENOMEM;
++	*(long long*) old = value;
++	*oldlen = value_size;
++	return 0;
++}
++
+ long sys_sysctl(int* name, unsigned int nlen, void* old,
+ 		unsigned long* oldlen, void* _new, unsigned long newlen)
+ {
+@@ -130,7 +162,10 @@ long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsign
  		}
  
  		if (next == NULL)
@@ -12636,10 +14034,26 @@ index a1b55f5..e6540d8 100644
  host_statistics64(
  #endif
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
-index 6600da7..d67d6e7 100644
+index 6600da7..8a9e5e8 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
-@@ -124,6 +124,48 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
+@@ -13,6 +13,7 @@
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/dirent/getdirentries.h>
+ #include <darling/emulation/conversion/fcntl/open.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
+@@ -39,6 +40,7 @@ extern char* strcpy(char* dst, const char* src);
+ extern void* memset(void*, int, __SIZE_TYPE__);
+ extern void* memcpy(void* dest, const void*, __SIZE_TYPE__);
+ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
++extern void* memmove(void* dest, const void* src, __SIZE_TYPE__ n);
+ 
+ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen)
+ {
+@@ -124,6 +126,48 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
  	return ret;
  }
  
@@ -12688,7 +14102,7 @@ index 6600da7..d67d6e7 100644
  bool read_string(const char* path, char* dst, int maxlen)
  {
  	int fd, rd;
-@@ -182,6 +224,20 @@ void skip_stat_elems(char** buf, int count)
+@@ -182,6 +226,20 @@ void skip_stat_elems(char** buf, int count)
  		next_stat_elem(buf);
  }
  
@@ -12709,7 +14123,7 @@ index 6600da7..d67d6e7 100644
  static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
  {
  	char path[56];
-@@ -189,7 +245,7 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+@@ -189,7 +247,7 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
  	char *statptr;
  	const char* elem;
  	struct kinfo_proc_chain* kinfo;
@@ -12718,7 +14132,7 @@ index 6600da7..d67d6e7 100644
  
  	__simple_sprintf(path, "/proc/%s/stat", name);
  
-@@ -215,7 +271,10 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+@@ -215,7 +273,10 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
  
  	// comm
  	READELEM();
@@ -12730,7 +14144,7 @@ index 6600da7..d67d6e7 100644
  
  	// process state
  	READELEM();
-@@ -269,12 +328,9 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+@@ -269,12 +330,9 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
  	READELEM();
  	kinfo->kinfo.kp_proc.p_nice = __simple_atoi(elem, NULL);
  
@@ -12746,6 +14160,353 @@ index 6600da7..d67d6e7 100644
  
  	kinfo->kinfo.kp_eproc.e_pcred.p_ruid = uid;
  	kinfo->kinfo.kp_eproc.e_pcred.p_svuid = uid;
+@@ -335,62 +393,311 @@ static void free_chain(struct kinfo_proc_chain* chain)
+ 	}
+ }
+ 
+-int _sysctl_procargs(int pid, char* buf, unsigned long* buflen)
++/* darling-lol: KERN_PROCARGS2 and KERN_PROCARGS as XNU's sysctl_procargsx()
++ * (bsd/kern/kern_sysctl.c) returns them. The strings area is the executable
++ * path, NUL padding to a multiple of 8 bytes, argv and, for the caller's own
++ * uid (or root), envp ended by an empty string. macOS appends the apple[]
++ * strings (ptr_munge, executable_cdhash, ...) after envp; Darling has none.
++ * KERN_PROCARGS2 puts argc in front, KERN_PROCARGS tacks the executable path
++ * on after the area. argc is the number of NUL-terminated strings in
++ * /proc/<pid>/cmdline by its byte length, so an empty argument (two NULs in a
++ * row) is kept and the terminating NUL is no argument: the old scan stopped at
++ * the first double NUL and counted one argument too many ("notifyd " with a
++ * trailing empty argument). macOS refuses another uid's process to a non-root
++ * caller; Darling keeps its argv visible (without envp), since its ps and
++ * pgrep have no sysmond to ask instead. */
++#define PROCARGS_ARG_MAX (1024 * 1024)
++#define PROCARGS_PATH_MAX 1024
++#define PROCARGS_PAGE_SIZE 4096UL
++#define PROCARGS_PATH_ALIGN 8
++
++static unsigned long procargs_round_page(unsigned long n)
+ {
+-	char path[56];
+-	char cmdline[2048];
+-	int argc = 0, i, arg0len = 0, argslen = 0;
+-	int totallen, ret = 0;
++	return (n + PROCARGS_PAGE_SIZE - 1) & ~(PROCARGS_PAGE_SIZE - 1);
++}
+ 
+-	__simple_sprintf(path, "/proc/%d/cmdline", pid);
++// Number of NUL-terminated strings in data[0..len); a last string without its
++// NUL (a cmdline cut off by the read limit) counts as well.
++static int procargs_count_strings(const char* data, unsigned long len)
++{
++	int count = 0;
++	unsigned long i;
+ 
+-	if (!read_string(path, cmdline, sizeof(cmdline)))
+-		return -ENOTDIR;
++	for (i = 0; i < len; i++)
++	{
++		if (data[i] == '\0')
++			count++;
++	}
++	if (len > 0 && data[len - 1] != '\0')
++		count++;
++	return count;
++}
++
++// Appends n bytes of src (NULs when src is NULL) at *pos, writing only below cap.
++static void procargs_put(char* area, unsigned long cap, unsigned long* pos, const char* src, unsigned long n)
++{
++	unsigned long i;
+ 
+-	if (!cmdline[0])
++	for (i = 0; i < n; i++, (*pos)++)
+ 	{
+-		int len;
++		if (area != NULL && *pos < cap)
++			area[*pos] = src ? src[i] : '\0';
++	}
++}
+ 
+-		// Provide comm instead
+-		__simple_sprintf(path, "/proc/%d/comm", pid);
+-		
+-		if (!read_string(path, cmdline, sizeof(cmdline)))
+-			return -ENOTDIR;
++// Builds the strings area into area (at most cap bytes) and returns its length.
++static unsigned long procargs_area(char* area, unsigned long cap, const char* exec_path,
++		const char* args, unsigned long args_len, const char* env, unsigned long env_len)
++{
++	unsigned long pos = 0;
++
++	procargs_put(area, cap, &pos, exec_path, strlen(exec_path));
++	do
++		procargs_put(area, cap, &pos, NULL, 1);
++	while (pos % PROCARGS_PATH_ALIGN);
++
++	procargs_put(area, cap, &pos, args, args_len);
++	if (args_len > 0 && args[args_len - 1] != '\0')
++		procargs_put(area, cap, &pos, NULL, 1);
++
++	if (env != NULL && env_len > 0)
++	{
++		procargs_put(area, cap, &pos, env, env_len);
++		if (env[env_len - 1] != '\0')
++			procargs_put(area, cap, &pos, NULL, 1);
++		procargs_put(area, cap, &pos, NULL, 1);
++	}
++	return pos;
++}
++
++// The bytes XNU copies out for a caller buffer of buflen bytes: the whole area,
++// or, when the buffer is smaller, its last buflen bytes with the part XNU
++// clears to keep its pre-rdar://25397314 result (a page-rounded copy-in of only
++// buflen bytes) zeroed. Returns the number of bytes written to dst.
++static unsigned long procargs_copy(char* dst, const char* area, unsigned long argslen, unsigned long buflen)
++{
++	long copy_end, copy_start, small_start, zero_from;
++	unsigned long i;
++
++	if (buflen >= argslen)
++	{
++		memcpy(dst, area, argslen);
++		return argslen;
++	}
++
++	copy_end = (long) argslen;
++	copy_start = copy_end - (long) procargs_round_page(argslen);
++	small_start = copy_end - (long) procargs_round_page(buflen);
++	if (small_start < copy_start)
++		small_start = copy_start;
++	zero_from = small_start + (long) buflen;
++
++	for (i = 0; i < buflen; i++)
++	{
++		long offset = copy_end - (long) buflen + (long) i;
++		dst[i] = (offset >= zero_from) ? '\0' : area[offset];
++	}
++	return buflen;
++}
++
++// KERN_PROCARGS only: XNU tacks on 0, 0xBFFF0000, 0, the executable path (the
++// first string of the copied data) and 0 when the buffer has room, word aligned.
++static unsigned long procargs_append_path(char* where, unsigned long size, unsigned long buflen)
++{
++	unsigned long max_len = size, bin_path_sz = 0, aligned = 0, add_this, extra;
++	const char* str = where;
++	char* place;
++	unsigned int words[3] = { 0, 0xBFFF0000u, 0 };
++
++	if (buflen == 0 || buflen <= size || size == 0)
++		return size;
++	if (max_len > PROCARGS_PATH_MAX)
++		max_len = PROCARGS_PATH_MAX;
++	while (bin_path_sz < max_len - 1 && *str++ != 0)
++		bin_path_sz++;
++	if (bin_path_sz < max_len - 1)
++		bin_path_sz += 1;
++
++	if (bin_path_sz & (sizeof(int) - 1))
++		aligned = sizeof(int) - (bin_path_sz & (sizeof(int) - 1));
++	add_this = ((unsigned long) (where + size)) & (sizeof(int) - 1);
++	if (add_this)
++		add_this = sizeof(int) - add_this;
++	extra = aligned + add_this + bin_path_sz + 4 * sizeof(int);
++
++	if ((buflen & ~(sizeof(int) - 1)) < size + extra)
++		return size;
++
++	place = where + size + add_this;
++	memcpy(place, words, sizeof(words));
++	place += sizeof(words);
++	memmove(place, where, bin_path_sz);
++	place += bin_path_sz;
++	memset(place, 0, sizeof(int));
++	return size + extra;
++}
++
++// The size XNU reports for a NULL buffer: the area, plus argc (KERN_PROCARGS2)
++// or room for the appended path and its tags (KERN_PROCARGS), word rounded.
++static unsigned long procargs_needed(unsigned long argslen, int argc_yes)
++{
++	unsigned long size = argslen;
++
++	size += argc_yes ? sizeof(int) : PROCARGS_PATH_MAX + 6 * sizeof(int);
++	if (size & (sizeof(int) - 1))
++		size += sizeof(int) - (size & (sizeof(int) - 1));
++	return size;
++}
++
++// Reads a whole procfs file (up to limit bytes) into a malloc'd buffer.
++static char* procargs_read_file(const char* path, unsigned long limit, unsigned long* out_len)
++{
++	unsigned long cap = 4096, len = 0;
++	char* data = (char*) malloc(cap);
++	int fd;
++
++	*out_len = 0;
++	if (data == NULL)
++		return NULL;
++	fd = sys_open(path, BSD_O_RDONLY, 0);
++	if (fd < 0)
++	{
++		free(data);
++		return NULL;
++	}
++	for (;;)
++	{
++		long rd;
+ 
+-		len = strlen(cmdline);
+-		cmdline[len-1] = '\0'; // comm ends with \r
++		if (len == cap)
++		{
++			char* bigger;
++
++			if (cap >= limit)
++				break;
++			bigger = (char*) malloc(cap * 2);
++			if (bigger == NULL)
++				break;
++			memcpy(bigger, data, len);
++			free(data);
++			data = bigger;
++			cap *= 2;
++		}
++		rd = sys_read(fd, data + len, (cap < limit ? cap : limit) - len);
++		if (rd <= 0)
++			break;
++		len += rd;
+ 	}
++	close_internal(fd);
++	*out_len = len;
++	return data;
++}
++
++int _sysctl_procargs(int pid, char* buf, unsigned long* buflen, int argc_yes)
++{
++	char path[56];
++	struct vchroot_unexpand_args exec_path;
++	uint64_t full_length = 0;
++	char* args;
++	char* env = NULL;
++	char* area;
++	unsigned long args_len = 0, env_len = 0, argslen, size, user_len;
++	int argc, target_uid, target_gid, ret = 0;
++
++	if (buflen == NULL)
++		return -EINVAL;
+ 
+-	for (i = 0; i < sizeof(cmdline)-1; i++)
++	__simple_sprintf(path, "/proc/%d/cmdline", pid);
++	args = procargs_read_file(path, PROCARGS_ARG_MAX, &args_len);
++	if (args == NULL)
++		return -EINVAL; // no such process
++	if (args_len == 0)
++	{
++		// A kernel thread or zombie: its comm (which ends with a newline) as argv[0]
++		free(args);
++		__simple_sprintf(path, "/proc/%d/comm", pid);
++		args = procargs_read_file(path, 64, &args_len);
++		if (args == NULL)
++			return -EINVAL;
++		if (args_len > 0 && args[args_len - 1] == '\n')
++			args[args_len - 1] = '\0';
++	}
++	argc = procargs_count_strings(args, args_len);
++
++	// The executable path darlingserver recorded, as a guest path; argv[0] otherwise.
++	exec_path.path[0] = '\0';
++	if (dserver_rpc_get_executable_path(pid, exec_path.path, sizeof(exec_path.path), &full_length) == 0)
++	{
++		exec_path.path[sizeof(exec_path.path) - 1] = '\0';
++		if (exec_path.path[0] != '\0' && vchroot_unexpand(&exec_path) != 0)
++			exec_path.path[0] = '\0';
++	}
++	if (exec_path.path[0] == '\0')
+ 	{
+-		if (!cmdline[i])
++		unsigned long n = 0;
++		while (n < args_len && n < sizeof(exec_path.path) - 1 && args[n] != '\0')
+ 		{
+-			argc++;
+-			if (argc == 1)
+-				arg0len = i;
++			exec_path.path[n] = args[n];
++			n++;
+ 		}
+-		if (i > 0 && !cmdline[i-1] && !cmdline[i])
++		exec_path.path[n] = '\0';
++	}
++
++	darling_process_uidgid(pid, &target_uid, &target_gid);
++	if (target_uid == sys_getuid() || sys_getuid() == 0)
++	{
++		__simple_sprintf(path, "/proc/%d/environ", pid);
++		env = procargs_read_file(path, PROCARGS_ARG_MAX, &env_len);
++	}
++
++	argslen = procargs_area(NULL, 0, exec_path.path, args, args_len, env, env_len);
++
++	if (buf == NULL)
++	{
++		*buflen = procargs_needed(argslen, argc_yes);
++		goto out;
++	}
++
++	user_len = *buflen;
++	if (argc_yes)
++	{
++		if (user_len <= sizeof(int))
+ 		{
+-			argslen = i;
+-			break;
++			ret = -EINVAL;
++			goto out;
+ 		}
++		user_len -= sizeof(int);
++	}
++	if (user_len == 0 || user_len > PROCARGS_ARG_MAX)
++	{
++		ret = -EINVAL;
++		goto out;
+ 	}
+-	totallen = sizeof(int) + arg0len + 2 + argslen + 1;
+ 
+-	if (*buflen < totallen)
++	area = (char*) malloc(argslen);
++	if (area == NULL)
+ 	{
+-		*buflen = totallen;
+-		ret = (buf) ? -ENOSPC : 0;
++		ret = -ENOMEM;
++		goto out;
+ 	}
+-	else
++	procargs_area(area, argslen, exec_path.path, args, args_len, env, env_len);
++
++	if (argc_yes)
+ 	{
+-		*buflen = totallen;
+ 		memcpy(buf, &argc, sizeof(argc));
+-		strcpy(buf+sizeof(argc), cmdline); // copy arg0 as executable_path (TODO: not 100% correct)
+-		buf[sizeof(argc)+arg0len+1] = 0;
+-		buf[sizeof(argc)+arg0len+2] = 0;
+-		memcpy(buf+sizeof(argc)+arg0len+2, cmdline, argslen+1);
++		size = procargs_copy(buf + sizeof(int), area, argslen, user_len) + sizeof(int);
++	}
++	else
++	{
++		size = procargs_copy(buf, area, argslen, user_len);
++		size = procargs_append_path(buf, size, user_len);
+ 	}
++	free(area);
++	*buflen = size;
+ 
++out:
++	free(args);
++	if (env != NULL)
++		free(env);
+ 	return ret;
+ }
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h
 index 407996e..152fcab 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_proc.h
@@ -12941,7 +14702,7 @@ index 0000000..844d3b1
 +
 +#endif
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
-index d127afc..908bca7 100644
+index d127afc..a211a2c 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
 @@ -4,7 +4,7 @@
@@ -12985,7 +14746,15 @@ index d127afc..908bca7 100644
  			return -ENOENT;
  
  		oid[oid_len++] = next->oid;
-@@ -165,3 +169,93 @@ sysctl_handler(handle_get_data_type)
+@@ -160,8 +164,100 @@ sysctl_handler(handle_get_data_type)
+ 			return -EINVAL;
+ 		*oldlen = typelen;
+ 
+-		*((int*)old) = current->type;
++		// darling-lol: the kind is the type and its CTLFLAG_* bits, as XNU
++		// reports oid_kind; `sysctl -a` skips CTLFLAG_MASKED keys
++		*((int*)old) = current->type | (current->flags ? current->flags : CTLFLAG_RD);
+ 		strcpy((char*) (((int*)old)+1), current->exttype);
  	}
  	return 0;
  }
@@ -13080,15 +14849,41 @@ index d127afc..908bca7 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
-index fbd3263..990c9e8 100644
+index fbd3263..d647c46 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
-@@ -20,10 +20,15 @@ enum {
+@@ -9,6 +9,7 @@
+ #include <darling/emulation/common/string.h>
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/fcntl/open.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_hw.h>
+ 
+ #define LINUX_SC_PAGESIZE 30
+ 
+@@ -16,14 +17,40 @@ enum {
+ 	// the OID for this sysctl is OID_AUTO, so we can assign anything to it
+ 	_VM_PAGE_PURGEABLE_COUNT = 1000,
+ 	_VM_PAGE_PAGEABLE_INTERNAL_COUNT,
++	_VM_PAGESIZE,
++	_VM_MEMORY_PRESSURE,
++	_VM_PAGE_FREE_COUNT,
++	_VM_PAGES,
++	_VM_SWAP_ENABLED,
++	_VM_PAGE_FREE_WANTED,
++	_VM_COMPRESSOR_MODE,
+ };
  
  static sysctl_handler(handle_page_purgeable_count);
  static sysctl_handler(handle_page_pageable_internal_count);
 +static sysctl_handler(handle_loadavg);
 +static sysctl_handler(handle_swapusage);
++static sysctl_handler(handle_vm_pagesize);
++static sysctl_handler(handle_memory_pressure);
++static sysctl_handler(handle_page_free_count);
++static sysctl_handler(handle_pages);
++static sysctl_handler(handle_swap_enabled);
++static sysctl_handler(handle_page_free_wanted);
++static sysctl_handler(handle_compressor_mode);
  
  const struct known_sysctl sysctls_vm[] = {
  	{ .oid = _VM_PAGE_PURGEABLE_COUNT, .type = CTLTYPE_INT, .exttype = "I", .name = "page_purgeable_count", .handler = handle_page_purgeable_count },
@@ -13096,10 +14891,17 @@ index fbd3263..990c9e8 100644
 +	/* darling-lol: present on macOS 15.5 */
 +	{ .oid = VM_LOADAVG, .type = CTLTYPE_STRUCT, .exttype = "S,loadavg", .name = "loadavg", .handler = handle_loadavg },
 +	{ .oid = VM_SWAPUSAGE, .type = CTLTYPE_STRUCT, .exttype = "S,xsw_usage", .name = "swapusage", .handler = handle_swapusage },
++	{ .oid = _VM_PAGESIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "pagesize", .handler = handle_vm_pagesize },
++	{ .oid = _VM_MEMORY_PRESSURE, .type = CTLTYPE_INT, .exttype = "I", .name = "memory_pressure", .handler = handle_memory_pressure },
++	{ .oid = _VM_PAGE_FREE_COUNT, .type = CTLTYPE_INT, .exttype = "IU", .name = "page_free_count", .handler = handle_page_free_count },
++	{ .oid = _VM_PAGES, .type = CTLTYPE_INT, .exttype = "IU", .name = "pages", .handler = handle_pages },
++	{ .oid = _VM_SWAP_ENABLED, .type = CTLTYPE_INT, .exttype = "I", .name = "swap_enabled", .handler = handle_swap_enabled },
++	{ .oid = _VM_PAGE_FREE_WANTED, .type = CTLTYPE_INT, .exttype = "I", .name = "page_free_wanted", .handler = handle_page_free_wanted },
++	{ .oid = _VM_COMPRESSOR_MODE, .type = CTLTYPE_INT, .exttype = "I", .name = "compressor_mode", .handler = handle_compressor_mode },
  	{ .oid = -1 },
  };
  
-@@ -36,6 +41,8 @@ struct meminfo {
+@@ -36,6 +63,8 @@ struct meminfo {
  	uint64_t cached;
  	uint64_t slab_reclaimable;
  	uint64_t shmem;
@@ -13108,7 +14910,7 @@ index fbd3263..990c9e8 100644
  };
  
  static const char* find_first_not(const char* haystack, char needle) {
-@@ -92,6 +99,8 @@ static int read_meminfo(struct meminfo* out_info) {
+@@ -92,6 +121,8 @@ static int read_meminfo(struct meminfo* out_info) {
  			else PARSE("Cached:", cached)
  			else PARSE("SReclaimable:", slab_reclaimable)
  			else PARSE("Shmem:", shmem)
@@ -13117,7 +14919,7 @@ index fbd3263..990c9e8 100644
  			;
  
  		#undef PARSE
-@@ -143,3 +152,92 @@ static sysctl_handler(handle_page_pageable_internal_count) {
+@@ -143,3 +174,142 @@ static sysctl_handler(handle_page_pageable_internal_count) {
  
  	return 0;
  };
@@ -13209,6 +15011,56 @@ index fbd3263..990c9e8 100644
 +		usage->xsu_used = (meminfo.swap_total - free_kib) * 1024;
 +	}
 +	return 0;
++}
++
++/* darling-lol: more vm.* keys macOS 15.5 has. vm.pages is the page count of the
++ * memory hw.memsize reports and vm.page_free_count the host's free memory in
++ * 4 KiB pages, capped at vm.pages. vm.memory_pressure is XNU's count of
++ * pageout-pressure events: 0 while the system is not short of memory, which is
++ * also what kern.memorystatus_vm_pressure_level's normal level says.
++ * vm.compressor_mode 4 is VM_PAGER_COMPRESSOR_WITH_SWAP, macOS's default. */
++#define XNU_X86_64_PAGE_SIZE 4096
++
++static long copyout_u32(uint32_t value, void* old, unsigned long* oldlen) {
++	sysctl_handle_size(sizeof(uint32_t));
++	*(uint32_t*) old = value;
++	return 0;
++}
++
++static uint64_t reported_pages(void) {
++	unsigned long long memory = 0, host_real = 0;
++
++	darling_hw_memsize(&memory, &host_real);
++	return memory / XNU_X86_64_PAGE_SIZE;
++}
++
++static sysctl_handler(handle_vm_pagesize) { return copyout_u32(XNU_X86_64_PAGE_SIZE, old, oldlen); }
++static sysctl_handler(handle_memory_pressure) { return copyout_u32(0, old, oldlen); }
++static sysctl_handler(handle_swap_enabled) { return copyout_u32(1, old, oldlen); }
++static sysctl_handler(handle_page_free_wanted) { return copyout_u32(0, old, oldlen); }
++static sysctl_handler(handle_compressor_mode) { return copyout_u32(4, old, oldlen); }
++
++static sysctl_handler(handle_pages) {
++	uint64_t pages = reported_pages();
++
++	return copyout_u32(pages > 0xffffffffULL ? 0xffffffffU : (uint32_t) pages, old, oldlen);
++}
++
++static uint32_t free_pages_value(uint64_t free_kib, uint64_t pages) {
++	uint64_t free_pages = (free_kib * 1024) / XNU_X86_64_PAGE_SIZE;
++
++	if (pages != 0 && free_pages > pages)
++		free_pages = pages;
++	return free_pages > 0xffffffffULL ? 0xffffffffU : (uint32_t) free_pages;
++}
++
++static sysctl_handler(handle_page_free_count) {
++	struct meminfo meminfo;
++	uint64_t free_kib = 0;
++
++	if (old != NULL && read_meminfo(&meminfo) == 0)
++		free_kib = meminfo.free;
++	return copyout_u32(free_pages_value(free_kib, reported_pages()), old, oldlen);
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
 index 0a7e492..e5e1af2 100644
@@ -18996,3 +20848,60 @@ index 4e5aba4..f17e4fd 100644
  
  	if (ret < 0)
  		ret = errno_linux_to_bsd(ret);
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_machdep.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_machdep.h
+index de6e6b4..24df82a 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_machdep.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_machdep.h
+@@ -5,4 +5,9 @@
+ 
+ extern const struct known_sysctl sysctls_machdep[];
+ 
++// darling-lol: cpuid as guest code sees it: the host's result, rewritten to the
++// compatibility CPU identity under the compat profile by the same transform the
++// cpuid trap applies to the game (cpuid_trace.c). regs is eax, ebx, ecx, edx.
++void darling_sysctl_cpuid(unsigned int leaf, unsigned int subleaf, unsigned int regs[4]);
++
+ #endif // _SYSCTL_MACHDEP_H
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h
+index 0f7645c..a5ecb8c 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h
+@@ -6,12 +6,14 @@
+ long sys_sysctl(int* name, unsigned int nlen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen);
+ long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen);
+ 
++// darling-lol: a buffer too small for the value is ENOMEM, as XNU's
++// SYSCTL_OUT reports it (Darling returned EINVAL).
+ #define sysctl_handle_size(size) \
+ 	if (old == NULL) { \
+ 		*oldlen = size; \
+ 		return 0; \
+ 	} else if (*oldlen < size) \
+-		return -EINVAL; \
++		return -ENOMEM; \
+ 	else \
+ 		*oldlen = size;
+ 
+@@ -20,12 +22,22 @@ typedef long (*sysctl_handler_t)(const int* name, int nlen, void* old, unsigned
+ #define sysctl_handler(_hname) long _hname(const int* name, int nlen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
+ void copyout_string(const char* str, char* out, unsigned long* out_len);
+ 
++// darling-lol: XNU's sysctl_io_number() copyout of a read-only number of
++// value_size (4 or 8) bytes: a 4-byte buffer receives an 8-byte value as an int
++// (ERANGE when it does not fit), a NULL buffer asks for the size, a short
++// buffer is ENOMEM.
++long sysctl_copyout_number(long long value, unsigned long value_size, void* old, unsigned long* oldlen);
++
+ struct known_sysctl
+ {
+ 	int oid; // e.g. HW_MEMSIZE, terminating entry has oid -1
+ 	int type; // e.g. CTLTYPE_QUAD
+ 	const char* exttype; // e.g. "UQ"
+ 	const char* name; // e.g. "memsize"
++	// darling-lol: CTLFLAG_* bits sysctl.get_data_type ({0, 4}) reports with
++	// the type: CTLFLAG_RW for writable keys (CTLFLAG_RD otherwise) and
++	// CTLFLAG_MASKED for the keys XNU hides from `sysctl -a`.
++	int flags;
+ 
+ 	union {
+ 		const struct known_sysctl* subctls; // for CTLTYPE_NODE

@@ -46,7 +46,7 @@ int main(void) {
     unsigned long length = 0;
     assert(handle_cpufrequency(NULL, &length) == 0 && length == 8 && reads == 0);
     length = 4; hz = 17;
-    assert(handle_cpufrequency(&hz, &length) == -EINVAL && hz == 17 && reads == 0);
+    assert(handle_cpufrequency(&hz, &length) == -ENOMEM && hz == 17 && reads == 0);
     length = sizeof(hz);
     assert(handle_cpufrequency(&hz, &length) == 0 && hz == 5600000000ULL && length == 8);
     uint32_t legacy = 0; length = sizeof(legacy);
@@ -54,7 +54,7 @@ int main(void) {
     compat_on = 1; reads = 0; hz = 17; length = sizeof(hz);
     assert(handle_cpufrequency(&hz, &length) == 0 && hz == 2600000000ULL && length == 8 && reads == 0);
     length = 4; hz = 17;
-    assert(handle_cpufrequency(&hz, &length) == -EINVAL && hz == 17);
+    assert(handle_cpufrequency(&hz, &length) == -ENOMEM && hz == 17);
 }
 ''')
 
