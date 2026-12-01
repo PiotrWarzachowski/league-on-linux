@@ -415,3 +415,22 @@ The Linux processes, the files in the prefix and darlingserver's own
 privilege drop keep the Linux uid and gid, and `stat` in the guest already
 reports the session's uid as the owner of every file. Edits to these three
 files inside the prefix are overwritten at the next container start.
+
+## Time zone
+
+macOS links `/etc/localtime` to `/var/db/timezone/zoneinfo/<Region/City>` and
+`/usr/share/zoneinfo` to `/var/db/timezone/zoneinfo`. CoreFoundation strips
+`/var/db/timezone/zoneinfo/` from the `/etc/localtime` link to name the system
+time zone, and ICU, Chromium's copy included, reads the text after
+`/zoneinfo/`. Darling linked `/etc/localtime` to the host file through
+`/Volumes/SystemRoot` and had no `/var/db/timezone`: `date` showed the right
+offset, but CoreFoundation, which also loads zone files from
+`/var/db/timezone/zoneinfo`, could not open any zone by name, and
+`NSTimeZone.systemTimeZone` fell back to GMT.
+
+The runtime now has the macOS layout, with `/var/db/timezone/zoneinfo` pointing
+at the host's zone files. Each time the container starts, `darling` reads the
+host's zone from its `/etc/localtime` link (or `/etc/timezone`) and points the
+prefix's `/etc/localtime` at `/var/db/timezone/zoneinfo/<zone>`. When the host
+has no zone name, or no zone file for it, the link stays on the host's own
+`/etc/localtime`.

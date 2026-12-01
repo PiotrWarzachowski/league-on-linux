@@ -12688,7 +12688,7 @@ index 072a6e244..80f00398e 100755
  
  echo "No instances running now"
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8077b7e9..03fb3b3a 100644
+index 8077b7e9..409940f2 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -204,8 +204,9 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
@@ -12746,7 +12746,22 @@ index 8077b7e9..03fb3b3a 100644
  InstallSymlink(private/tmp ${CMAKE_INSTALL_PREFIX}/libexec/darling/tmp)
  
  InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/mtab)
-@@ -236,7 +264,12 @@ InstallSymlink(/Volumes/SystemRoot/usr/share/zoneinfo ${CMAKE_INSTALL_PREFIX}/li
+@@ -231,12 +259,26 @@ InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private
+ #InstallSymlink(/Volumes/SystemRoot/etc/group ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/group)
+ InstallSymlink(/Volumes/SystemRoot/etc/localtime ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/localtime)
+ 
+-InstallSymlink(/Volumes/SystemRoot/usr/share/zoneinfo ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/share/zoneinfo)
++# macOS keeps the zone files under /var/db/timezone and links /usr/share/zoneinfo
++# there; darling points /etc/localtime at /var/db/timezone/zoneinfo/<zone>.
++# Written directly: InstallSymlink stages links by name, and both are "zoneinfo".
++install(CODE "
++	set(_darling_timezone \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/libexec/darling/private/var/db/timezone\")
++	file(MAKE_DIRECTORY \"\${_darling_timezone}\")
++	execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
++		/Volumes/SystemRoot/usr/share/zoneinfo \"\${_darling_timezone}/zoneinfo\")
++")
++InstallSymlink(/var/db/timezone/zoneinfo ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/share/zoneinfo)
+ 
  install(DIRECTORY DESTINATION libexec/darling/Library/Preferences)
  
  if(NOT DEBIAN_PACKAGING)
@@ -15934,10 +15949,18 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..c7246cf6 100644
+index a3f27fbf..0ae6adfc 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
-@@ -48,9 +48,18 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -36,6 +36,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ #include <termios.h>
+ #include <pty.h>
+ #include <pwd.h>
++#include <limits.h>
+ #include "../shellspawn/shellspawn.h"
+ #include "darling.h"
+ #include "darling-config.h"
+@@ -48,9 +49,20 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  
  char *prefix;
  uid_t g_originalUid, g_originalGid;
@@ -15948,6 +15971,8 @@ index a3f27fbf..c7246cf6 100644
 +// darlingserver's own privilege drop keep the Linux uid and gid.
 +#define GUEST_UID 501
 +#define GUEST_GID 20
++#define GUEST_ZONEINFO "/var/db/timezone/zoneinfo/"
++#define GUEST_DEFAULT_LOCALTIME "/Volumes/SystemRoot/etc/localtime"
  bool g_fixPermissions = false;
  char g_workingDirectory[4096];
  
@@ -15956,7 +15981,7 @@ index a3f27fbf..c7246cf6 100644
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -167,6 +176,8 @@ int main(int argc, char ** argv)
+@@ -167,6 +179,8 @@ int main(int argc, char ** argv)
  	// If prefix's init is not running, start it up
  	if (pidInit == 0)
  	{
@@ -15965,15 +15990,16 @@ index a3f27fbf..c7246cf6 100644
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +185,7 @@ int main(int argc, char ** argv)
+@@ -174,6 +188,8 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
 +		writeAccountFiles();
++		writeTimeZoneLink();
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -645,7 +657,7 @@ void setupWorkingDir(int sockfd)
+@@ -645,7 +661,7 @@ void setupWorkingDir(int sockfd)
  
  void setupIDs(int sockfd)
  {
@@ -15982,7 +16008,7 @@ index a3f27fbf..c7246cf6 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +950,79 @@ void createDir(const char* path)
+@@ -938,6 +954,79 @@ void createDir(const char* path)
  	}
  }
  
@@ -16062,7 +16088,7 @@ index a3f27fbf..c7246cf6 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1062,193 @@ int checkPrefixDir()
+@@ -977,12 +1066,303 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -16249,6 +16275,116 @@ index a3f27fbf..c7246cf6 100644
 +	setegid(egid);
 +}
 +
++// macOS links /etc/localtime to /var/db/timezone/zoneinfo/<zone>, and
++// CoreFoundation, ICU and Chromium take the zone name from that link. Find the
++// zone name in a Linux link such as /usr/share/zoneinfo/Europe/Warsaw.
++int timeZoneNameFromLink(const char* link, char* out, size_t len)
++{
++	const char* name = NULL;
++	const char* hit = link;
++	size_t n;
++
++	while ((hit = strstr(hit, "/zoneinfo/")) != NULL)
++	{
++		name = hit + strlen("/zoneinfo/");
++		hit++;
++	}
++	if (!name)
++		return -1;
++	if (strncmp(name, "posix/", 6) == 0)
++		name += 6;
++	else if (strncmp(name, "right/", 6) == 0)
++		name += 6;
++
++	n = strlen(name);
++	if (n == 0 || n >= len || name[0] == '/' || name[n - 1] == '/' || strstr(name, ".."))
++		return -1;
++	for (size_t i = 0; i < n; i++)
++	{
++		char c = name[i];
++		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
++			|| c == '/' || c == '_' || c == '-' || c == '+' || c == '.'))
++			return -1;
++	}
++	memcpy(out, name, n + 1);
++	return 0;
++}
++
++static int hostTimeZoneName(char* out, size_t len)
++{
++	char buf[4096];
++	char zone[256];
++	ssize_t n = readlink("/etc/localtime", buf, sizeof(buf) - 1);
++	FILE* file;
++
++	if (n > 0)
++	{
++		buf[n] = '\0';
++		if (timeZoneNameFromLink(buf, out, len) == 0)
++			return 0;
++	}
++	if (realpath("/etc/localtime", buf) && timeZoneNameFromLink(buf, out, len) == 0)
++		return 0;
++
++	file = fopen("/etc/timezone", "r");
++	if (file)
++	{
++		char* line = fgets(zone, sizeof(zone), file);
++		fclose(file);
++		if (line)
++		{
++			zone[strcspn(zone, " \t\r\n")] = '\0';
++			snprintf(buf, sizeof(buf), "/zoneinfo/%s", zone);
++			if (timeZoneNameFromLink(buf, out, len) == 0)
++				return 0;
++		}
++	}
++	return -1;
++}
++
++// Point the prefix's /etc/localtime at /var/db/timezone/zoneinfo/<zone>, as on
++// macOS. The guest sees the host's zone files there, so the offset stays the
++// host's; without a zone name the link stays on the host's own file.
++void writeTimeZoneLink(void)
++{
++	char zone[256];
++	char path[4096];
++	char tmp[4096];
++	char target[4096];
++	char current[4096];
++	char host[4096];
++	uid_t euid = geteuid();
++	gid_t egid = getegid();
++	ssize_t n;
++
++	snprintf(target, sizeof(target), "%s", GUEST_DEFAULT_LOCALTIME);
++	if (hostTimeZoneName(zone, sizeof(zone)) == 0)
++	{
++		snprintf(host, sizeof(host), "/usr/share/zoneinfo/%s", zone);
++		if (access(host, R_OK) == 0)
++			snprintf(target, sizeof(target), "%s%s", GUEST_ZONEINFO, zone);
++	}
++
++	setegid(g_originalGid);
++	seteuid(g_originalUid);
++
++	snprintf(path, sizeof(path), "%s/private/etc/localtime", prefix);
++	n = readlink(path, current, sizeof(current) - 1);
++	if (n < 0 || (size_t) n != strlen(target) || memcmp(current, target, n) != 0)
++	{
++		snprintf(tmp, sizeof(tmp), "%s.darling-tmp", path);
++		unlink(tmp);
++		if (symlink(target, tmp) != 0 || rename(tmp, path) != 0)
++		{
++			unlink(tmp);
++			fprintf(stderr, "Failed to write /etc/localtime within the prefix\n");
++		}
++	}
++
++	seteuid(euid);
++	setegid(egid);
++}
++
  void setupPrefix()
  {
  	char path[4096];
@@ -16258,13 +16394,12 @@ index a3f27fbf..c7246cf6 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -1018,68 +1284,8 @@ void setupPrefix()
+@@ -1018,68 +1398,9 @@ void setupPrefix()
  		createDir(path);
  	}
  
 -	// create passwd, master.passwd, and group
-+	writeAccountFiles();
- 
+-
 -	passwd_entry = getpwuid(g_originalUid);
 -	if (!passwd_entry) {
 -		fprintf(stderr, "Failed to find Linux /etc/passwd entry for current user\n");
@@ -16296,7 +16431,9 @@ index a3f27fbf..c7246cf6 100644
 -		fprintf(stderr, "Failed to open /private/etc/master.passwd within the prefix\n");
 -		exit(1);
 -	}
--
++	writeAccountFiles();
++	writeTimeZoneLink();
+ 
 -	fprintf(file,
 -		"root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n"
 -		"%s:*:%d:%d::0:0:Darling User:/Users/%s:/bin/bash\n",
@@ -41644,14 +41781,16 @@ index 00000000..256f5153
 +#define	LSOF_USER	""
 +#define	LSOF_VERSION	"4.91"
 diff --git a/src/startup/darling.h b/src/startup/darling.h
-index 1a49e2f5..607e87f3 100644
+index 1a49e2f5..744b92c2 100644
 --- a/src/startup/darling.h
 +++ b/src/startup/darling.h
-@@ -35,6 +35,8 @@ void setupWorkdir(void);
+@@ -35,6 +35,10 @@ void setupWorkdir(void);
  
  void setupPrefix(void);
  
 +void writeAccountFiles(void);
++int timeZoneNameFromLink(const char* link, char* out, size_t len);
++void writeTimeZoneLink(void);
 +
  int checkPrefixDir(void);
  
