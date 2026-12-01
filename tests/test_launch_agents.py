@@ -79,6 +79,7 @@ static struct data message = { LAUNCH_DATA_DICTIONARY, NULL, 0 };
 static struct data name = { LAUNCH_DATA_STRING, NULL, 0 };
 static struct data reply = { LAUNCH_DATA_ERRNO, NULL, 0 };
 static bool _launchctl_is_managed;
+static size_t _launchctl_modern_failures;
 static int signal_result, remove_errno, removes;
 static char logged[1024], removed_key[64], removed_label[64];
 
@@ -133,14 +134,16 @@ int main(void) {
 	assert(removes == 0 && logged[0] == '\0');
 
 	/* Rejected unload of a loaded job: removed over the socket, silently. */
+	_launchctl_modern_failures = 0;
 	run(1, 0);
-	assert(removes == 1);
+	assert(removes == 1 && _launchctl_modern_failures == 0);
 	assert(strcmp(removed_key, LAUNCH_KEY_REMOVEJOB) == 0);
 	assert(strcmp(removed_label, "com.example.rclol-test") == 0);
 	assert(logged[0] == '\0');
 
-	/* Not loaded: the macOS message. */
+	/* Not loaded: the macOS message (and bootout of the path fails). */
 	run(1, ESRCH);
+	assert(_launchctl_modern_failures == 1);
 	assert(strcmp(logged, "Unload failed: 5: Input/output error\n"
 		"Try running `launchctl bootout` as root for richer errors.\n") == 0);
 

@@ -16752,10 +16752,59 @@ index 00000000..b26f6db3
 +	}
 +}
 diff --git a/src/launchd/support/launchctl.c b/src/launchd/support/launchctl.c
-index 24c2ee29..a4e858c1 100644
+index 24c2ee29..10f4fc83 100644
 --- a/src/launchd/support/launchctl.c
 +++ b/src/launchd/support/launchctl.c
-@@ -696,6 +696,35 @@ unloadjob(launch_data_t job)
+@@ -226,6 +226,21 @@ static int managername_cmd(int argc __attribute__((unused)), char * const argv[]
+ static int asuser_cmd(int argc, char * const argv[]);
+ static int exit_cmd(int argc, char *const argv[]) __attribute__((noreturn));
+ static int help_cmd(int argc, char *const argv[]);
++#ifdef DARLING
++static int darling_bootstrap_cmd(int argc, char *const argv[]);
++static int darling_bootout_cmd(int argc, char *const argv[]);
++static int darling_enable_cmd(int argc, char *const argv[]);
++static int darling_print_cmd(int argc, char *const argv[]);
++static int darling_print_disabled_cmd(int argc, char *const argv[]);
++static int darling_kickstart_cmd(int argc, char *const argv[]);
++static void darling_agent_user(launch_data_t job);
++static int darling_agent_session(launch_data_t job);
++/* bootstrap/bootout of service paths reuse load/unload without their legacy
++ * messages and count what failed. */
++static bool _launchctl_modern;
++static size_t _launchctl_modern_jobs;
++static size_t _launchctl_modern_failures;
++#endif
+ 
+ static const struct {
+ 	const char *name;
+@@ -264,6 +279,14 @@ static const struct {
+ 	{ "exit",			exit_cmd,				"Exit the interactive invocation of launchctl" },
+ 	{ "quit",			exit_cmd,				"Quit the interactive invocation of launchctl" },
+ 	{ "help",			help_cmd,				"This help output" },
++#ifdef DARLING
++	{ "bootout",		darling_bootout_cmd,	"Tears down a domain or removes a service from a domain." },
++	{ "enable",			darling_enable_cmd,		"Enables an existing service." },
++	{ "disable",		darling_enable_cmd,		"Disables an existing service." },
++	{ "kickstart",		darling_kickstart_cmd,	"Forces an existing service to start." },
++	{ "print",			darling_print_cmd,		"Prints a description of a domain or service." },
++	{ "print-disabled",	darling_print_disabled_cmd,	"Prints which services are disabled." },
++#endif
+ };
+ 
+ static bool _launchctl_istty;
+@@ -432,6 +455,11 @@ void
+ launchctl_log(int level, const char *fmt, ...)
+ {
+ 	va_list ap;
++#ifdef DARLING
++	if (_launchctl_modern && level < LOG_NOTICE) {
++		return;
++	}
++#endif
+ 	va_start(ap, fmt);
+ 
+ 	if (_launchctl_is_managed) {
+@@ -696,6 +724,36 @@ unloadjob(launch_data_t job)
  	}
  
  	if (_vproc_send_signal_by_label(launch_data_get_string(tmps), VPROC_MAGIC_UNLOAD_SIGNAL) != NULL) {
@@ -16782,6 +16831,7 @@ index 24c2ee29..a4e858c1 100644
 +		if (e == 0) {
 +			return;
 +		}
++		_launchctl_modern_failures++;
 +		if (e == ESRCH && !_launchctl_is_managed) {
 +			launchctl_log(LOG_ERR, "Unload failed: 5: Input/output error");
 +			launchctl_log(LOG_ERR, "Try running `launchctl bootout` as root for richer errors.");
@@ -16791,9 +16841,68 @@ index 24c2ee29..a4e858c1 100644
  		launchctl_log(LOG_ERR, "%s: Error unloading: %s", getprogname(), launch_data_get_string(tmps));
  	}
  }
-@@ -2779,11 +2808,14 @@ load_and_unload_cmd(int argc, char *const argv[])
+@@ -1139,6 +1197,12 @@ readfile(const char *what, struct load_unload_state *lus)
+ 		launch_data_dict_insert(thejob, tmpa, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE);
  	}
  
++#ifdef DARLING
++	if (!lus->session_type && darling_agent_session(thejob) == 0) {
++		goto out_bad;
++	}
++#endif
++
+ 	if ((tmpa = launch_data_dict_lookup(thejob, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE))) {
+ 		const char *allowed_session;
+ 		bool skipjob = true;
+@@ -1206,6 +1270,11 @@ readfile(const char *what, struct load_unload_state *lus)
+ 		launch_data_dict_insert(thejob, lduuid, LAUNCH_JOBKEY_SECURITYSESSIONUUID);
+ 	}
+ 
++#ifdef DARLING
++	if (lus->load) {
++		darling_agent_user(thejob);
++	}
++#endif
+ 	launch_data_array_append(lus->pass1, thejob);
+ 
+ 	if (_launchctl_verbose) {
+@@ -2532,6 +2601,14 @@ bootstrap_cmd(int argc, char *const argv[])
+ 	bool sflag = false;
+ 	int ch;
+ 
++#ifdef DARLING
++	/* launchd itself runs `bootstrap -S <session>`; anything else is the
++	 * macOS 10.10+ form `bootstrap <domain-target> [paths...]`. */
++	if (argc < 2 || argv[1][0] != '-') {
++		return darling_bootstrap_cmd(argc, argv);
++	}
++#endif
++
+ 	while ((ch = getopt(argc, argv, "sS:")) != -1) {
+ 		switch (ch) {
+ 		case 's':
+@@ -2687,7 +2764,14 @@ load_and_unload_cmd(int argc, char *const argv[])
+ 	argc -= optind;
+ 	argv += optind;
+ 
++	/* Darling: a user's own launchctl runs in their login session, so -D user
++	 * names ~/Library/LaunchAgents as on macOS; only launchd's own (root)
++	 * system bootstrap has no user domain. */
++#ifdef DARLING
++	if (lus.session_type == NULL && getuid() == 0) {
++#else
+ 	if (lus.session_type == NULL) {
++#endif
+ 		es &= ~NSUserDomainMask;
+ 	}
+ 
+@@ -2778,12 +2862,18 @@ load_and_unload_cmd(int argc, char *const argv[])
+ 		readpath(argv[i], &lus);
+ 	}
+ 
++#ifdef DARLING
++	_launchctl_modern_jobs = launch_data_array_get_count(lus.pass1);
++#endif
  	if (launch_data_array_get_count(lus.pass1) == 0) {
 +		// macOS's legacy load/unload report a failure but exit 0, so a
 +		// caller that unloads before loading carries on.
@@ -16808,7 +16917,43 @@ index 24c2ee29..a4e858c1 100644
  	}
  
  	if (lus.load) {
-@@ -2874,6 +2906,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2823,8 +2913,12 @@ submit_job_pass(launch_data_t jobs)
+ 	if (resp) {
+ 		switch (launch_data_get_type(resp)) {
+ 		case LAUNCH_DATA_ERRNO:
+-			if ((e = launch_data_get_errno(resp)))
++			if ((e = launch_data_get_errno(resp))) {
++#ifdef DARLING
++				_launchctl_modern_failures += launch_data_array_get_count(jobs);
++#endif
+ 				launchctl_log(LOG_ERR, "%s", strerror(e));
++			}
+ 			break;
+ 		case LAUNCH_DATA_ARRAY:
+ 			for (i = 0; i < launch_data_array_get_count(jobs); i++) {
+@@ -2833,6 +2927,11 @@ submit_job_pass(launch_data_t jobs)
+ 				const char *lab4job = launch_data_get_string(launch_data_dict_lookup(jatind, LAUNCH_JOBKEY_LABEL));
+ 				if (LAUNCH_DATA_ERRNO == launch_data_get_type(obatind)) {
+ 					e = launch_data_get_errno(obatind);
++#ifdef DARLING
++					if (e) {
++						_launchctl_modern_failures++;
++					}
++#endif
+ 					switch (e) {
+ 					case EEXIST:
+ 						launchctl_log(LOG_ERR, "%s: %s", lab4job, "Already loaded");
+@@ -2856,6 +2955,9 @@ submit_job_pass(launch_data_t jobs)
+ 		}
+ 		launch_data_free(resp);
+ 	} else {
++#ifdef DARLING
++		_launchctl_modern_failures += launch_data_array_get_count(jobs);
++#endif
+ 		launchctl_log(LOG_ERR, "launch_msg(): %s", strerror(errno));
+ 	}
+ 
+@@ -2874,6 +2976,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
  
  	if (0 == strcmp(argv[0], "remove"))
  		lmsgcmd = LAUNCH_KEY_REMOVEJOB;
@@ -16816,7 +16961,7 @@ index 24c2ee29..a4e858c1 100644
  
  	if (argc != 2) {
  		launchctl_log(LOG_ERR, "usage: %s %s <job label>", getprogname(), argv[0]);
-@@ -2892,7 +2925,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2892,7 +2995,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
  	} else if (launch_data_get_type(resp) == LAUNCH_DATA_ERRNO) {
  		if ((e = launch_data_get_errno(resp))) {
  			launchctl_log(LOG_ERR, "%s %s error: %s", getprogname(), argv[0], strerror(e));
@@ -16825,7 +16970,7 @@ index 24c2ee29..a4e858c1 100644
  		}
  	} else {
  		launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
-@@ -3054,6 +3087,13 @@ list_cmd(int argc, char *const argv[])
+@@ -3054,6 +3157,13 @@ list_cmd(int argc, char *const argv[])
  				r = 0;
  			}
  			launch_data_free(resp);
@@ -16839,7 +16984,17 @@ index 24c2ee29..a4e858c1 100644
  		} else {
  			launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
  			r = 1;
-@@ -3816,6 +3856,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
+@@ -3477,6 +3587,9 @@ submit_cmd(int argc, char *const argv[])
+ 
+ 	launch_data_dict_insert(job, largv, LAUNCH_JOBKEY_PROGRAMARGUMENTS);
+ 
++#ifdef DARLING
++	darling_agent_user(job);
++#endif
+ 	launch_data_dict_insert(msg, job, LAUNCH_KEY_SUBMITJOB);
+ 
+ 	resp = launch_msg(msg);
+@@ -3816,6 +3929,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
  		return 1;
  	}
  
@@ -16855,7 +17010,7 @@ index 24c2ee29..a4e858c1 100644
  	launchctl_log(LOG_NOTICE, "%lli", manager_uid);
  	return 0;
  }
-@@ -3830,6 +3879,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
+@@ -3830,6 +3952,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
  		return 1;
  	}
  
@@ -16878,6 +17033,714 @@ index 24c2ee29..a4e858c1 100644
  	launchctl_log(LOG_NOTICE, "%s", manager_name);
  	free(manager_name);
  
+@@ -4559,3 +4697,707 @@ do_file_init(void)
+ 		_launchctl_startup_debugging = true;
+ 	}
+ }
++
++#ifdef DARLING
++/* Darling: macOS 15.5 launchctl's domain and service targets (gui/<uid>,
++ * user/<uid>, system) mapped onto Darling's single launchd, which runs as
++ * root and holds the root daemons and the session's agents in one manager.
++ * Output and exit codes follow what macOS 15.5 prints for a user's own
++ * LaunchAgents. */
++
++enum darling_domain_kind {
++	DARLING_DOMAIN_SYSTEM = 1,
++	DARLING_DOMAIN_USER,
++	DARLING_DOMAIN_GUI,
++};
++
++struct darling_target {
++	enum darling_domain_kind kind;
++	uid_t uid;
++	const char *service; /* NULL for a domain target. */
++};
++
++/* Returns 0 for "system[/svc]", "user/<uid>[/svc]" or "gui/<uid>[/svc]",
++ * -1 for anything else. */
++static int
++darling_parse_target(const char *spec, struct darling_target *t)
++{
++	const char *rest;
++	char *end = NULL;
++	unsigned long uid;
++
++	memset(t, 0, sizeof(*t));
++	if (strncmp(spec, "system", 6) == 0 && (spec[6] == '\0' || spec[6] == '/')) {
++		t->kind = DARLING_DOMAIN_SYSTEM;
++		rest = spec + 6;
++	} else {
++		if (strncmp(spec, "gui/", 4) == 0) {
++			t->kind = DARLING_DOMAIN_GUI;
++			rest = spec + 4;
++		} else if (strncmp(spec, "user/", 5) == 0) {
++			t->kind = DARLING_DOMAIN_USER;
++			rest = spec + 5;
++		} else {
++			return -1;
++		}
++		if (*rest < '0' || *rest > '9') {
++			return -1;
++		}
++		errno = 0;
++		uid = strtoul(rest, &end, 10);
++		if (errno != 0 || uid > UINT32_MAX || (*end != '\0' && *end != '/')) {
++			return -1;
++		}
++		t->uid = (uid_t)uid;
++		rest = end;
++	}
++	if (*rest == '/') {
++		if (rest[1] == '\0') {
++			return -1;
++		}
++		t->service = rest + 1;
++	}
++	return 0;
++}
++
++/* The caller's own session is the only per-user domain (Darling has one guest
++ * account); root may name any existing account's. */
++static bool
++darling_domain_exists(const struct darling_target *t)
++{
++	if (t->kind == DARLING_DOMAIN_SYSTEM) {
++		return true;
++	}
++	if (getuid() != 0) {
++		return t->uid == getuid();
++	}
++	return t->uid != 0 && getpwuid(t->uid) != NULL;
++}
++
++static void
++darling_domain_description(const struct darling_target *t, char *buf, size_t len)
++{
++	switch (t->kind) {
++	case DARLING_DOMAIN_GUI:
++		snprintf(buf, len, "user gui: %u", t->uid);
++		break;
++	case DARLING_DOMAIN_USER:
++		snprintf(buf, len, "uid: %u", t->uid);
++		break;
++	default:
++		snprintf(buf, len, "system");
++		break;
++	}
++}
++
++static int
++darling_missing_domain(const struct darling_target *t, bool bad_request)
++{
++	char what[64];
++	darling_domain_description(t, what, sizeof(what));
++	if (bad_request) {
++		fprintf(stderr, "Bad request.\n");
++	}
++	fprintf(stderr, "Could not find domain for %s\n", what);
++	return 112;
++}
++
++static int
++darling_missing_service(const struct darling_target *t, bool bad_request)
++{
++	char what[64];
++	darling_domain_description(t, what, sizeof(what));
++	if (bad_request) {
++		fprintf(stderr, "Bad request.\n");
++	}
++	fprintf(stderr, "Could not find service \"%s\" in domain for %s\n", t->service, what);
++	return 113;
++}
++
++/* A job a user loads into their own session runs as that user: macOS ignores
++ * UserName, GroupName and InitGroups outside the system domain. Darling's
++ * launchd is root, so without this a user's agent ran as root. */
++static void
++darling_agent_user(launch_data_t job)
++{
++	struct passwd *pw;
++
++	if (getuid() == 0 || (pw = getpwuid(getuid())) == NULL || pw->pw_name == NULL) {
++		return;
++	}
++	launch_data_dict_remove(job, LAUNCH_JOBKEY_GROUPNAME);
++	launch_data_dict_remove(job, LAUNCH_JOBKEY_INITGROUPS);
++	launch_data_dict_insert(job, launch_data_new_string(pw->pw_name), LAUNCH_JOBKEY_USERNAME);
++}
++
++static bool
++darling_login_session(const char *name)
++{
++	/* A login brings up the Aqua session (gui/<uid>) and the Background one
++	 * (user/<uid>); Darling's single manager stands for both. */
++	return strcasecmp(name, VPROCMGR_SESSION_AQUA) == 0 || strcasecmp(name, VPROCMGR_SESSION_BACKGROUND) == 0;
++}
++
++/* LimitLoadToSessionType of a job a user loads: 1 when it names a login
++ * session (the key is then dropped, since launchd has no manager by that
++ * name and would refuse the job), 0 when it names only other sessions, -1
++ * when absent or when the caller is root. */
++static int
++darling_agent_session(launch_data_t job)
++{
++	launch_data_t sessions;
++	size_t i, c;
++	int r = 0;
++
++	if (getuid() == 0 || (sessions = launch_data_dict_lookup(job, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE)) == NULL) {
++		return -1;
++	}
++	switch (launch_data_get_type(sessions)) {
++	case LAUNCH_DATA_STRING:
++		r = darling_login_session(launch_data_get_string(sessions));
++		break;
++	case LAUNCH_DATA_ARRAY:
++		c = launch_data_array_get_count(sessions);
++		for (i = 0; i < c && !r; i++) {
++			launch_data_t s = launch_data_array_get_index(sessions, i);
++			r = launch_data_get_type(s) == LAUNCH_DATA_STRING && darling_login_session(launch_data_get_string(s));
++		}
++		break;
++	default:
++		break;
++	}
++	if (r) {
++		launch_data_dict_remove(job, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE);
++	}
++	return r;
++}
++
++/* Runs legacy load or unload over paths without its messages; returns 0 when
++ * every path named a job and every job was handled. */
++static int
++darling_load_paths(const char *verb, int count, char *const paths[])
++{
++	char **largv = calloc((size_t)count + 2, sizeof(char *));
++	int i, r;
++
++	if (largv == NULL) {
++		return ENOMEM;
++	}
++	largv[0] = (char *)verb;
++	for (i = 0; i < count; i++) {
++		largv[i + 1] = paths[i];
++	}
++	_launchctl_modern = true;
++	_launchctl_modern_jobs = 0;
++	_launchctl_modern_failures = 0;
++	optind = 1;
++	optreset = 1;
++	(void)load_and_unload_cmd(count + 1, largv);
++	_launchctl_modern = false;
++	r = (_launchctl_modern_jobs == 0 || _launchctl_modern_failures != 0) ? EIO : 0;
++	free(largv);
++	return r;
++}
++
++static int
++darling_bootstrap_cmd(int argc, char *const argv[])
++{
++	struct darling_target t;
++
++	if (argc < 2) {
++		fprintf(stderr, "Usage: launchctl bootstrap <domain-target> [service-path, service-path2, ...]\n");
++		return 64;
++	}
++	if (darling_parse_target(argv[1], &t) != 0 || t.service) {
++		fprintf(stderr, "Unrecognized target specifier.\n");
++		fprintf(stderr, "Usage: launchctl bootstrap <domain-target> [service-path, service-path2, ...]\n");
++		return 64;
++	}
++	if (!darling_domain_exists(&t)) {
++		return darling_missing_domain(&t, false);
++	}
++	if (argc == 2) {
++		/* The domain is already bootstrapped. */
++		return 0;
++	}
++	/* user/<uid> is the Background session: an agent limited to (or, without
++	 * the key, defaulting to) Aqua does not load there, as on macOS. A user
++	 * cannot load into the system domain. */
++	if ((t.kind == DARLING_DOMAIN_SYSTEM && getuid() != 0) ||
++		(t.kind == DARLING_DOMAIN_USER) ||
++		darling_load_paths("load", argc - 2, argv + 2) != 0) {
++		fprintf(stderr, "Bootstrap failed: 5: Input/output error\n");
++		fprintf(stderr, "Try re-running the command as root for richer errors.\n");
++		return 5;
++	}
++	return 0;
++}
++
++static int
++darling_send_label(const char *key, const char *label)
++{
++	launch_data_t msg, resp;
++	int e = EIO;
++
++	msg = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
++	launch_data_dict_insert(msg, launch_data_new_string(label), key);
++	resp = launch_msg(msg);
++	launch_data_free(msg);
++	if (resp == NULL) {
++		return errno ? errno : EIO;
++	}
++	if (launch_data_get_type(resp) == LAUNCH_DATA_ERRNO) {
++		e = launch_data_get_errno(resp);
++	}
++	launch_data_free(resp);
++	return e;
++}
++
++/* The job's dictionary from launchd, or NULL when it is not loaded. */
++static launch_data_t
++darling_copy_job(const char *label)
++{
++	launch_data_t msg, resp;
++
++	msg = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
++	launch_data_dict_insert(msg, launch_data_new_string(label), LAUNCH_KEY_GETJOB);
++	resp = launch_msg(msg);
++	launch_data_free(msg);
++	if (resp && launch_data_get_type(resp) != LAUNCH_DATA_DICTIONARY) {
++		launch_data_free(resp);
++		resp = NULL;
++	}
++	return resp;
++}
++
++static int
++darling_bootout_cmd(int argc, char *const argv[])
++{
++	struct darling_target t;
++	int e;
++
++	if (argc < 2) {
++		fprintf(stderr, "Usage: launchctl bootout <domain-target> [service-path1, service-path2, ...] | <service-target>\n");
++		return 64;
++	}
++	if (darling_parse_target(argv[1], &t) != 0 || (t.service && argc > 2) || (!t.service && argc == 2)) {
++		/* A bare domain would tear the whole session down; Darling's single
++		 * launchd cannot do that without stopping the prefix. */
++		if (darling_parse_target(argv[1], &t) != 0) {
++			fprintf(stderr, "Unrecognized target specifier.\n");
++		}
++		fprintf(stderr, "Usage: launchctl bootout <domain-target> [service-path1, service-path2, ...] | <service-target>\n");
++		return 64;
++	}
++	if (!darling_domain_exists(&t)) {
++		return darling_missing_domain(&t, false);
++	}
++	if (t.kind == DARLING_DOMAIN_SYSTEM && getuid() != 0) {
++		fprintf(stderr, "Boot-out failed: 1: Operation not permitted\n");
++		return 1;
++	}
++	if (t.service) {
++		e = darling_send_label(LAUNCH_KEY_REMOVEJOB, t.service);
++		if (e != 0) {
++			fprintf(stderr, "Boot-out failed: %d: %s\n", e, strerror(e));
++			return e;
++		}
++		return 0;
++	}
++	if (t.kind == DARLING_DOMAIN_USER || darling_load_paths("unload", argc - 2, argv + 2) != 0) {
++		fprintf(stderr, "Boot-out failed: 5: Input/output error\n");
++		fprintf(stderr, "Try re-running the command as root for richer errors.\n");
++		return 5;
++	}
++	return 0;
++}
++
++/* Opens the overrides database launchctl load -w writes, locked. */
++static CFMutableDictionaryRef
++darling_overrides_open(int *fd)
++{
++	CFMutableDictionaryRef db = NULL;
++	CFPropertyListRef plist;
++
++	*fd = -1;
++	if (!_launchctl_job_overrides_db_path &&
++		vproc_swap_string(NULL, VPROC_GSK_JOB_OVERRIDES_DB, NULL, &_launchctl_job_overrides_db_path) != NULL) {
++		return NULL;
++	}
++	*fd = open(_launchctl_job_overrides_db_path, O_RDONLY | O_EXLOCK | O_CREAT, S_IRUSR | S_IWUSR);
++	if (*fd == -1) {
++		return NULL;
++	}
++	plist = CreateMyPropertyListFromFile(_launchctl_job_overrides_db_path);
++	if (plist && CFTypeCheck(plist, CFDictionary)) {
++		db = CFDictionaryCreateMutableCopy(NULL, 0, plist);
++	}
++	if (plist) {
++		CFRelease(plist);
++	}
++	if (!db) {
++		db = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++	}
++	return db;
++}
++
++static void
++darling_overrides_close(CFMutableDictionaryRef db, int fd)
++{
++	if (db) {
++		CFRelease(db);
++	}
++	if (fd != -1) {
++		flock(fd, LOCK_UN);
++		close(fd);
++	}
++}
++
++static void
++darling_service_usage(const char *verb, bool unrecognized)
++{
++	if (unrecognized) {
++		fprintf(stderr, "Unrecognized target specifier.\n");
++	}
++	fprintf(stderr, "Usage: launchctl %s <service-target>\n", verb);
++	fprintf(stderr, "<service-target> takes a form of <domain-target>/<service-id>.\n");
++	fprintf(stderr, "Please refer to `man launchctl` for explanation of the <domain-target> specifiers.\n");
++}
++
++/* enable/disable record the label in the overrides database, which the next
++ * load or bootstrap (and the login load of ~/Library/LaunchAgents) honors.
++ * As on macOS neither starts nor stops a loaded job. */
++static int
++darling_enable_cmd(int argc, char *const argv[])
++{
++	bool disable = strcmp(argv[0], "disable") == 0;
++	struct darling_target t;
++	CFMutableDictionaryRef db, entry;
++	CFStringRef label;
++	int fd;
++
++	if (argc < 2) {
++		fprintf(stderr, "Usage: launchctl %s <service-target>\n", argv[0]);
++		return 64;
++	}
++	if (darling_parse_target(argv[1], &t) != 0 || !t.service) {
++		darling_service_usage(argv[0], darling_parse_target(argv[1], &t) != 0);
++		return 64;
++	}
++	if (!darling_domain_exists(&t)) {
++		return darling_missing_domain(&t, false);
++	}
++	if (t.kind == DARLING_DOMAIN_SYSTEM && getuid() != 0) {
++		fprintf(stderr, "Could not %s service: 1: Operation not permitted\n", argv[0]);
++		return 1;
++	}
++	if ((db = darling_overrides_open(&fd)) == NULL) {
++		fprintf(stderr, "Could not %s service: 5: Input/output error\n", argv[0]);
++		darling_overrides_close(NULL, fd);
++		return 5;
++	}
++	label = CFStringCreateWithCString(NULL, t.service, kCFStringEncodingUTF8);
++	CFTypeRef old = CFDictionaryGetValue(db, label);
++	if (old && CFTypeCheck(old, CFDictionary)) {
++		entry = CFDictionaryCreateMutableCopy(NULL, 0, old);
++	} else {
++		entry = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++	}
++	CFDictionarySetValue(entry, CFSTR(LAUNCH_JOBKEY_DISABLED), disable ? kCFBooleanTrue : kCFBooleanFalse);
++	CFDictionarySetValue(db, label, entry);
++	WriteMyPropertyListToFile(db, _launchctl_job_overrides_db_path);
++	CFRelease(entry);
++	CFRelease(label);
++	darling_overrides_close(db, fd);
++	return 0;
++}
++
++static void
++darling_print_disabled_entry(const void *key, const void *value, void *context __attribute__((unused)))
++{
++	char label[1024];
++	CFBooleanRef disabled;
++
++	if (!CFTypeCheck(key, CFString) || !CFTypeCheck(value, CFDictionary)) {
++		return;
++	}
++	disabled = CFDictionaryGetValue(value, CFSTR(LAUNCH_JOBKEY_DISABLED));
++	if (!disabled || !CFTypeCheck(disabled, CFBoolean) ||
++		!CFStringGetCString(key, label, sizeof(label), kCFStringEncodingUTF8)) {
++		return;
++	}
++	fprintf(stdout, "\t\t\"%s\" => %s\n", label, CFBooleanGetValue(disabled) ? "disabled" : "enabled");
++}
++
++static int
++darling_print_disabled_cmd(int argc, char *const argv[])
++{
++	struct darling_target t;
++	CFMutableDictionaryRef db;
++	int fd;
++
++	if (argc < 2) {
++		fprintf(stderr, "Usage: launchctl print-disabled <domain-specifier>\n");
++		return 64;
++	}
++	if (darling_parse_target(argv[1], &t) != 0 || t.service) {
++		fprintf(stderr, "Unrecognized target specifier.\n");
++		fprintf(stderr, "Usage: launchctl print-disabled <domain-specifier>\n");
++		return 64;
++	}
++	if (!darling_domain_exists(&t)) {
++		return darling_missing_domain(&t, true);
++	}
++	db = darling_overrides_open(&fd);
++	fprintf(stdout, "\n\tdisabled services = {\n");
++	if (db) {
++		CFDictionaryApplyFunction(db, darling_print_disabled_entry, NULL);
++	}
++	fprintf(stdout, "\t}\n");
++	darling_overrides_close(db, fd);
++	return 0;
++}
++
++/* The plist a label was loaded from, searched where its domain's jobs live. */
++static bool
++darling_find_plist(const struct darling_target *t, char *out, size_t len, const char **type)
++{
++	const char *agents[] = { "~/Library/LaunchAgents", "/Library/LaunchAgents", "/System/Library/LaunchAgents" };
++	const char *daemons[] = { "/Library/LaunchDaemons", "/System/Library/LaunchDaemons" };
++	const char **dirs = t->kind == DARLING_DOMAIN_SYSTEM ? daemons : agents;
++	size_t ndirs = t->kind == DARLING_DOMAIN_SYSTEM ? 2 : 3;
++	const char *home = getenv("HOME");
++	struct passwd *pw = getpwuid(getuid());
++
++	if (!home && pw) {
++		home = pw->pw_dir;
++	}
++	for (size_t pass = 0; pass < 2; pass++) {
++		for (size_t i = 0; i < ndirs; i++) {
++			char dir[PATH_MAX];
++			DIR *d;
++			struct dirent *de;
++
++			if (dirs[i][0] == '~') {
++				if (!home) {
++					continue;
++				}
++				snprintf(dir, sizeof(dir), "%s%s", home, dirs[i] + 1);
++			} else {
++				snprintf(dir, sizeof(dir), "%s", dirs[i]);
++			}
++			*type = t->kind == DARLING_DOMAIN_SYSTEM ? "LaunchDaemon" : "LaunchAgent";
++			if (pass == 0) {
++				struct stat sb;
++				snprintf(out, len, "%s/%s.plist", dir, t->service);
++				if (stat(out, &sb) == 0 && S_ISREG(sb.st_mode)) {
++					return true;
++				}
++				continue;
++			}
++			if ((d = opendir(dir)) == NULL) {
++				continue;
++			}
++			while ((de = readdir(d)) != NULL) {
++				CFPropertyListRef plist;
++				CFStringRef label;
++				char name[1024];
++				bool match = false;
++
++				if (de->d_name[0] == '.' || fnmatch("*.plist", de->d_name, FNM_CASEFOLD) != 0) {
++					continue;
++				}
++				snprintf(out, len, "%s/%s", dir, de->d_name);
++				if ((plist = CreateMyPropertyListFromFile(out)) == NULL) {
++					continue;
++				}
++				if (CFTypeCheck(plist, CFDictionary) &&
++					(label = CFDictionaryGetValue(plist, CFSTR(LAUNCH_JOBKEY_LABEL))) && CFTypeCheck(label, CFString) &&
++					CFStringGetCString(label, name, sizeof(name), kCFStringEncodingUTF8)) {
++					match = strcmp(name, t->service) == 0;
++				}
++				CFRelease(plist);
++				if (match) {
++					closedir(d);
++					return true;
++				}
++			}
++			closedir(d);
++		}
++	}
++	return false;
++}
++
++static void
++darling_print_service(const struct darling_target *t, launch_data_t job)
++{
++	launch_data_t pid = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PID);
++	launch_data_t program = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PROGRAM);
++	launch_data_t args = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PROGRAMARGUMENTS);
++	launch_data_t status = launch_data_dict_lookup(job, LAUNCH_JOBKEY_LASTEXITSTATUS);
++	char domain[64], path[PATH_MAX];
++	const char *type = NULL;
++
++	if (t->kind == DARLING_DOMAIN_SYSTEM) {
++		snprintf(domain, sizeof(domain), "system");
++	} else {
++		snprintf(domain, sizeof(domain), "%s/%u", t->kind == DARLING_DOMAIN_GUI ? "gui" : "user", t->uid);
++	}
++	if (!program && args && launch_data_get_type(args) == LAUNCH_DATA_ARRAY && launch_data_array_get_count(args) > 0) {
++		program = launch_data_array_get_index(args, 0);
++	}
++
++	fprintf(stdout, "%s/%s = {\n", domain, t->service);
++	fprintf(stdout, "\tactive count = %d\n", pid ? 1 : 0);
++	if (darling_find_plist(t, path, sizeof(path), &type)) {
++		fprintf(stdout, "\tpath = %s\n", path);
++		fprintf(stdout, "\ttype = %s\n", type);
++	}
++	fprintf(stdout, "\tstate = %s\n\n", pid ? "running" : "not running");
++	if (program && launch_data_get_type(program) == LAUNCH_DATA_STRING) {
++		fprintf(stdout, "\tprogram = %s\n", launch_data_get_string(program));
++	}
++	if (args && launch_data_get_type(args) == LAUNCH_DATA_ARRAY) {
++		fprintf(stdout, "\targuments = {\n");
++		for (size_t i = 0; i < launch_data_array_get_count(args); i++) {
++			launch_data_t a = launch_data_array_get_index(args, i);
++			if (launch_data_get_type(a) == LAUNCH_DATA_STRING) {
++				fprintf(stdout, "\t\t%s\n", launch_data_get_string(a));
++			}
++		}
++		fprintf(stdout, "\t}\n");
++	}
++	fprintf(stdout, "\n\tdomain = %s\n", domain);
++	if (pid) {
++		fprintf(stdout, "\tpid = %lld\n", launch_data_get_integer(pid));
++	}
++	if (status && launch_data_get_type(status) == LAUNCH_DATA_INTEGER) {
++		int ws = (int)launch_data_get_integer(status);
++		if (WIFSIGNALED(ws)) {
++			fprintf(stdout, "\tlast terminating signal = %d\n", WTERMSIG(ws));
++		} else {
++			fprintf(stdout, "\tlast exit code = %d\n", WEXITSTATUS(ws));
++		}
++	}
++	fprintf(stdout, "}\n");
++}
++
++static int
++darling_print_cmd(int argc, char *const argv[])
++{
++	struct darling_target t;
++	launch_data_t job;
++
++	if (argc < 2) {
++		fprintf(stderr, "Usage: launchctl print <domain-target> | <service-target>\n");
++		return 64;
++	}
++	if (darling_parse_target(argv[1], &t) != 0) {
++		fprintf(stderr, "Unrecognized target specifier.\n");
++		fprintf(stderr, "Usage: launchctl print <domain-target> | <service-target>\n");
++		return 64;
++	}
++	if (!darling_domain_exists(&t)) {
++		return darling_missing_domain(&t, true);
++	}
++	if (!t.service) {
++		/* A domain description (services, endpoints, environment) is not
++		 * available from Darling's launchd. */
++		fprintf(stderr, "Usage: launchctl print <domain-target> | <service-target>\n");
++		return 64;
++	}
++	if ((job = darling_copy_job(t.service)) == NULL) {
++		return darling_missing_service(&t, true);
++	}
++	darling_print_service(&t, job);
++	launch_data_free(job);
++	return 0;
++}
++
++static bool
++darling_job_running(const char *label, long long *pid)
++{
++	launch_data_t job = darling_copy_job(label);
++	launch_data_t p = job ? launch_data_dict_lookup(job, LAUNCH_JOBKEY_PID) : NULL;
++	bool running = p != NULL;
++
++	if (running && pid) {
++		*pid = launch_data_get_integer(p);
++	}
++	if (job) {
++		launch_data_free(job);
++	}
++	return running;
++}
++
++static int
++darling_kickstart_cmd(int argc, char *const argv[])
++{
++	bool kill_first = false, print_pid = false, badopts = false;
++	struct darling_target t;
++	long long pid = 0;
++	int ch, e;
++
++	optind = 1;
++	optreset = 1;
++	while ((ch = getopt(argc, argv, "kps")) != -1) {
++		switch (ch) {
++		case 'k':
++			kill_first = true;
++			break;
++		case 'p':
++			print_pid = true;
++			break;
++		case 's':
++			/* Starting suspended for a debugger is not supported; start it normally. */
++			break;
++		default:
++			badopts = true;
++			break;
++		}
++	}
++	argc -= optind;
++	argv += optind;
++	if (badopts || argc != 1 || darling_parse_target(argv[0], &t) != 0 || !t.service) {
++		fprintf(stderr, "Usage: launchctl kickstart [-k] [-p] <service-target>\n");
++		fprintf(stderr, "        -k       Terminates the service if it is already running.\n");
++		fprintf(stderr, "        -p       Prints the PID of the service that was started.\n");
++		fprintf(stderr, "        -s       Starts the service suspended so that a debugger may attach.\n");
++		return 64;
++	}
++	if (!darling_domain_exists(&t)) {
++		return darling_missing_domain(&t, false);
++	}
++	launch_data_t job = darling_copy_job(t.service);
++	if (!job) {
++		return darling_missing_service(&t, false);
++	}
++	launch_data_free(job);
++
++	if (darling_job_running(t.service, &pid)) {
++		if (!kill_first) {
++			if (print_pid) {
++				fprintf(stdout, "%lld\n", pid);
++			}
++			return 0;
++		}
++		(void)darling_send_label(LAUNCH_KEY_STOPJOB, t.service);
++		for (int i = 0; i < 50 && darling_job_running(t.service, NULL); i++) {
++			usleep(100000);
++		}
++	}
++	if ((e = darling_send_label(LAUNCH_KEY_STARTJOB, t.service)) != 0) {
++		fprintf(stderr, "Could not kickstart service \"%s\": %d: %s\n", t.service, e, strerror(e));
++		return e;
++	}
++	if (print_pid) {
++		for (int i = 0; i < 20 && !darling_job_running(t.service, &pid); i++) {
++			usleep(100000);
++		}
++		if (pid) {
++			fprintf(stdout, "%lld\n", pid);
++		}
++	}
++	return 0;
++}
++#endif /* DARLING */
 diff --git a/src/UserEventAgent/CMakeLists.txt b/src/UserEventAgent/CMakeLists.txt
 new file mode 100644
 index 00000000..56a4389b
@@ -17567,10 +18430,10 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..82f57d60 100644
+index a3f27fbf..39d28091 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
-@@ -36,6 +36,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -36,6 +36,12 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  #include <termios.h>
  #include <pty.h>
  #include <pwd.h>
@@ -17578,10 +18441,12 @@ index a3f27fbf..82f57d60 100644
 +#include <dirent.h>
 +#include <limits.h>
 +#include <arpa/inet.h>
++#include <sys/wait.h>
++#include <time.h>
  #include "../shellspawn/shellspawn.h"
  #include "darling.h"
  #include "darling-config.h"
-@@ -48,9 +52,54 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -48,9 +54,55 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  
  char *prefix;
  uid_t g_originalUid, g_originalGid;
@@ -17632,20 +18497,25 @@ index a3f27fbf..82f57d60 100644
  char g_workingDirectory[4096];
  
 +static void setupLaunchdState(void);
++static void loadUserLaunchAgents(void);
 +
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -167,6 +216,8 @@ int main(int argc, char ** argv)
+@@ -165,8 +217,12 @@ int main(int argc, char ** argv)
+ 	}
+ 
  	// If prefix's init is not running, start it up
++	bool sessionStarted = false;
  	if (pidInit == 0)
  	{
 +		setupLaunchdState();
++		sessionStarted = true;
 +
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +225,9 @@ int main(int argc, char ** argv)
+@@ -174,6 +230,9 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
@@ -17655,7 +18525,7 @@ index a3f27fbf..82f57d60 100644
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -186,6 +240,9 @@ int main(int argc, char ** argv)
+@@ -186,12 +245,20 @@ int main(int argc, char ** argv)
  		}
  	}
  
@@ -17665,7 +18535,18 @@ index a3f27fbf..82f57d60 100644
  #if USE_LINUX_4_11_HACK
  	joinNamespace(pidInit, CLONE_NEWNS, "mnt");
  #endif
-@@ -220,9 +277,7 @@ int main(int argc, char ** argv)
+ 
+ 	seteuid(g_originalUid);
+ 
++	// The session's first program starts after its LaunchAgents are loaded,
++	// as an application opened after login on macOS finds them.
++	if (sessionStarted)
++		loadUserLaunchAgents();
++
+ 	if (strcmp(argv[1], "shell") == 0)
+ 	{
+ 		// Spawn the shell
+@@ -220,9 +287,7 @@ int main(int argc, char ** argv)
  			return 1;
  		}
  
@@ -17676,7 +18557,7 @@ index a3f27fbf..82f57d60 100644
  		free(path);
  
  		argv[argvIndex] = fullPath;
-@@ -590,13 +645,12 @@ void setupShellspawnEnv(int sockfd)
+@@ -590,13 +655,12 @@ void setupShellspawnEnv(int sockfd)
  	char buffer2[4096];
  
  	// Push environment variables
@@ -17696,7 +18577,7 @@ index a3f27fbf..82f57d60 100644
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -638,14 +692,14 @@ void setupShellspawnEnv(int sockfd)
+@@ -638,14 +702,14 @@ void setupShellspawnEnv(int sockfd)
  
  void setupWorkingDir(int sockfd)
  {
@@ -17715,7 +18596,7 @@ index a3f27fbf..82f57d60 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +992,79 @@ void createDir(const char* path)
+@@ -938,6 +1002,133 @@ void createDir(const char* path)
  	}
  }
  
@@ -17758,6 +18639,60 @@ index a3f27fbf..82f57d60 100644
 +	}
 +}
 +
++// darling-lol: at login macOS loads the user's ~/Library/LaunchAgents into
++// gui/<uid> (skipping the disabled ones), so an agent an application
++// registered (WatchPaths, RunAtLoad, StartInterval...) is active again in the
++// next session. Darling's launchd only bootstraps the system daemons, so do it
++// here, once per container start, as the guest user: `launchctl load -D user`
++// honours the overrides database that load -w, unload -w and disable write.
++#define LAUNCH_AGENTS_TIMEOUT_SECONDS 15
++static void loadUserLaunchAgents(void)
++{
++	const char* argv[] = { "/bin/launchctl", "load", "-D", "user", NULL };
++	struct timespec start, now;
++	int status;
++	pid_t child = fork();
++
++	if (child < 0)
++	{
++		fprintf(stderr, "Warning: cannot load LaunchAgents: %s\n", strerror(errno));
++		return;
++	}
++	if (child == 0)
++	{
++		// Like a login, quietly: an empty folder or a bad plist is not an
++		// error for the session that is starting.
++		int null = open("/dev/null", O_RDWR);
++		if (null >= 0)
++		{
++			dup2(null, STDIN_FILENO);
++			dup2(null, STDOUT_FILENO);
++			dup2(null, STDERR_FILENO);
++			if (null > STDERR_FILENO)
++				close(null);
++		}
++		spawnBinary(argv[0], argv);
++		_exit(0);
++	}
++
++	clock_gettime(CLOCK_MONOTONIC, &start);
++	for (;;)
++	{
++		pid_t r = waitpid(child, &status, WNOHANG);
++		if (r == child || (r < 0 && errno != EINTR))
++			return;
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		if (now.tv_sec - start.tv_sec >= LAUNCH_AGENTS_TIMEOUT_SECONDS)
++			break;
++		usleep(50000);
++	}
++	// Stop waiting; launchctl keeps loading inside the guest.
++	fprintf(stderr, "Warning: loading LaunchAgents is taking longer than %d seconds; continuing.\n",
++		LAUNCH_AGENTS_TIMEOUT_SECONDS);
++	kill(child, SIGKILL);
++	waitpid(child, &status, 0);
++}
++
 +static void setupLaunchdState(void)
 +{
 +	char path[4096];
@@ -17795,7 +18730,7 @@ index a3f27fbf..82f57d60 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1104,676 @@ int checkPrefixDir()
+@@ -977,12 +1168,676 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -18474,7 +19409,7 @@ index a3f27fbf..82f57d60 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -995,10 +1786,8 @@ void setupPrefix()
+@@ -995,10 +1850,8 @@ void setupPrefix()
  		"/private/var/log",
  		"/private/var/db",
  		"/private/etc",
@@ -18487,7 +19422,7 @@ index a3f27fbf..82f57d60 100644
  	};
  
  	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
-@@ -1018,68 +1807,10 @@ void setupPrefix()
+@@ -1018,68 +1871,10 @@ void setupPrefix()
  		createDir(path);
  	}
  
@@ -51112,3 +52047,374 @@ index 00000000..7a5777e6
 +	puts(")");
 +	return 0;
 +}
+diff --git a/src/frameworks/ServiceManagement/ServiceManagement.c b/src/frameworks/ServiceManagement/ServiceManagement.c
+index 76fea4d3..49f67c99 100644
+--- a/src/frameworks/ServiceManagement/ServiceManagement.c
++++ b/src/frameworks/ServiceManagement/ServiceManagement.c
+@@ -1,6 +1,13 @@
+ #include <ServiceManagement/ServiceManagement.h>
++#include <launch.h>
++#include <errno.h>
++#include <pwd.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
+ 
+-#define STUB() (printf("STUB CALLED: %s:%i\n\t\t%s\n", __FILE__, __LINE__, __PRETTY_FUNCTION__))
++#define STUB() (fprintf(stderr, "STUB CALLED: %s:%i\n\t\t%s\n", __FILE__, __LINE__, __PRETTY_FUNCTION__))
+ 
+ const CFStringRef kSMDomainSystemLaunchd = CFSTR("kSMDomainSystemLaunchd");
+ 
+@@ -12,24 +19,309 @@ const CFStringRef kSMErrorDomainFramework = CFSTR("kSMErrorDomainFramework");
+ 
+ const CFStringRef kSMErrorDomainLaunchd = CFSTR("kSMErrorDomainLaunchd");
+ 
++/* Darling: the SMJob calls talk to launchd over its legacy socket, the same
++ * requests `launchctl submit/remove/list` send. Darling runs one launchd for
++ * the prefix, so kSMDomainUserLaunchd is the caller's own session and
++ * kSMDomainSystemLaunchd needs root, as on macOS 15.5, where errors from these
++ * calls carry the domain "CFErrorDomainLaunchd". */
++static void sm_set_error(CFErrorRef *outError, CFIndex code)
++{
++	if (outError)
++		*outError = CFErrorCreate(NULL, CFSTR("CFErrorDomainLaunchd"), code, NULL);
++}
++
++static bool sm_domain_writable(CFStringRef domain)
++{
++	if (domain && CFEqual(domain, kSMDomainSystemLaunchd))
++		return getuid() == 0;
++	return domain && CFEqual(domain, kSMDomainUserLaunchd);
++}
++
++static char *sm_copy_cstring(CFStringRef string)
++{
++	CFIndex length;
++	char *buffer;
++
++	if (!string || CFGetTypeID(string) != CFStringGetTypeID())
++		return NULL;
++	length = CFStringGetMaximumSizeForEncoding(CFStringGetLength(string), kCFStringEncodingUTF8) + 1;
++	buffer = malloc(length);
++	if (buffer && !CFStringGetCString(string, buffer, length, kCFStringEncodingUTF8)) {
++		free(buffer);
++		buffer = NULL;
++	}
++	return buffer;
++}
++
++static launch_data_t sm_launch_data_from_cf(CFTypeRef value);
++
++static void sm_dictionary_entry(const void *key, const void *value, void *context)
++{
++	char *name = sm_copy_cstring(key);
++	launch_data_t converted;
++
++	if (!name)
++		return;
++	if ((converted = sm_launch_data_from_cf(value)) != NULL)
++		launch_data_dict_insert(context, converted, name);
++	free(name);
++}
++
++static launch_data_t sm_launch_data_from_cf(CFTypeRef value)
++{
++	CFTypeID type;
++	launch_data_t result = NULL;
++
++	if (!value)
++		return NULL;
++	type = CFGetTypeID(value);
++	if (type == CFStringGetTypeID()) {
++		char *string = sm_copy_cstring(value);
++		if (string) {
++			result = launch_data_new_string(string);
++			free(string);
++		}
++	} else if (type == CFBooleanGetTypeID()) {
++		result = launch_data_new_bool(CFBooleanGetValue(value));
++	} else if (type == CFNumberGetTypeID()) {
++		if (CFNumberIsFloatType(value)) {
++			double real = 0;
++			CFNumberGetValue(value, kCFNumberDoubleType, &real);
++			result = launch_data_new_real(real);
++		} else {
++			long long integer = 0;
++			CFNumberGetValue(value, kCFNumberLongLongType, &integer);
++			result = launch_data_new_integer(integer);
++		}
++	} else if (type == CFArrayGetTypeID()) {
++		CFIndex count = CFArrayGetCount(value);
++		result = launch_data_alloc(LAUNCH_DATA_ARRAY);
++		for (CFIndex i = 0, j = 0; i < count; i++) {
++			launch_data_t item = sm_launch_data_from_cf(CFArrayGetValueAtIndex(value, i));
++			if (item)
++				launch_data_array_set_index(result, item, j++);
++		}
++	} else if (type == CFDictionaryGetTypeID()) {
++		result = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
++		CFDictionaryApplyFunction(value, sm_dictionary_entry, result);
++	} else if (type == CFDataGetTypeID()) {
++		result = launch_data_new_opaque(CFDataGetBytePtr(value), CFDataGetLength(value));
++	}
++	return result;
++}
++
++static CFTypeRef sm_cf_from_launch_data(launch_data_t value);
++
++static void sm_cf_entry(const launch_data_t value, const char *key, void *context)
++{
++	CFTypeRef converted = sm_cf_from_launch_data(value);
++	CFStringRef name;
++
++	if (!converted)
++		return;
++	name = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
++	if (name) {
++		CFDictionarySetValue(context, name, converted);
++		CFRelease(name);
++	}
++	CFRelease(converted);
++}
++
++static CFTypeRef sm_cf_from_launch_data(launch_data_t value)
++{
++	switch (launch_data_get_type(value)) {
++	case LAUNCH_DATA_STRING:
++		return CFStringCreateWithCString(NULL, launch_data_get_string(value), kCFStringEncodingUTF8);
++	case LAUNCH_DATA_INTEGER: {
++		long long integer = launch_data_get_integer(value);
++		return CFNumberCreate(NULL, kCFNumberLongLongType, &integer);
++	}
++	case LAUNCH_DATA_REAL: {
++		double real = launch_data_get_real(value);
++		return CFNumberCreate(NULL, kCFNumberDoubleType, &real);
++	}
++	case LAUNCH_DATA_BOOL:
++		return CFRetain(launch_data_get_bool(value) ? kCFBooleanTrue : kCFBooleanFalse);
++	case LAUNCH_DATA_OPAQUE:
++		return CFDataCreate(NULL, launch_data_get_opaque(value), launch_data_get_opaque_size(value));
++	case LAUNCH_DATA_ARRAY: {
++		CFMutableArrayRef array = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
++		for (size_t i = 0; i < launch_data_array_get_count(value); i++) {
++			CFTypeRef item = sm_cf_from_launch_data(launch_data_array_get_index(value, i));
++			if (item) {
++				CFArrayAppendValue(array, item);
++				CFRelease(item);
++			}
++		}
++		return array;
++	}
++	case LAUNCH_DATA_DICTIONARY: {
++		CFMutableDictionaryRef dictionary = CFDictionaryCreateMutable(NULL, 0,
++			&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++		launch_data_dict_iterate(value, sm_cf_entry, dictionary);
++		return dictionary;
++	}
++	default:
++		return NULL;
++	}
++}
++
++/* Sends {key: argument} and returns launchd's reply, or NULL. */
++static launch_data_t sm_request(const char *key, launch_data_t argument)
++{
++	launch_data_t message = launch_data_alloc(LAUNCH_DATA_DICTIONARY), reply;
++
++	launch_data_dict_insert(message, argument, key);
++	reply = launch_msg(message);
++	launch_data_free(message);
++	return reply;
++}
++
++static launch_data_t sm_copy_job(CFStringRef jobLabel)
++{
++	char *label = sm_copy_cstring(jobLabel);
++	launch_data_t reply;
++
++	if (!label)
++		return NULL;
++	reply = sm_request(LAUNCH_KEY_GETJOB, launch_data_new_string(label));
++	free(label);
++	if (reply && launch_data_get_type(reply) != LAUNCH_DATA_DICTIONARY) {
++		launch_data_free(reply);
++		reply = NULL;
++	}
++	return reply;
++}
++
+ CFDictionaryRef SMJobCopyDictionary(CFStringRef domain, CFStringRef jobLabel) {
+-  STUB();
+-  return NULL;
++	launch_data_t job;
++	CFTypeRef result;
++
++	(void) domain;
++	if ((job = sm_copy_job(jobLabel)) == NULL)
++		return NULL;
++	result = sm_cf_from_launch_data(job);
++	launch_data_free(job);
++	return result;
++}
++
++static void sm_collect_job(const launch_data_t value, const char *key, void *context)
++{
++	CFTypeRef job;
++
++	(void) key;
++	if (launch_data_get_type(value) != LAUNCH_DATA_DICTIONARY)
++		return;
++	if ((job = sm_cf_from_launch_data(value)) != NULL) {
++		CFArrayAppendValue(context, job);
++		CFRelease(job);
++	}
+ }
+ 
+ CFArrayRef SMCopyAllJobDictionaries(CFStringRef domain) {
+-  STUB();
+-  return NULL;
++	launch_data_t message = launch_data_new_string(LAUNCH_KEY_GETJOBS), reply;
++	CFMutableArrayRef jobs;
++
++	(void) domain;
++	reply = launch_msg(message);
++	launch_data_free(message);
++	if (!reply)
++		return NULL;
++	jobs = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
++	if (launch_data_get_type(reply) == LAUNCH_DATA_DICTIONARY)
++		launch_data_dict_iterate(reply, sm_collect_job, jobs);
++	launch_data_free(reply);
++	return jobs;
+ }
+ 
+ Boolean SMJobSubmit(CFStringRef domain, CFDictionaryRef job, AuthorizationRef auth, CFErrorRef *outError) {
+-  STUB();
+-  return 1;
++	launch_data_t submitted, label, reply;
++	struct passwd *pw;
++	int error = 0;
++
++	(void) auth;
++	if (outError)
++		*outError = NULL;
++	if (!sm_domain_writable(domain)) {
++		sm_set_error(outError, kSMErrorAuthorizationFailure);
++		return false;
++	}
++	if (CFGetTypeID(job) != CFDictionaryGetTypeID()
++			|| (submitted = sm_launch_data_from_cf(job)) == NULL) {
++		sm_set_error(outError, kSMErrorInvalidPlist);
++		return false;
++	}
++	label = launch_data_dict_lookup(submitted, LAUNCH_JOBKEY_LABEL);
++	if (!label || launch_data_get_type(label) != LAUNCH_DATA_STRING
++			|| (!launch_data_dict_lookup(submitted, LAUNCH_JOBKEY_PROGRAM)
++				&& !launch_data_dict_lookup(submitted, LAUNCH_JOBKEY_PROGRAMARGUMENTS))) {
++		launch_data_free(submitted);
++		sm_set_error(outError, kSMErrorInvalidPlist);
++		return false;
++	}
++	/* A user's job runs as that user; launchd ignores UserName and GroupName
++	 * outside the system domain. */
++	if (CFEqual(domain, kSMDomainUserLaunchd) && getuid() != 0 && (pw = getpwuid(getuid())) != NULL) {
++		launch_data_dict_remove(submitted, LAUNCH_JOBKEY_GROUPNAME);
++		launch_data_dict_remove(submitted, LAUNCH_JOBKEY_INITGROUPS);
++		launch_data_dict_insert(submitted, launch_data_new_string(pw->pw_name), LAUNCH_JOBKEY_USERNAME);
++	}
++	reply = sm_request(LAUNCH_KEY_SUBMITJOB, submitted);
++	if (!reply) {
++		sm_set_error(outError, kSMErrorServiceUnavailable);
++		return false;
++	}
++	if (launch_data_get_type(reply) == LAUNCH_DATA_ERRNO)
++		error = launch_data_get_errno(reply);
++	launch_data_free(reply);
++	/* macOS 15.5 reports success when the label is already submitted. */
++	if (error != 0 && error != EEXIST) {
++		sm_set_error(outError, error == EPERM ? kSMErrorAuthorizationFailure : kSMErrorInternalFailure);
++		return false;
++	}
++	return true;
+ }
+ 
+ Boolean SMJobRemove(CFStringRef domain, CFStringRef jobLabel, AuthorizationRef auth, Boolean wait, CFErrorRef *outError) {
+-  STUB();
+-  return 1;
++	launch_data_t reply;
++	char *label;
++	int error = 0;
++
++	(void) auth;
++	if (outError)
++		*outError = NULL;
++	if (!sm_domain_writable(domain)) {
++		sm_set_error(outError, kSMErrorAuthorizationFailure);
++		return false;
++	}
++	if ((label = sm_copy_cstring(jobLabel)) == NULL) {
++		sm_set_error(outError, kSMErrorInvalidPlist);
++		return false;
++	}
++	reply = sm_request(LAUNCH_KEY_REMOVEJOB, launch_data_new_string(label));
++	free(label);
++	if (!reply) {
++		sm_set_error(outError, kSMErrorServiceUnavailable);
++		return false;
++	}
++	if (launch_data_get_type(reply) == LAUNCH_DATA_ERRNO)
++		error = launch_data_get_errno(reply);
++	launch_data_free(reply);
++	/* macOS 15.5 reports success for a label that is not loaded. */
++	if (error != 0 && error != ESRCH) {
++		sm_set_error(outError, error == EPERM ? kSMErrorAuthorizationFailure : kSMErrorInternalFailure);
++		return false;
++	}
++	if (wait) {
++		for (int i = 0; i < 100; i++) {
++			launch_data_t job = sm_copy_job(jobLabel);
++			if (!job)
++				break;
++			launch_data_free(job);
++			usleep(50000);
++		}
++	}
++	return true;
+ }
+ 
+ #if !(TARGET_OS_IPHONE || TARGET_IPHONE_SIMULATOR)
+@@ -39,9 +331,31 @@ Boolean SMJobBless(CFStringRef domain, CFStringRef executableLabel, Authorizatio
+   return 1;
+ }
+ 
++/* A login item is a helper application inside the caller's bundle at
++ * Contents/Library/LoginItems; macOS 15.5 returns false for an identifier with
++ * no such helper. Darling does not start login items yet. */
+ Boolean SMLoginItemSetEnabled(CFStringRef identifier, Boolean enabled) {
+-  STUB();
+-  return 1;
++	CFBundleRef main = CFBundleGetMainBundle();
++	CFURLRef bundleURL = main ? CFBundleCopyBundleURL(main) : NULL;
++	CFURLRef itemsURL = NULL;
++	Boolean found = false;
++
++	(void) enabled;
++	if (bundleURL) {
++		itemsURL = CFURLCreateCopyAppendingPathComponent(NULL, bundleURL, CFSTR("Contents/Library/LoginItems"), true);
++		CFRelease(bundleURL);
++	}
++	if (itemsURL) {
++		CFArrayRef helpers = CFBundleCreateBundlesFromDirectory(NULL, itemsURL, CFSTR("app"));
++		for (CFIndex i = 0; helpers && i < CFArrayGetCount(helpers) && !found; i++) {
++			CFStringRef helperID = CFBundleGetIdentifier((CFBundleRef) CFArrayGetValueAtIndex(helpers, i));
++			found = helperID && CFEqual(helperID, identifier);
++		}
++		if (helpers)
++			CFRelease(helpers);
++		CFRelease(itemsURL);
++	}
++	return found;
+ }
+ 
+ #endif
