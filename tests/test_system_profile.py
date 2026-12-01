@@ -181,6 +181,8 @@ class SystemProfileTests(unittest.TestCase):
             compat = self.launcher_handoff_raw('compat', RCLOL_PERF_EVENT_PARANOID_PATH=str(sysctl))
             self.assertIn('WARNING: kernel.perf_event_paranoid=3', compat.stderr)
             self.assertIn('sudo sysctl kernel.perf_event_paranoid=2', compat.stderr)
+            self.assertIn('scripts/install-native.sh sets it to 2', compat.stderr)
+            self.assertIn('--no-perf-events', compat.stderr)
 
             host = self.launcher_handoff_raw('host', RCLOL_PERF_EVENT_PARANOID_PATH=str(sysctl))
             self.assertNotIn('perf_event_paranoid', host.stderr)

@@ -47,6 +47,17 @@ TOOLBOX_RELEASE=''
 # (--window-entries or DARLING_LOL_WINDOW_ENTRIES=1); never created by default.
 WINDOW_ENTRIES=0
 if [[ ${DARLING_LOL_WINDOW_ENTRIES:-0} == 1 ]]; then WINDOW_ENTRIES=1; fi
+# 1: set the host's kernel.perf_event_paranoid to 2 when it is higher, so the
+# profile=compat cpuid alignment can use perf_event_open. --no-perf-events or
+# DARLING_LOL_PERF_EVENTS=0 opts out.
+PERF_EVENTS=1
+case ${DARLING_LOL_PERF_EVENTS:-1} in
+  0|no|NO|No|false|FALSE|False|off|OFF|Off) PERF_EVENTS=0 ;;
+esac
+# The marker line identifies the file this installer wrote; scripts/uninstall.sh
+# removes the file only when it carries the same line.
+readonly PERF_SYSCTL_MARKER='# Written by darling-lol (scripts/install-native.sh).'
+readonly PERF_SYSCTL_NAME=99-darling-lol.conf
 YES=0
 NO_CONFIRM=0
 FAMILY=''
@@ -270,6 +281,10 @@ Options:
       --window-entries  Also create hidden desktop entries that name and icon the
                       League client, game and Riot Client windows in the GNOME
                       overview (off by default; the launcher itself stays neutral)
+      --no-perf-events  Leave the host's kernel.perf_event_paranoid alone. By
+                      default a value above 2 is lowered to 2 through
+                      /etc/sysctl.d/${PERF_SYSCTL_NAME}, so profile=compat can align
+                      the game's cpuid with the compatibility CPU identity
   -h, --help          Show this help
 
 Environment:
@@ -282,6 +297,7 @@ Environment:
   DARLING_LOL_DESKTOP_ENTRY  Create the desktop entry without asking (1/0);
                              when unset, ask at the end of an interactive install
   DARLING_LOL_WINDOW_ENTRIES Same as --window-entries when set to 1
+  DARLING_LOL_PERF_EVENTS    Same as --no-perf-events when set to 0
   NO_COLOR                   Disable colored output
   XDG_CACHE_HOME             Where the install log is written
 EOF
@@ -294,6 +310,7 @@ parse_args() {
       -t|--toolbox) USE_TOOLBOX=1 ;;
       -y|--yes) YES=1 ;;
       --window-entries) WINDOW_ENTRIES=1 ;;
+      --no-perf-events) PERF_EVENTS=0 ;;
       --no-confirm) NO_CONFIRM=1 ;;
       --region)
         (( $# >= 2 )) || fail '--region requires a value.'
@@ -1202,6 +1219,91 @@ sign_sdk_runtime() {
   fi
 }
 
+perf_events_manual_hint() {
+  warning "kernel.perf_event_paranoid=$1 blocks unprivileged perf_event_open (EACCES), so profile=compat cannot align the game's cpuid with the compatibility CPU identity. Set it to 2 on the host: sudo sysctl kernel.perf_event_paranoid=2 (add 'kernel.perf_event_paranoid = 2' to a file in /etc/sysctl.d/ to keep it; see docs/TROUBLESHOOTING.md)."
+}
+
+# Prompt for a password only with a terminal; otherwise use a cached
+# credential or passwordless sudo, and fail instead of hanging.
+perf_sudo() {
+  if [[ -t 0 ]]; then
+    sudo "$@"
+  else
+    sudo -n "$@"
+  fi
+}
+
+# profile=compat aligns the game's direct cpuid instructions with the
+# compatibility CPU identity through perf_event_open execute breakpoints.
+# Debian, Ubuntu and hardened kernels default kernel.perf_event_paranoid to 3
+# or 4, which refuses it; upstream Linux, Fedora and Arch default to 2. Level 2
+# lets a user's own processes profile themselves and their children, without
+# kernel profiling or access to other users' processes. The setting belongs to
+# the host kernel, so this runs on the host: in a native install, or in the
+# host half of a --toolbox install before it enters the container. It never
+# raises the value and never aborts the install.
+configure_perf_events() {
+  local path=${DARLING_LOL_PERF_PARANOID_PATH:-/proc/sys/kernel/perf_event_paranoid}
+  local dir=${DARLING_LOL_SYSCTL_DIR:-/etc/sysctl.d}
+  local file="$dir/$PERF_SYSCTL_NAME" value='' tmp=''
+
+  [[ -r $path ]] || return 0
+  value=$(tr -d '[:space:]' <"$path" 2>/dev/null) || return 0
+  [[ $value =~ ^-?[0-9]+$ ]] || return 0
+  (( value > 2 )) || return 0
+
+  if (( INSIDE_TOOLBOX )); then
+    # The host half of a --toolbox install already set it or explained why not.
+    [[ ${DARLING_LOL_TOOLBOX:-0} == 1 ]] && return 0
+    warning "kernel.perf_event_paranoid=$value belongs to the host kernel and cannot be changed from inside a container. On the host, run: sudo sysctl kernel.perf_event_paranoid=2, or run the installer on the host with --toolbox (see docs/TROUBLESHOOTING.md)."
+    return 0
+  fi
+  if (( ! PERF_EVENTS )); then
+    perf_events_manual_hint "$value"
+    return 0
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    warning 'sudo is not available, so the installer cannot set kernel.perf_event_paranoid.'
+    perf_events_manual_hint "$value"
+    return 0
+  fi
+  if [[ -e $file ]] && ! grep -qxF -- "$PERF_SYSCTL_MARKER" "$file" 2>/dev/null; then
+    warning "$file exists and was not written by darling-lol; leaving it alone."
+    perf_events_manual_hint "$value"
+    return 0
+  fi
+  if (( CONTAINER_INSTALL )); then
+    info "Setting the host's kernel.perf_event_paranoid to 2 for profile=compat (sudo may ask for your password; --no-perf-events skips this)."
+  fi
+
+  if [[ ! -e $file ]]; then
+    if ! tmp=$(mktemp 2>/dev/null); then
+      warning 'Could not create a temporary file for the sysctl setting.'
+      perf_events_manual_hint "$value"
+      return 0
+    fi
+    printf '%s\n%s\n%s\n%s\n' \
+      "$PERF_SYSCTL_MARKER" \
+      "# Lets profile=compat align the game's cpuid with the compatibility CPU identity (perf_event_open)." \
+      "# Previous value: $value. To undo, remove this file and run: sudo sysctl kernel.perf_event_paranoid=$value" \
+      'kernel.perf_event_paranoid = 2' >"$tmp"
+    # install replaces the file as root with mode 0644, so it is root-owned.
+    if ! { perf_sudo mkdir -p -- "$dir" && perf_sudo install -m 0644 -- "$tmp" "$file"; } >>"${LOG:-/dev/null}" 2>&1; then
+      rm -f -- "$tmp"
+      warning "Could not write $file (no sudo access, or /etc is read-only on this system); continuing without it."
+      perf_events_manual_hint "$value"
+      return 0
+    fi
+    rm -f -- "$tmp"
+  fi
+
+  if ! perf_sudo sysctl -p "$file" >>"${LOG:-/dev/null}" 2>&1; then
+    warning "Wrote $file, but could not apply it now (sysctl is missing or refused it); it applies at the next boot, or run: sudo sysctl kernel.perf_event_paranoid=2"
+    return 0
+  fi
+  info "Set kernel.perf_event_paranoid=2 (was $value) in $file for profile=compat cpuid alignment. To undo: sudo rm $file && sudo sysctl kernel.perf_event_paranoid=$value"
+}
+
 launcher_entry_uses_shortcut_script() {
   # 0 when the installed menu entry exists and already targets the
   # auto-installing launcher script. A missing entry is not ready, so the
@@ -1420,6 +1522,9 @@ main() {
   init_log
 
   if (( CONTAINER_INSTALL )); then
+    # The host kernel setting has to be made here: install_toolbox execs into
+    # the container, whose /proc/sys is read-only.
+    configure_perf_events || true
     install_toolbox
   fi
 
@@ -1464,6 +1569,9 @@ main() {
     warning "The user runtime overlays were NOT signed; see $LOG for details."
   fi
   sign_sdk_runtime
+  # Native installs set it on the host here; inside a container it only
+  # reports a value the host still has to change.
+  configure_perf_events || true
 
   # Record the install mode only now that every step above succeeded: a
   # cancelled confirmation or a failed preflight/build must leave any previous

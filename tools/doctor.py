@@ -695,8 +695,9 @@ def check_perf_event_paranoid(facts):
         return 'warn', (
             'kernel.perf_event_paranoid=%d blocks unprivileged perf_event_open (EACCES), '
             'so profile=compat cannot align guest cpuid (common on Debian and hardened kernels). '
-            'Set it to 2 or lower with `sudo sysctl kernel.perf_event_paranoid=2` '
-            '(or persist in /etc/sysctl.d/99-darling-lol.conf); see docs/TROUBLESHOOTING.md' % value
+            'scripts/install-native.sh sets it to 2 in /etc/sysctl.d/99-darling-lol.conf unless run '
+            'with --no-perf-events or DARLING_LOL_PERF_EVENTS=0; to set it by hand, run '
+            '`sudo sysctl kernel.perf_event_paranoid=2`; see docs/TROUBLESHOOTING.md' % value
         )
     return 'ok', 'kernel.perf_event_paranoid=%d' % value
 

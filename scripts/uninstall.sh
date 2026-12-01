@@ -2,7 +2,9 @@
 # Removes every trace of the Riot software from the Darling prefix so
 # scripts/installer.sh can do a fresh install. The Darling runtime itself
 # (overlays in RuntimeLibraries/RuntimeFrameworks, darling-system.prop, the
-# certificate store) and the Mesa shader cache are kept.
+# certificate store) and the Mesa shader cache are kept. After the
+# confirmation it also removes the host's /etc/sysctl.d/99-darling-lol.conf,
+# but only when scripts/install-native.sh wrote it.
 # Nothing is stopped or deleted before every refusal and the confirmation
 # have passed.
 set -eu
@@ -58,6 +60,41 @@ distrobox_container_exists() {
 	command -v podman >/dev/null 2>&1 || return 1
 	podman container exists -- "$1" >/dev/null 2>&1 || return 1
 	[ "$(podman container inspect --format '{{index .Config.Labels "manager"}}' "$1" 2>/dev/null || true)" = distrobox ]
+}
+
+# scripts/install-native.sh writes this file on the host to set
+# kernel.perf_event_paranoid=2 for profile=compat; the marker line tells it
+# apart from a file someone else wrote. DARLING_LOL_SYSCTL_DIR is a test seam.
+perf_sysctl_file=${DARLING_LOL_SYSCTL_DIR:-/etc/sysctl.d}/99-darling-lol.conf
+perf_sysctl_marker='# Written by darling-lol (scripts/install-native.sh).'
+
+perf_sudo() {
+	if [ -t 0 ]; then
+		sudo "$@"
+	else
+		sudo -n "$@"
+	fi
+}
+
+# Runs on the host, after the confirmation. The running kernel keeps its
+# current value until the next boot; the message names how to restore it now.
+remove_perf_sysctl() {
+	[ -f "$perf_sysctl_file" ] || return 0
+	if ! grep -qxF -- "$perf_sysctl_marker" "$perf_sysctl_file" 2>/dev/null; then
+		echo "Kept $perf_sysctl_file: it was not written by darling-lol."
+		return 0
+	fi
+	previous=$(sed -n 's/^# Previous value: \(-\{0,1\}[0-9][0-9]*\)\..*$/\1/p' "$perf_sysctl_file" | head -n 1)
+	if command -v sudo >/dev/null 2>&1 && perf_sudo rm -f -- "$perf_sysctl_file" 2>/dev/null; then
+		echo "Removed $perf_sysctl_file (kernel.perf_event_paranoid=2 for profile=compat)."
+		if [ -n "$previous" ]; then
+			echo "kernel.perf_event_paranoid keeps its current value until you reboot; to restore the value it had before the install now, run: sudo sysctl kernel.perf_event_paranoid=$previous"
+		else
+			echo 'kernel.perf_event_paranoid keeps its current value until you reboot; reboot, or run sudo sysctl kernel.perf_event_paranoid=<value> to change it now.'
+		fi
+	else
+		echo "Could not remove $perf_sysctl_file; remove it with: sudo rm $perf_sysctl_file" >&2
+	fi
 }
 
 inside_container=0
@@ -138,14 +175,23 @@ if [ "$inside_container" = 0 ] && [ -z "${UNINSTALL_REEXEC:-}" ] &&
 		if [ -n "${UNINSTALL_PROC_ROOT+x}" ]; then
 			set -- UNINSTALL_PROC_ROOT="$UNINSTALL_PROC_ROOT" "$@"
 		fi
+		# Not exec: the host sysctl file is removed on the host, and only once
+		# the container run has passed its confirmation and succeeded.
+		status=0
 		if [ "$backend" = distrobox ]; then
 			export DBX_CONTAINER_MANAGER=podman
 			if [ -t 0 ]; then
-				exec distrobox enter --name "$name" -- env "$@"
+				distrobox enter --name "$name" -- env "$@" || status=$?
+			else
+				distrobox enter --no-tty --name "$name" -- env "$@" || status=$?
 			fi
-			exec distrobox enter --no-tty --name "$name" -- env "$@"
+		else
+			toolbox run --container "$name" env "$@" || status=$?
 		fi
-		exec toolbox run --container "$name" env "$@"
+		if [ "$status" = 0 ]; then
+			remove_perf_sysctl
+		fi
+		exit "$status"
 	fi
 fi
 
@@ -258,6 +304,9 @@ python3 build/runtime/tools/stop-darling-runtime.py
 if [ "$whole_prefix" = 1 ]; then
 	rm -rf -- "$prefix"
 	echo "Removed $prefix"
+	if [ "$inside_container" = 0 ]; then
+		remove_perf_sysctl
+	fi
 	echo 'Recreate it with: sh scripts/install-runtime.sh'
 	exit 0
 fi
@@ -339,6 +388,11 @@ if [ "$removed" = 1 ]; then
 	echo 'Riot software removed. The Darling runtime and the shader cache were kept.'
 else
 	echo 'Nothing of the Riot software was installed in the prefix; nothing was removed.'
+fi
+# Inside a container /etc is the container's own; the host half of a
+# Toolbox uninstall removes the host file after this run returns.
+if [ "$inside_container" = 0 ]; then
+	remove_perf_sysctl
 fi
 region=$(python3 - <<'PY'
 import sys

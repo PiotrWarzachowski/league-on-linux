@@ -83,6 +83,22 @@ The runtime installer requires native `pkg-config` entries for `x11`, `x11-xcb`,
 
 Run configuration, builds and the per-user runtime installation as your ordinary account. Use sudo only for the base CMake installation and the incremental server installer. Running the whole build or per-user install under sudo can create root-owned files and configure the wrong guest home. `scripts/install-runtime.sh` initializes the default user prefix and creates `~/.darling/private/tmp` with mode `1777`, so the installer can write guest temporary files. It then shuts down Darling before replacing the paired runtime: first exit the game and both clients manually.
 
+### Installer option: host `kernel.perf_event_paranoid`
+
+`profile=compat` aligns the game's direct `cpuid` instructions with the
+compatibility CPU identity through `perf_event_open` execute breakpoints.
+Debian, Ubuntu and hardened kernels set `kernel.perf_event_paranoid` to `3` or
+`4`, which refuses that call; upstream Linux, Fedora and Arch use `2`. When the
+host value is above `2`, `scripts/install-native.sh` writes
+`/etc/sysctl.d/99-darling-lol.conf` with `kernel.perf_event_paranoid = 2`,
+applies it with `sudo sysctl -p`, and prints how to undo it. Level `2` lets a
+user's own processes profile themselves and their children; it does not expose
+other users' processes or kernel profiling. A native install does this after
+the runtime is installed; a `--toolbox` install does it on the host before it
+enters the container. Opt out with `--no-perf-events` or
+`DARLING_LOL_PERF_EVENTS=0`. A failure only warns. See
+[troubleshooting](TROUBLESHOOTING.md#debian-and-hardened-kernels-block-cpuid-alignment-kernelperf_event_paranoid--2).
+
 The normal launcher starts neither an Electron inspector nor client API/UI helpers. It clears inherited `DYLD_INSERT_LIBRARIES`, retains Darling runtime library/framework overrides, supplies an absolute log directory to the launcher, and selects the League product. The log-directory/Chromium argument shim, empty-autofill hook and optional native VPX bridge are no longer injected or built by runtime installation. Existing copies on disk are inactive and may remain. Child-process log-directory rewriting and Chromium feature overrides previously supplied by the shim are removed; client startup without those workarounds needs manual validation. The first-time installer uses `--skip-to-install` and omits the installed client's `--app-root`, avoiding an immediate exit or inaccessible intro screen. The project ships no inspector hooks, client API helpers, input automation or client binary patches. Keep account data, logs and captures private.
 
 ## Application-menu diagnostics and recovery options

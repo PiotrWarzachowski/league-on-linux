@@ -1745,6 +1745,7 @@ compile_project() {{ return {compile_rc}; }}
 install_system_components() {{ :; }}
 install_user_runtime() {{ :; }}
 finish() {{ :; }}
+configure_perf_events() {{ :; }}
 run() {{ shift; "$@"; }}
 info() {{ :; }}
 python3() {{ :; }}
@@ -2009,6 +2010,237 @@ class GitRequirementTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.split(), ['packages', 'git'])
 
+
+class PerfEventParanoidTests(unittest.TestCase):
+    """The installer lowers the host's kernel.perf_event_paranoid to 2 for profile=compat."""
+
+    MARKER = '# Written by darling-lol (scripts/install-native.sh).'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='install-native-perf ')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.paranoid = self.root / 'perf_event_paranoid'
+        self.sysctl_dir = self.root / 'sysctl.d'
+        self.calls = self.root / 'calls.log'
+        self.conf = self.sysctl_dir / '99-darling-lol.conf'
+
+    def configure(self, value='4', *, arguments='--yes', sudo_rc=0, sysctl_rc=0,
+                  container_install=0, inside_toolbox=0, no_sudo=False, **environment):
+        if value is not None:
+            self.paranoid.write_text(f'{value}\n')
+        elif self.paranoid.exists():
+            self.paranoid.chmod(0o644)
+        # sudo runs the command unprivileged and logs it; sysctl -p applies the
+        # file to the fake /proc entry the way the kernel would.
+        stubs = (
+            'sudo() {\n'
+            '  [[ $1 == -n ]] && shift\n'
+            '  printf "sudo %s\\n" "$*" >> "$CALLS"\n'
+            '  (( SUDO_RC == 0 )) || return "$SUDO_RC"\n'
+            '  "$@"\n'
+            '}\n'
+            'sysctl() {\n'
+            '  printf "sysctl %s\\n" "$*" >> "$CALLS"\n'
+            '  (( SYSCTL_RC == 0 )) || return "$SYSCTL_RC"\n'
+            '  [[ $1 == -p ]] && sed -n "s/^kernel.perf_event_paranoid = //p" "$2" > "$DARLING_LOL_PERF_PARANOID_PATH"\n'
+            '  return 0\n'
+            '}\n'
+        )
+        if no_sudo:
+            stubs += ('command() { if [[ $1 == -v && $2 == sudo ]]; then return 1; fi; '
+                      'builtin command "$@"; }\n')
+        snippet = (
+            'source "$INSTALLER"\n'
+            'LOG="$ROOT/install.log"\n'
+            f'{stubs}'
+            f'parse_args {arguments}\n'
+            f'CONTAINER_INSTALL={container_install}\n'
+            f'INSIDE_TOOLBOX={inside_toolbox}\n'
+            'configure_perf_events || echo "returned:$?"\n'
+            'echo after\n'
+        )
+        env = installer_env(
+            DARLING_LOL_PERF_PARANOID_PATH=str(self.paranoid),
+            DARLING_LOL_SYSCTL_DIR=str(self.sysctl_dir),
+            CALLS=str(self.calls), ROOT=str(self.root),
+            SUDO_RC=str(sudo_rc), SYSCTL_RC=str(sysctl_rc))
+        env.pop('DARLING_LOL_PERF_EVENTS', None)
+        env.pop('DARLING_LOL_TOOLBOX', None)
+        env.update(environment)
+        return subprocess.run(['bash', '-c', snippet], capture_output=True, text=True,
+                              check=False, stdin=subprocess.DEVNULL, env=env)
+
+    def call_lines(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_value_four_writes_and_applies_the_setting(self):
+        result = self.configure('4')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('after', result.stdout)
+        self.assertNotIn('returned:', result.stdout)
+        text = self.conf.read_text()
+        self.assertEqual(text.splitlines()[0], self.MARKER)
+        self.assertIn('darling-lol', text.splitlines()[0])
+        self.assertTrue(text.endswith('kernel.perf_event_paranoid = 2\n'), text)
+        self.assertIn('Previous value: 4.', text)
+        self.assertEqual(self.conf.stat().st_mode & 0o777, 0o644)
+        self.assertTrue(any(line.startswith('sudo install -m 0644 -- ')
+                            and line.endswith(str(self.conf)) for line in self.call_lines()),
+                        self.call_lines())
+        self.assertIn(f'sysctl -p {self.conf}', self.call_lines())
+        self.assertEqual(self.paranoid.read_text().strip(), '2')
+        self.assertIn('Set kernel.perf_event_paranoid=2 (was 4)', result.stdout)
+        self.assertIn(f'To undo: sudo rm {self.conf} && sudo sysctl kernel.perf_event_paranoid=4',
+                      result.stdout)
+        self.assertEqual(result.stderr, '')
+
+    def test_two_or_lower_does_nothing(self):
+        for value in ('2', '1', '-1'):
+            with self.subTest(value=value):
+                result = self.configure(value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.call_lines(), [])
+                self.assertFalse(self.conf.exists())
+                self.assertEqual(self.paranoid.read_text().strip(), value)
+                self.assertEqual(result.stderr, '')
+                self.assertNotIn('perf_event_paranoid', result.stdout)
+
+    def test_a_missing_or_unparsable_value_does_nothing(self):
+        result = self.configure(None)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(self.call_lines(), [])
+        result = self.configure('garbage')
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(self.call_lines(), [])
+        self.assertFalse(self.conf.exists())
+
+    def test_the_flag_and_the_environment_opt_out(self):
+        for arguments, environment in (('--yes --no-perf-events', {}),
+                                       ('--yes', {'DARLING_LOL_PERF_EVENTS': '0'}),
+                                       ('--yes', {'DARLING_LOL_PERF_EVENTS': 'no'})):
+            with self.subTest(arguments=arguments, environment=environment):
+                result = self.configure('4', arguments=arguments, **environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.call_lines(), [])
+                self.assertFalse(self.conf.exists())
+                self.assertEqual(self.paranoid.read_text().strip(), '4')
+                self.assertIn('kernel.perf_event_paranoid=4 blocks unprivileged perf_event_open',
+                              result.stderr)
+                self.assertIn('sudo sysctl kernel.perf_event_paranoid=2', result.stderr)
+
+    def test_the_opt_out_is_documented_in_the_help(self):
+        result = run_cli('--help')
+        self.assertIn('--no-perf-events', result.stdout)
+        self.assertIn('DARLING_LOL_PERF_EVENTS', result.stdout)
+
+    def test_a_sudo_failure_warns_and_continues(self):
+        result = self.configure('4', sudo_rc=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('after', result.stdout)
+        self.assertNotIn('returned:', result.stdout)
+        self.assertFalse(self.conf.exists())
+        self.assertEqual(self.paranoid.read_text().strip(), '4')
+        self.assertIn('Could not write', result.stderr)
+        self.assertIn('sudo sysctl kernel.perf_event_paranoid=2', result.stderr)
+
+    def test_missing_sudo_warns_and_continues(self):
+        result = self.configure('4', no_sudo=True)
+        self.assertIn('after', result.stdout)
+        self.assertEqual(self.call_lines(), [])
+        self.assertIn('sudo is not available', result.stderr)
+        self.assertIn('sudo sysctl kernel.perf_event_paranoid=2', result.stderr)
+
+    def test_a_sysctl_failure_keeps_the_file_and_warns(self):
+        result = self.configure('4', sysctl_rc=127)
+        self.assertIn('after', result.stdout)
+        self.assertNotIn('returned:', result.stdout)
+        self.assertTrue(self.conf.exists())
+        self.assertEqual(self.paranoid.read_text().strip(), '4')
+        self.assertIn('could not apply it now', result.stderr)
+
+    def test_a_read_only_sysctl_directory_warns_and_continues(self):
+        self.sysctl_dir.mkdir()
+        self.sysctl_dir.chmod(0o555)
+        self.addCleanup(self.sysctl_dir.chmod, 0o755)
+        if os.access(self.sysctl_dir, os.W_OK):
+            self.skipTest('running as root')
+        result = self.configure('4')
+        self.assertIn('after', result.stdout)
+        self.assertNotIn('returned:', result.stdout)
+        self.assertFalse(self.conf.exists())
+        self.assertIn('Could not write', result.stderr)
+
+    def test_a_second_run_is_idempotent(self):
+        first = self.configure('4')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        written = self.conf.read_text()
+        self.calls.unlink()
+        # The setting holds: nothing to do.
+        second = self.configure(None)
+        self.assertEqual(second.stderr, '')
+        self.assertEqual(self.call_lines(), [])
+        self.assertEqual(self.conf.read_text(), written)
+        # The value came back up (another file wins after a reboot, say): the
+        # existing file is applied again, not rewritten.
+        third = self.configure('3')
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(self.conf.read_text(), written)
+        self.assertEqual(self.call_lines(), [f'sudo sysctl -p {self.conf}',
+                                             f'sysctl -p {self.conf}'])
+        self.assertEqual(self.paranoid.read_text().strip(), '2')
+
+    def test_a_file_someone_else_wrote_is_left_alone(self):
+        self.sysctl_dir.mkdir()
+        self.conf.write_text('kernel.perf_event_paranoid = 3\n')
+        result = self.configure('4')
+        self.assertIn('after', result.stdout)
+        self.assertEqual(self.call_lines(), [])
+        self.assertEqual(self.conf.read_text(), 'kernel.perf_event_paranoid = 3\n')
+        self.assertIn('was not written by darling-lol', result.stderr)
+
+    def test_the_host_half_of_a_toolbox_install_sets_it(self):
+        result = self.configure('4', container_install=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Setting the host's kernel.perf_event_paranoid to 2", result.stdout)
+        self.assertEqual(self.paranoid.read_text().strip(), '2')
+        self.assertTrue(self.conf.exists())
+
+    def test_inside_a_container_nothing_is_written(self):
+        # The re-exec from the host half: the host already handled it.
+        result = self.configure('4', inside_toolbox=1, DARLING_LOL_TOOLBOX='1')
+        self.assertEqual(self.call_lines(), [])
+        self.assertEqual(result.stderr, '')
+        # A manual run inside a container names the host command instead.
+        result = self.configure('4', inside_toolbox=1)
+        self.assertEqual(self.call_lines(), [])
+        self.assertFalse(self.conf.exists())
+        self.assertIn('cannot be changed from inside a container', result.stderr)
+        self.assertIn('sudo sysctl kernel.perf_event_paranoid=2', result.stderr)
+
+    def test_main_sets_it_on_the_host_before_entering_the_container(self):
+        with tempfile.TemporaryDirectory(prefix='install-native-perf-main ') as folder:
+            result = InstallMarkerTests().run_main(
+                folder,
+                extra_stubs=(
+                    'parse_args() { USE_TOOLBOX=1; }\n'
+                    'configure_perf_events() { printf "perf\\n"; return 1; }\n'
+                    'install_toolbox() { printf "toolbox\\n"; exit 0; }\n'
+                ))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.split(), ['perf', 'toolbox'])
+
+    def test_main_sets_it_after_a_native_install(self):
+        with tempfile.TemporaryDirectory(prefix='install-native-perf-main ') as folder:
+            result = InstallMarkerTests().run_main(
+                folder,
+                extra_stubs=(
+                    'sign_sdk_runtime() { printf "sign\\n"; }\n'
+                    'configure_perf_events() { printf "perf\\n"; return 1; }\n'
+                    'finish() { printf "finish\\n"; }\n'
+                ))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.split(), ['sign', 'perf', 'finish'])
 
 if __name__ == '__main__':
     unittest.main()

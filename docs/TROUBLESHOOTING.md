@@ -1833,21 +1833,40 @@ cpuid-trace: ARM FAILED cookie=0x... runtime=0x... err=-13
 cpuid-trace: armed 0 site(s) fake=1
 ```
 
+`scripts/install-native.sh` sets it for you. When
+`/proc/sys/kernel/perf_event_paranoid` is greater than `2`, it writes
+`/etc/sysctl.d/99-darling-lol.conf` (mode `0644`, owned by root; the first line
+names darling-lol and the file records the previous value), applies it with
+`sudo sysctl -p`, and prints the previous value and how to undo it. It never
+raises the value and does nothing when it is already `2` or lower. In a
+`--toolbox` install this happens on the host, before the installer enters the
+container, because a rootless container cannot write `/proc/sys`; `sudo` may
+ask for your password there. A missing `sudo` or `sysctl`, a refused `sudo` or
+a read-only `/etc` only print a warning, and the install goes on.
+`scripts/uninstall.sh` removes the file after its confirmation, only when it
+carries the darling-lol line; the running kernel keeps the value until you
+reboot or run `sudo sysctl kernel.perf_event_paranoid=<previous value>`.
+
+To keep the stricter setting, pass `--no-perf-events` or set
+`DARLING_LOL_PERF_EVENTS=0`; the installer then prints the manual command.
 Both `darling-lol --doctor` and `scripts/run.sh` warn when
-`/proc/sys/kernel/perf_event_paranoid` is greater than `2`. Lower it to `2` for
-the current boot:
+`/proc/sys/kernel/perf_event_paranoid` is greater than `2`. To lower it by
+hand for the current boot:
 
 ```sh
 sudo sysctl kernel.perf_event_paranoid=2
 ```
 
-To keep the setting across reboots:
+To keep it across reboots by hand (a file of your own, which the installer and
+`scripts/uninstall.sh` leave alone):
 
 ```sh
-printf 'kernel.perf_event_paranoid = 2\n' | sudo tee /etc/sysctl.d/99-darling-lol.conf
+printf 'kernel.perf_event_paranoid = 2\n' | sudo tee /etc/sysctl.d/90-perf-event-paranoid.conf
 sudo sysctl --system
 ```
 
+Level `2` lets a user's own processes profile and trace themselves and their
+children; it does not expose other users' processes or kernel profiling.
 Verify with `cat /proc/sys/kernel/perf_event_paranoid` (should print `2` or
 lower) and `python3 tools/doctor.py`. Note that lowering
 `kernel.perf_event_paranoid` relaxes a host hardening setting for unprivileged

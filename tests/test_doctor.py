@@ -114,6 +114,9 @@ class CheckTests(unittest.TestCase):
             self.assertIn(f'kernel.perf_event_paranoid={blocked}', message)
             self.assertIn('sudo sysctl kernel.perf_event_paranoid=2', message)
             self.assertIn('docs/TROUBLESHOOTING.md', message)
+            # The installer sets it unless the user opted out.
+            self.assertIn('scripts/install-native.sh sets it to 2', message)
+            self.assertIn('--no-perf-events', message)
 
     def test_perf_event_open_refusal_beyond_paranoid_names_the_sandbox(self):
         for fine in ('ok', 'unavailable'):

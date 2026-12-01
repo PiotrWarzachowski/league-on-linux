@@ -82,7 +82,10 @@ class UninstallTests(unittest.TestCase):
                    UNINSTALL_PROC_ROOT=str(self.proc),
                    # The re-exec is covered by test_uninstall_toolbox; keep this
                    # suite host-independent even when a real toolbox container exists.
-                   UNINSTALL_REEXEC='1', **extra)
+                   UNINSTALL_REEXEC='1',
+                   # Never look at the host's real /etc/sysctl.d.
+                   DARLING_LOL_SYSCTL_DIR=str(self.root / 'no-sysctl.d'))
+        env.update(extra)
         env.pop('DARLING_WORKSPACE', None)
         command = ['sh', str(self.repo / 'scripts/uninstall.sh'), *arguments]
         if answer is None:
@@ -256,6 +259,90 @@ class UninstallTests(unittest.TestCase):
         self.assert_nothing_removed(result)
         self.assertIn('--keep-game', result.stderr)
 
+
+MARKER = '# Written by darling-lol (scripts/install-native.sh).'
+FAKE_SUDO = """#!/bin/sh
+[ "${1:-}" = -n ] && shift
+printf '%s\\n' "$*" >> "${FAKE_SUDO_LOG:?}"
+[ "${FAKE_SUDO_FAIL:-0}" = 1 ] && exit 1
+exec "$@"
+"""
+
+
+class UninstallPerfSysctlTests(unittest.TestCase):
+    """The installer's host sysctl file goes after the confirmation, and only when it is ours."""
+
+    # Reuse the disposable checkout and prefix without rerunning those tests.
+    build_prefix = UninstallTests.build_prefix
+    run_script = UninstallTests.run_script
+
+    def setUp(self):
+        UninstallTests.setUp(self)
+        self.sysctl_dir = self.root / 'sysctl.d'
+        self.sysctl_dir.mkdir()
+        self.conf = self.sysctl_dir / '99-darling-lol.conf'
+        bindir = self.root / 'fakebin'
+        bindir.mkdir()
+        (bindir / 'sudo').write_text(FAKE_SUDO)
+        (bindir / 'sudo').chmod(0o755)
+        self.sudo_log = self.root / 'sudo.log'
+        self.path = f'{bindir}{os.pathsep}{os.environ.get("PATH", "")}'
+
+    def write_ours(self):
+        self.conf.write_text(
+            f'{MARKER}\n# Lets profile=compat ...\n'
+            '# Previous value: 4. To undo, remove this file and run: '
+            'sudo sysctl kernel.perf_event_paranoid=4\nkernel.perf_event_paranoid = 2\n')
+
+    def run_perf(self, *arguments, answer=None, **extra):
+        extra.setdefault('DARLING_LOL_SYSCTL_DIR', str(self.sysctl_dir))
+        return self.run_script(*arguments, answer=answer, PATH=self.path,
+                               FAKE_SUDO_LOG=str(self.sudo_log), **extra)
+
+    def test_our_file_is_removed_with_the_restore_command(self):
+        for arguments in (('--yes',), ('--keep-game', '--yes'), ('--all', '--yes')):
+            with self.subTest(arguments=arguments):
+                if not self.prefix.exists():
+                    self.build_prefix()
+                self.write_ours()
+                result = self.run_perf(*arguments)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.conf.exists())
+                self.assertIn(f'Removed {self.conf}', result.stdout)
+                self.assertIn('until you reboot', result.stdout)
+                self.assertIn('sudo sysctl kernel.perf_event_paranoid=4', result.stdout)
+                self.assertIn(f'rm -f -- {self.conf}', self.sudo_log.read_text())
+
+    def test_a_file_without_the_darling_lol_line_is_kept(self):
+        self.conf.write_text('kernel.perf_event_paranoid = 2\n')
+        result = self.run_perf('--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.conf.read_text(), 'kernel.perf_event_paranoid = 2\n')
+        self.assertIn('not written by darling-lol', result.stdout)
+        self.assertFalse(self.sudo_log.exists())
+
+    def test_a_declined_confirmation_keeps_the_file(self):
+        self.write_ours()
+        for arguments, answer in (((), 'n'), ((), None)):
+            with self.subTest(answer=answer):
+                result = self.run_perf(*arguments, answer=answer)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(self.conf.exists())
+                self.assertFalse(self.sudo_log.exists())
+
+    def test_a_sudo_failure_warns_and_finishes(self):
+        self.write_ours()
+        result = self.run_perf('--yes', FAKE_SUDO_FAIL='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.conf.exists())
+        self.assertIn(f'sudo rm {self.conf}', result.stderr)
+        self.assertIn('Riot software removed', result.stdout)
+
+    def test_no_file_prints_nothing_about_it(self):
+        result = self.run_perf('--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('perf_event_paranoid', result.stdout + result.stderr)
+        self.assertFalse(self.sudo_log.exists())
 
 if __name__ == '__main__':
     unittest.main()

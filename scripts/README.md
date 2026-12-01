@@ -8,7 +8,7 @@ sources in `tools/` and `scripts/`, never the generated copies.
 
 | Script | What it does |
 |---|---|
-| `install-native.sh` | Full native or `--toolbox` install: dependencies, build, runtime and optional desktop entries. Main installer and option reference. |
+| `install-native.sh` | Full native or `--toolbox` install: dependencies, build, runtime, optional desktop entries, and the host's `kernel.perf_event_paranoid=2` for `profile=compat` (`--no-perf-events` opts out). Main installer and option reference. |
 | `build.sh` | Preflight, configure, fetch/apply the pinned patches and build incrementally. |
 | `install-runtime.sh` | Install the paired per-user runtime overlays; never copies game files. |
 | `update.sh` | After `git pull`: re-apply changed patches, rebuild and reinstall the runtime; stops a Toolbox container it started. |

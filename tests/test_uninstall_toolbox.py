@@ -31,6 +31,7 @@ esac
 case "${1:-}" in
   true) [ "${FAKE_TOOLBOX_CONTAINER_OK:-0}" = 1 ] || exit 1 ;;
   sh) [ "${FAKE_TOOLBOX_HAS_DARLING:-0}" = 1 ] || exit 1 ;;
+  env) exit "${FAKE_TOOLBOX_RUN_RC:-0}" ;;
 esac
 exit 0
 """
@@ -117,6 +118,9 @@ class UninstallToolboxTests(unittest.TestCase):
                         DARLING_TOOLBOX_ENV=str(folder / 'missing-toolboxenv'),
                         DARLING_CONTAINER_ENV=str(folder / 'missing-containerenv'))
         self.env['PATH'] = f'{self.bindir}:{self.env["PATH"]}'
+        # Never look at the host's real /etc/sysctl.d.
+        self.sysctl_dir = folder / 'sysctl.d'
+        self.env['DARLING_LOL_SYSCTL_DIR'] = str(self.sysctl_dir)
         for name in ('DARLING_WORKSPACE', 'UNINSTALL_REEXEC', 'DPREFIX',
                      'RIOT_GUEST_HOME', 'UNINSTALL_PROC_ROOT', 'CONTAINER_ID'):
             self.env.pop(name, None)
@@ -297,6 +301,26 @@ class UninstallToolboxTests(unittest.TestCase):
         self.assertIn('configured on host', result.stderr)
         self.assertEqual(self.distrobox_lines(), [])
 
+    def test_the_host_removes_the_sysctl_file_after_a_successful_container_run(self):
+        self.write_build_file('toolbox-container', 'mycont\n')
+        self.sysctl_dir.mkdir()
+        conf = self.sysctl_dir / '99-darling-lol.conf'
+        (self.bindir / 'sudo').write_text('#!/bin/sh\n[ "${1:-}" = -n ] && shift\nexec "$@"\n')
+        (self.bindir / 'sudo').chmod(0o755)
+        ours = ('# Written by darling-lol (scripts/install-native.sh).\n'
+                '# Previous value: 3. To undo ...\nkernel.perf_event_paranoid = 2\n')
+        # The container run failed (declined or refused): the file stays.
+        conf.write_text(ours)
+        failed = self.run_uninstall('--yes', FAKE_TOOLBOX_CONTAINER_OK='1',
+                                    FAKE_TOOLBOX_RUN_RC='1')
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertTrue(conf.exists())
+        result = self.run_uninstall('--yes', FAKE_TOOLBOX_CONTAINER_OK='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(REEXEC_ARGV.format(name='mycont', repo=self.repo) + ' --yes',
+                      self.argv_lines())
+        self.assertFalse(conf.exists())
+        self.assertIn('sudo sysctl kernel.perf_event_paranoid=3', result.stdout)
 
 if __name__ == '__main__':
     unittest.main()

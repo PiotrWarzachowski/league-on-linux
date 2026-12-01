@@ -154,7 +154,7 @@ if [ "$profile" = compat ]; then
    *)
     if [ "$perf_paranoid" -gt 2 ]; then
      perf_paranoid_blocks=1
-     echo "WARNING: kernel.perf_event_paranoid=$perf_paranoid blocks unprivileged perf_event_open (EACCES); profile=compat cpuid alignment will be inactive. Set it to 2 or lower: sudo sysctl kernel.perf_event_paranoid=2 (see docs/TROUBLESHOOTING.md)" >&2
+     echo "WARNING: kernel.perf_event_paranoid=$perf_paranoid blocks unprivileged perf_event_open (EACCES); profile=compat cpuid alignment will be inactive. scripts/install-native.sh sets it to 2 unless run with --no-perf-events or DARLING_LOL_PERF_EVENTS=0; to set it by hand: sudo sysctl kernel.perf_event_paranoid=2 (see docs/TROUBLESHOOTING.md)" >&2
     fi
     ;;
   esac
