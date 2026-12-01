@@ -833,6 +833,15 @@ class PowerAssertionChecks(unittest.TestCase):
         self.assertIn('assertionRecord(properties, typeName, callerPid)',
                       compat.function(source, '_io_pm_assertion_create'))
 
+    def test_report_names_survive_x11_macros(self):
+        # PowerAssertions.h reaches main.mm after X11/X.h, which defines None,
+        # Status, Bool, True, False, Success and Always as macros.
+        import re
+        header = self.patched('src/PowerAssertionReport.h')
+        code = re.sub(r'//[^\n]*', '', header)
+        for macro in ('None', 'Status', 'Bool', 'True', 'False', 'Success', 'Always'):
+            self.assertIsNone(re.search(r'\b%s\b' % macro, code), macro)
+
     def test_system_sleep_and_timed_assertions_are_granted(self):
         source = self.patched('src/PowerAssertions.mm')
         init = compat.function(source, 'initPM')

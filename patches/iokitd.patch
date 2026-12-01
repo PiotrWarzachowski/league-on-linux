@@ -3410,7 +3410,7 @@ index 1e4a975..2b906a4 100644
 +
  #endif
 diff --git a/src/PowerAssertions.mm b/src/PowerAssertions.mm
-index fa55d2f..3dc1b6c 100644
+index fa55d2f..3265d9a 100644
 --- a/src/PowerAssertions.mm
 +++ b/src/PowerAssertions.mm
 @@ -19,10 +19,20 @@
@@ -3843,7 +3843,7 @@ index fa55d2f..3dc1b6c 100644
 +// its own type, a string is only echoed.
 +static void timeoutValue(CFTypeRef value, iokitd_pm::TimeoutValue* kind, double* seconds, std::string* text)
 +{
-+	*kind = iokitd_pm::TimeoutValue::None;
++	*kind = iokitd_pm::TimeoutValue::Unset;
 +	*seconds = 0;
 +	text->clear();
 +	if (!value) return;
@@ -4159,7 +4159,7 @@ index fa55d2f..3dc1b6c 100644
 +	case iokitd_pm::TimeoutValue::Text:
 +		setString(dict, kIOPMAssertionTimeoutKey, record.timeoutText);
 +		break;
-+	case iokitd_pm::TimeoutValue::None:
++	case iokitd_pm::TimeoutValue::Unset:
 +		break;
  	}
 +	if (record.hasTimeoutAction) setString(dict, kIOPMAssertionTimeoutActionKey, record.timeoutAction);
@@ -5551,10 +5551,10 @@ index 0000000..63b5175
 +}
 diff --git a/src/PowerAssertionReport.h b/src/PowerAssertionReport.h
 new file mode 100644
-index 0000000..751e814
+index 0000000..d16ef7e
 --- /dev/null
 +++ b/src/PowerAssertionReport.h
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,293 @@
 +/*
 + This file is part of Darling.
 +
@@ -5674,9 +5674,10 @@ index 0000000..751e814
 +	return out;
 +}
 +
++// Unset, not None: X11/X.h defines None as a macro.
 +// How TimeoutSeconds was sent, and so how it is echoed: powerd keeps the
 +// client's value. Only a nonzero number arms a timer.
-+enum class TimeoutValue { None, Integer, Real, Text };
++enum class TimeoutValue { Unset, Integer, Real, Text };
 +
 +// What one assertion reports besides its owner, ID and level.
 +struct AssertionRecord
@@ -5690,7 +5691,7 @@ index 0000000..751e814
 +	double createdAt = 0;      // AssertStartWhen, CFAbsoluteTime
 +	uint64_t globalId = 0;     // GlobalUniqueID
 +
-+	TimeoutValue timeoutValue = TimeoutValue::None;
++	TimeoutValue timeoutValue = TimeoutValue::Unset;
 +	double timeoutSeconds = 0; // TimeoutSeconds, Integer or Real
 +	std::string timeoutText;   // TimeoutSeconds, Text, sanitized
 +	bool hasTimeoutAction = false;
