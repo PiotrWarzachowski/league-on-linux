@@ -39,27 +39,48 @@ HEADERS = r'''
 '''
 
 
+def zone_from_link(link):
+    if '/zoneinfo/' not in link:
+        return None
+    name = link.rsplit('/zoneinfo/', 1)[1]
+    for root in ('posix/', 'right/'):
+        if name.startswith(root):
+            name = name[len(root):]
+    if name and '..' not in name and not name.startswith('/') and not name.endswith('/'):
+        return name
+    return None
+
+
 def host_zone():
-    """The zone darling should find on this host, or None."""
+    """The zone darling should find on this host with TZ unset, or None."""
     candidates = []
-    try:
-        candidates.append(os.readlink('/etc/localtime'))
-    except OSError:
-        pass
-    candidates.append(os.path.realpath('/etc/localtime'))
+    for link in ('/etc/localtime', '/run/host/etc/localtime'):
+        try:
+            candidates.append(os.readlink(link))
+        except OSError:
+            pass
+        candidates.append(os.path.realpath(link))
     try:
         candidates.append('/zoneinfo/' + Path('/etc/timezone').read_text().split()[0])
     except (OSError, IndexError):
         pass
     for link in candidates:
-        if '/zoneinfo/' not in link:
+        zone = zone_from_link(link)
+        if zone and os.access('/usr/share/zoneinfo/' + zone, os.R_OK):
+            return zone
+    try:
+        content = Path('/etc/localtime').read_bytes()
+    except OSError:
+        return None
+    for root, dirs, files in os.walk('/usr/share/zoneinfo'):
+        dirs.sort()
+        if root == '/usr/share/zoneinfo':
+            dirs[:] = [d for d in dirs if d not in ('posix', 'right')]
             continue
-        name = link.rsplit('/zoneinfo/', 1)[1]
-        for root in ('posix/', 'right/'):
-            if name.startswith(root):
-                name = name[len(root):]
-        if name and '..' not in name and not name.startswith('/') and not name.endswith('/'):
-            return name
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if os.path.getsize(path) == len(content) and Path(path).read_bytes() == content:
+                return os.path.relpath(path, '/usr/share/zoneinfo')
     return None
 
 
@@ -103,20 +124,25 @@ int main(void) {
 }
 ''')
 
-    def write_link(self, folder):
+    def write_link(self, folder, tz=None):
         source = self.source()
         writer = ''.join(function(source, name) for name in
-                         ('timeZoneNameFromLink', 'hostTimeZoneName', 'writeTimeZoneLink'))
-        self.run_c(HEADERS + r'''
+                         ('timeZoneNameFromLink', 'zoneFromLink', 'matchZoneFile', 'hostTimeZoneName', 'writeTimeZoneLink'))
+        set_tz = 'setenv("TZ", "%s", 1);' % tz if tz else 'unsetenv("TZ");'
+        self.run_c('#define _GNU_SOURCE\n#include <ftw.h>\n#include <sys/stat.h>\n' + HEADERS + r'''
 #define GUEST_ZONEINFO "''' + GUEST_ZONEINFO + r'''"
 #define GUEST_DEFAULT_LOCALTIME "''' + DEFAULT_LINK + r'''"
 static uid_t g_originalUid;
 static gid_t g_originalGid;
 static const char* prefix = "''' + folder + r'''";
+static const char* g_zoneMatchContent;
+static size_t g_zoneMatchSize;
+static char g_zoneMatch[256];
 ''' + writer + r'''
 int main(void) {
 	g_originalUid = geteuid();
 	g_originalGid = getegid();
+	''' + set_tz + r'''
 	writeTimeZoneLink();
 	return 0;
 }
@@ -140,6 +166,17 @@ int main(void) {
             # An unchanged link is left in place, and no temporary link is left.
             self.assertEqual(os.lstat(etc / 'localtime').st_ino, first)
             self.assertEqual([p.name for p in etc.iterdir()], ['localtime'])
+
+    def test_tz_names_the_zone_first(self):
+        zone = next((z for z in ('Asia/Tokyo', 'America/New_York', 'Etc/UTC')
+                     if os.access('/usr/share/zoneinfo/' + z, os.R_OK)), None)
+        if zone is None:
+            self.skipTest('no zone files on this host')
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'private/etc').mkdir(parents=True)
+            self.assertEqual(self.write_link(folder, ':' + zone), GUEST_ZONEINFO + zone)
+            # A POSIX rule names no zone file; the host link is used instead.
+            self.assertEqual(self.write_link(folder, 'CET-1CEST'), self.expected_link())
 
     def test_link_is_created_in_a_new_prefix(self):
         with tempfile.TemporaryDirectory() as folder:

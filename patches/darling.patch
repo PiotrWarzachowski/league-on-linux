@@ -12825,7 +12825,7 @@ index 072a6e244..80f00398e 100755
  
  echo "No instances running now"
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8077b7e9..a37c8865 100644
+index 8077b7e9..409940f2 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -204,8 +204,9 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
@@ -12883,7 +12883,7 @@ index 8077b7e9..a37c8865 100644
  InstallSymlink(private/tmp ${CMAKE_INSTALL_PREFIX}/libexec/darling/tmp)
  
  InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/mtab)
-@@ -231,12 +259,28 @@ InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private
+@@ -231,12 +259,26 @@ InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private
  #InstallSymlink(/Volumes/SystemRoot/etc/group ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/group)
  InstallSymlink(/Volumes/SystemRoot/etc/localtime ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/localtime)
  
@@ -12900,8 +12900,6 @@ index 8077b7e9..a37c8865 100644
 +InstallSymlink(/var/db/timezone/zoneinfo ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/share/zoneinfo)
  
  install(DIRECTORY DESTINATION libexec/darling/Library/Preferences)
-+# Per-account temporary and cache folders, made by dirhelper on first use.
-+install(DIRECTORY DESTINATION libexec/darling/private/var/folders)
  
  if(NOT DEBIAN_PACKAGING)
 -	install(CODE "execute_process(COMMAND bash ${DARLING_TOP_DIRECTORY}/tools/shutdown-user.sh)")
@@ -16088,18 +16086,20 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..05847baf 100644
+index a3f27fbf..f345e302 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
-@@ -36,6 +36,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -36,6 +36,9 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  #include <termios.h>
  #include <pty.h>
  #include <pwd.h>
++#include <ftw.h>
++#include <dirent.h>
 +#include <limits.h>
  #include "../shellspawn/shellspawn.h"
  #include "darling.h"
  #include "darling-config.h"
-@@ -48,9 +49,20 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -48,9 +51,21 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  
  char *prefix;
  uid_t g_originalUid, g_originalGid;
@@ -16111,6 +16111,7 @@ index a3f27fbf..05847baf 100644
 +#define GUEST_UID 501
 +#define GUEST_GID 20
 +#define GUEST_ZONEINFO "/var/db/timezone/zoneinfo/"
++#define GUEST_VAR_LINK "private/var"
 +#define GUEST_DEFAULT_LOCALTIME "/Volumes/SystemRoot/etc/localtime"
  bool g_fixPermissions = false;
  char g_workingDirectory[4096];
@@ -16120,7 +16121,7 @@ index a3f27fbf..05847baf 100644
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -167,6 +179,8 @@ int main(int argc, char ** argv)
+@@ -167,6 +182,8 @@ int main(int argc, char ** argv)
  	// If prefix's init is not running, start it up
  	if (pidInit == 0)
  	{
@@ -16129,16 +16130,17 @@ index a3f27fbf..05847baf 100644
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +188,8 @@ int main(int argc, char ** argv)
+@@ -174,6 +191,9 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
++		linkGuestVar();
 +		writeAccountFiles();
 +		writeTimeZoneLink();
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -596,7 +612,7 @@ void setupShellspawnEnv(int sockfd)
+@@ -596,7 +616,7 @@ void setupShellspawnEnv(int sockfd)
  		"/usr/sbin:"
  		"/sbin:"
  		"/usr/local/bin");
@@ -16147,7 +16149,7 @@ index a3f27fbf..05847baf 100644
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -645,7 +661,7 @@ void setupWorkingDir(int sockfd)
+@@ -645,7 +665,7 @@ void setupWorkingDir(int sockfd)
  
  void setupIDs(int sockfd)
  {
@@ -16156,7 +16158,7 @@ index a3f27fbf..05847baf 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +954,79 @@ void createDir(const char* path)
+@@ -938,6 +958,79 @@ void createDir(const char* path)
  	}
  }
  
@@ -16236,7 +16238,7 @@ index a3f27fbf..05847baf 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1066,303 @@ int checkPrefixDir()
+@@ -977,12 +1070,466 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -16458,21 +16460,78 @@ index a3f27fbf..05847baf 100644
 +	return 0;
 +}
 +
++static const char* g_zoneMatchContent;
++static size_t g_zoneMatchSize;
++static char g_zoneMatch[256];
++
++static int matchZoneFile(const char* path, const struct stat* st, int type, struct FTW* ftw)
++{
++	const char* name = path + strlen("/usr/share/zoneinfo/");
++	char buf[65536];
++	FILE* file;
++	size_t got;
++
++	if (type == FTW_D && ftw->level == 1 && (strcmp(name, "posix") == 0 || strcmp(name, "right") == 0))
++		return FTW_SKIP_SUBTREE;
++	if (type != FTW_F || (size_t) st->st_size != g_zoneMatchSize || strchr(name, '/') == NULL)
++		return FTW_CONTINUE;
++	file = fopen(path, "r");
++	if (!file)
++		return FTW_CONTINUE;
++	got = fread(buf, 1, sizeof(buf), file);
++	fclose(file);
++	if (got == g_zoneMatchSize && memcmp(buf, g_zoneMatchContent, got) == 0
++		&& strlen(name) < sizeof(g_zoneMatch))
++	{
++		strcpy(g_zoneMatch, name);
++		return FTW_STOP;
++	}
++	return FTW_CONTINUE;
++}
++
++// The zone named by TZ, or by the host's /etc/localtime link: a container may
++// bind-mount the file (its link is then under /run/host), so as a last resort
++// the zone file with the same content is used, as ICU does.
++// A zone name from `link` that the host has a zone file for.
++static int zoneFromLink(const char* link, char* out, size_t len)
++{
++	char path[4096];
++
++	if (timeZoneNameFromLink(link, out, len) != 0)
++		return -1;
++	snprintf(path, sizeof(path), "/usr/share/zoneinfo/%s", out);
++	return access(path, R_OK) == 0 ? 0 : -1;
++}
++
 +static int hostTimeZoneName(char* out, size_t len)
 +{
++	static const char* const links[] = { "/etc/localtime", "/run/host/etc/localtime" };
 +	char buf[4096];
 +	char zone[256];
-+	ssize_t n = readlink("/etc/localtime", buf, sizeof(buf) - 1);
++	char content[65536];
++	const char* tz = getenv("TZ");
 +	FILE* file;
 +
-+	if (n > 0)
++	if (tz && tz[0] == ':')
++		tz++;
++	if (tz && tz[0] != '\0')
 +	{
-+		buf[n] = '\0';
-+		if (timeZoneNameFromLink(buf, out, len) == 0)
++		snprintf(buf, sizeof(buf), tz[0] == '/' ? "%s" : "/zoneinfo/%s", tz);
++		if (zoneFromLink(buf, out, len) == 0)
 +			return 0;
 +	}
-+	if (realpath("/etc/localtime", buf) && timeZoneNameFromLink(buf, out, len) == 0)
-+		return 0;
++	for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); i++)
++	{
++		ssize_t n = readlink(links[i], buf, sizeof(buf) - 1);
++		if (n > 0)
++		{
++			buf[n] = '\0';
++			if (zoneFromLink(buf, out, len) == 0)
++				return 0;
++		}
++		if (realpath(links[i], buf) && zoneFromLink(buf, out, len) == 0)
++			return 0;
++	}
 +
 +	file = fopen("/etc/timezone", "r");
 +	if (file)
@@ -16483,7 +16542,24 @@ index a3f27fbf..05847baf 100644
 +		{
 +			zone[strcspn(zone, " \t\r\n")] = '\0';
 +			snprintf(buf, sizeof(buf), "/zoneinfo/%s", zone);
-+			if (timeZoneNameFromLink(buf, out, len) == 0)
++			if (zoneFromLink(buf, out, len) == 0)
++				return 0;
++		}
++	}
++
++	file = fopen("/etc/localtime", "r");
++	if (file)
++	{
++		size_t got = fread(content, 1, sizeof(content), file);
++		fclose(file);
++		if (got > 0 && got < sizeof(content))
++		{
++			g_zoneMatchContent = content;
++			g_zoneMatchSize = got;
++			g_zoneMatch[0] = '\0';
++			nftw("/usr/share/zoneinfo", matchZoneFile, 16, FTW_PHYS | FTW_ACTIONRETVAL);
++			snprintf(buf, sizeof(buf), "/zoneinfo/%s", g_zoneMatch);
++			if (g_zoneMatch[0] && zoneFromLink(buf, out, len) == 0)
 +				return 0;
 +		}
 +	}
@@ -16533,6 +16609,95 @@ index a3f27fbf..05847baf 100644
 +	setegid(egid);
 +}
 +
++// Move `src` into `dst` entry by entry. Files under run/ are left from the
++// last container and give way to the same name in `dst`; any other clash
++// stops the move. With apply false nothing changes, so a clash is found first.
++static int mergeVarTree(const char* src, const char* dst, bool stale, bool apply, int depth)
++{
++	DIR* dir = opendir(src);
++	struct dirent* ent;
++	int r = 0;
++
++	if (!dir)
++		return -1;
++	while (r == 0 && (ent = readdir(dir)) != NULL)
++	{
++		char from[4096], to[4096];
++		struct stat sf, st;
++
++		if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
++			continue;
++		snprintf(from, sizeof(from), "%s/%s", src, ent->d_name);
++		snprintf(to, sizeof(to), "%s/%s", dst, ent->d_name);
++		if (lstat(from, &sf) != 0)
++			r = -1;
++		else if (lstat(to, &st) != 0)
++			r = (errno != ENOENT || (apply && rename(from, to) != 0)) ? -1 : 0;
++		else if (S_ISDIR(sf.st_mode) && S_ISDIR(st.st_mode))
++			r = mergeVarTree(from, to, stale || (depth == 0 && strcmp(ent->d_name, "run") == 0), apply, depth + 1);
++		else if ((stale || S_ISSOCK(sf.st_mode)) && !S_ISDIR(sf.st_mode))
++			r = (apply && unlink(from) != 0) ? -1 : 0;
++		else
++			r = -1;
++	}
++	closedir(dir);
++	if (r == 0 && apply && rmdir(src) != 0)
++		r = -1;
++	return r;
++}
++
++// On macOS /var links to private/var. Darling gave the prefix a /var directory
++// of its own, which hid that link in the overlay, so the guest's /var and
++// /private/var were different folders (no /var/db, no /var/folders). Merge it
++// into private/var and link it, before the container starts.
++void linkGuestVar(void)
++{
++	char var[4096], privateVar[4096], folders[4096], tmp[4096], target[64];
++	uid_t euid = geteuid();
++	gid_t egid = getegid();
++	struct stat st;
++	ssize_t n;
++
++	setegid(g_originalGid);
++	seteuid(g_originalUid);
++
++	snprintf(var, sizeof(var), "%s/var", prefix);
++	snprintf(privateVar, sizeof(privateVar), "%s/private/var", prefix);
++	snprintf(folders, sizeof(folders), "%s/private/var/folders", prefix);
++	mkdir(privateVar, 0755);
++	// The system layer's folder is root's; one in the prefix lets the user add to it.
++	mkdir(folders, 0755);
++
++	if (lstat(var, &st) == 0 && S_ISDIR(st.st_mode))
++	{
++		if (mergeVarTree(var, privateVar, false, false, 0) != 0
++			|| mergeVarTree(var, privateVar, false, true, 0) != 0)
++		{
++			fprintf(stderr, "Could not merge the prefix's /var into /private/var; leaving it as it is\n");
++			goto out;
++		}
++	}
++
++	n = readlink(var, target, sizeof(target) - 1);
++	if (n >= 0)
++	{
++		target[n] = '\0';
++		if (strcmp(target, GUEST_VAR_LINK) == 0)
++			goto out;
++	}
++	snprintf(tmp, sizeof(tmp), "%s.darling-tmp", var);
++	unlink(tmp);
++	if (symlink(GUEST_VAR_LINK, tmp) != 0 || rename(tmp, var) != 0)
++	{
++		unlink(tmp);
++		fprintf(stderr, "Failed to link /var to /private/var within the prefix\n");
++	}
++
++out:
++	seteuid(euid);
++	setegid(egid);
++}
++
  void setupPrefix()
  {
  	char path[4096];
@@ -16542,7 +16707,20 @@ index a3f27fbf..05847baf 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -1018,68 +1398,9 @@ void setupPrefix()
+@@ -995,10 +1542,8 @@ void setupPrefix()
+ 		"/private/var/log",
+ 		"/private/var/db",
+ 		"/private/etc",
+-		"/var",
+-		"/var/run",
+-		"/var/tmp",
+-		"/var/log"
++		"/private/var/run",
++		"/private/var/tmp"
+ 	};
+ 
+ 	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
+@@ -1018,68 +1563,10 @@ void setupPrefix()
  		createDir(path);
  	}
  
@@ -16571,7 +16749,10 @@ index a3f27fbf..05847baf 100644
 -		passwd_entry->pw_name
 -	);
 -	fclose(file);
--
++	linkGuestVar();
++	writeAccountFiles();
++	writeTimeZoneLink();
+ 
 -	path[plen] = '\0';
 -	strcat(path, "/private/etc/master.passwd");
 -	file = fopen(path, "w");
@@ -16579,9 +16760,7 @@ index a3f27fbf..05847baf 100644
 -		fprintf(stderr, "Failed to open /private/etc/master.passwd within the prefix\n");
 -		exit(1);
 -	}
-+	writeAccountFiles();
-+	writeTimeZoneLink();
- 
+-
 -	fprintf(file,
 -		"root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n"
 -		"%s:*:%d:%d::0:0:Darling User:/Users/%s:/bin/bash\n",
@@ -41929,16 +42108,17 @@ index 00000000..256f5153
 +#define	LSOF_USER	""
 +#define	LSOF_VERSION	"4.91"
 diff --git a/src/startup/darling.h b/src/startup/darling.h
-index 1a49e2f5..744b92c2 100644
+index 1a49e2f5..25b59413 100644
 --- a/src/startup/darling.h
 +++ b/src/startup/darling.h
-@@ -35,6 +35,10 @@ void setupWorkdir(void);
+@@ -35,6 +35,11 @@ void setupWorkdir(void);
  
  void setupPrefix(void);
  
 +void writeAccountFiles(void);
 +int timeZoneNameFromLink(const char* link, char* out, size_t len);
 +void writeTimeZoneLink(void);
++void linkGuestVar(void);
 +
  int checkPrefixDir(void);
  

@@ -429,9 +429,11 @@ offset, but CoreFoundation, which also loads zone files from
 `NSTimeZone.systemTimeZone` fell back to GMT.
 
 The runtime now has the macOS layout, with `/var/db/timezone/zoneinfo` pointing
-at the host's zone files. Each time the container starts, `darling` reads the
-host's zone from its `/etc/localtime` link (or `/etc/timezone`) and points the
-prefix's `/etc/localtime` at `/var/db/timezone/zoneinfo/<zone>`. When the host
+at the host's zone files. Each time the container starts, `darling` finds the
+host's zone (from `TZ`, the `/etc/localtime` link, the host's link under
+`/run/host` when a container bind-mounts the file, `/etc/timezone`, or else the
+zone file with the same content, as ICU does) and points the prefix's
+`/etc/localtime` at `/var/db/timezone/zoneinfo/<zone>`. When the host
 has no zone name, or no zone file for it, the link stays on the host's own
 `/etc/localtime`.
 
@@ -459,3 +461,16 @@ launcher links the Discord sockets into its `T` folder when the host has no
 `XDG_RUNTIME_DIR`. Chromium still uses `/private/tmp` through
 `MAC_CHROMIUM_TMPDIR` (see TROUBLESHOOTING.md) until the client has been
 checked with the new folder.
+
+## /var
+
+On macOS `/var`, `/etc` and `/tmp` link to `private/var`, `private/etc` and
+`private/tmp`. The runtime's system layer has those links, but Darling created
+a `/var` directory in each new prefix, and in the overlay it hid the link: the
+guest's `/var` held only `empty`, `log`, `run` and `tmp`, and `/var/db` and
+`/var/folders` did not exist. Each time the container starts, `darling` moves
+the prefix's `/var` into `private/var` and replaces it with the link. Files
+under `run/` are left from the previous session and give way to the same name
+in `private/var`; any other clash leaves the prefix as it is, with a warning.
+It also makes `private/var/folders` in the prefix, because the system layer's
+folders belong to root and the guest user creates the account folders there.

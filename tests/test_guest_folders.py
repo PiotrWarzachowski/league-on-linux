@@ -180,8 +180,8 @@ int main(void) {
         self.assertIn('mbr_uid_to_uuid(uid, uu)', function(self.source(), 'user_folder'))
         cmake = self.patched('darling', 'src/libsystem_coreservices/CMakeLists.txt')
         self.assertIn('system_kernel system_info)', cmake)
-        self.assertIn('install(DIRECTORY DESTINATION libexec/darling/private/var/folders)',
-                      self.patched('darling', 'CMakeLists.txt'))
+        # The system layer's folders are root's; the prefix gets its own (linkGuestVar).
+        self.assertNotIn('libexec/darling/private/var/folders', self.patched('darling', 'CMakeLists.txt'))
 
     def test_sessions_get_the_account_temporary_folder_as_tmpdir(self):
         shellspawn = self.patched('darling', 'src/shellspawn/shellspawn.c')
