@@ -198,7 +198,10 @@ run() {
 	if [ "$VERBOSE" = 0 ] && [ "$1" = sudo ] && [ -n "$LOG" ]; then
 		# Ask for the password on the terminal first, then log the quiet step.
 		# The step must not use setsid: sudo's cached credentials are per tty.
-		sudo -v || exit $?
+		# Passwordless sudo needs no cached credential, and `sudo -v` can still
+		# ask for one there: distrobox grants NOPASSWD only for the root runas,
+		# and sudo's default verifypw=all wants every matching rule passwordless.
+		sudo -n true 2>/dev/null || sudo -v || exit $?
 		shift
 		set -- sudo -n "$@"
 		nosetsid=1

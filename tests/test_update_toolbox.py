@@ -740,8 +740,10 @@ class UpdateToolboxTests(unittest.TestCase):
     def test_quiet_update_logs_sudo_output_after_terminal_auth(self):
         self.prepare_stub_update()
         sudo_log = self.home / 'sudo-argv.log'
+        # A password is needed: `sudo -n true` fails until `sudo -v` caches one.
         self.stub(self.bindir / 'sudo',
                   f'printf "%s\\n" "$*" >> "{sudo_log}"\n'
+                  '[ "$*" = "-n true" ] && exit 1\n'
                   '[ "$1" = -v ] || echo sudo-install-output')
         cache = self.home / '.cache'
         result = self.run_update(XDG_CACHE_HOME=str(cache))
@@ -752,7 +754,25 @@ class UpdateToolboxTests(unittest.TestCase):
         self.assertEqual(len(logs), 1)
         self.assertIn('sudo-install-output', logs[0].read_text())
         calls = sudo_log.read_text().splitlines()
-        self.assertEqual(calls[0], '-v')
+        self.assertEqual(calls[:2], ['-n true', '-v'])
+        self.assertIn('-n cmake --install build/darling-src/build', calls)
+
+    def test_passwordless_sudo_skips_the_credential_prompt(self):
+        # Distrobox grants NOPASSWD for root only; `sudo -v` would still ask
+        # for a password the account may not even have.
+        self.prepare_stub_update()
+        sudo_log = self.home / 'sudo-argv.log'
+        self.stub(self.bindir / 'sudo',
+                  f'printf "%s\\n" "$*" >> "{sudo_log}"\n'
+                  '[ "$1" = -v ] && { echo password-prompt >&2; exit 1; }\n'
+                  'echo sudo-install-output')
+        cache = self.home / '.cache'
+        result = self.run_update(XDG_CACHE_HOME=str(cache))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('password-prompt', result.stderr)
+        calls = sudo_log.read_text().splitlines()
+        self.assertNotIn('-v', calls)
+        self.assertEqual(calls[0], '-n true')
         self.assertIn('-n cmake --install build/darling-src/build', calls)
 
     def test_verbose_update_streams_sudo_output(self):
