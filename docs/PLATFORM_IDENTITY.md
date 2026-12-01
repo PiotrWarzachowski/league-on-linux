@@ -245,7 +245,15 @@ leaves report the i7-9750H's 6 cores / 12 threads and its 32 KiB / 256 KiB /
 12 MiB caches, whatever the host CPU. Leaf 1 and `machdep.cpu.features` report
 the i7-9750H's feature words: its EDX, and its ECX with each instruction-set bit
 kept only when the host has it, plus the ring-0-only bits (VMX, EST, PCID,
-x2APIC...) every Coffee Lake reports. `profile=host` reports the real host CPU,
+x2APIC...) every Coffee Lake reports. Leaf 7 and `machdep.cpu.leaf7_*` report
+the i7-9750H's words: EBX with each instruction-set bit kept only when the host
+has it, plus TSC_ADJUST, SMEP, INVPCID, SMAP and Intel PT, and no HLE/RTM, as on
+the real part; ECX (SGX_LC, only with SGX) and EDX (MD_CLEAR, IBRS, STIBP,
+L1D_FLUSH, SSBD and the TSX abort controls) describe ring-0 facilities and are
+reported as the part has them. Leaf 0x15 keeps the part's 24 MHz crystal but
+encodes the host's TSC rate, because guest `rdtsc` runs at the host rate (a
+2592 MHz host sees the real 216/2); leaf 0x16 reports the 2600 MHz base clock,
+the same as `hw.cpufrequency`. `profile=host` reports the real host CPU,
 GPU, VRAM and memory. `RCLOL_PLATFORM_PROFILE=host|compat` overrides
 the file for one launch; `RCLOL_SYSTEM_PROP=/path/to/system.prop` selects a different
 file for diagnostics.
@@ -415,8 +423,10 @@ does (measured on the reference Mac, 2026-11-26):
   ("Standard"). The `machdep.cpu.*` feature and leaf 7 words, signature and
   the `mwait`, `thermal`, `xsave`, `arch_perf`, `cache`, `address_bits` and
   `tsc_ccc` nodes come from the same compat `cpuid` transform the game sees;
-  `machdep.tsc.frequency` is the host's measured TSC rate, because guest
-  `rdtsc` runs at the host rate. A buffer that is too small gets `ENOMEM`, and
+  `machdep.tsc.frequency` is the host's TSC rate, because guest `rdtsc` runs
+  at it: an Intel host's own leaf 0x15 when that names the crystal, else the
+  kernel's published perf timing scale, else one measurement against
+  `CLOCK_MONOTONIC_RAW`; `machdep.cpu.tsc_ccc` encodes the same rate. A buffer that is too small gets `ENOMEM`, and
   a 4-byte buffer receives an 8-byte number as an int when it fits.
   `kern.sysv.*`, `kern.maxvnodes`, `kern.clockrate`, `kern.sched` (`clutch`)
   and the AIO, workqueue, tty and POSIX semaphore limits report macOS 15.5's
@@ -477,6 +487,13 @@ no devices, volumes or data.
   `/usr/bin/od` is hexdump's od mode, `/bin/hostname` and `/usr/bin/du` link
   to the copies Darling installs in `/usr/bin` and `/bin`. `plutil` is still
   missing.
+- `kern.hostname`, `gethostname()`, `uname -n` and `hostname` report
+  LocalHostName plus `.local`, the name `scutil --get LocalHostName` returns,
+  read from `/Library/Preferences/SystemConfiguration/preferences.plist` as
+  configd sets it on a Mac where no HostName is set, or `localhost` when the
+  prefix has none; never the Linux host's name. Setting it is root-only
+  (`EPERM` otherwise, `EINVAL` from 256 bytes); a name root sets lasts for the
+  Darling session and never changes the host's hostname.
 - `statfs`, `fstatfs` and `getfsstat` name the guest's volumes as macOS does:
   the prefix root and the Linux disk file systems behind `/Volumes/SystemRoot`
   (overlay, ext4, btrfs, xfs, tmpfs and similar) report `apfs` with `f_type`

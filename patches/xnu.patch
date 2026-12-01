@@ -1961,10 +1961,10 @@ index 0000000..9901d10
 +#endif // _RCLOL_CPUID_TRACE_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/cpuid_trace.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/cpuid_trace.c
 new file mode 100644
-index 0000000..1b8d54e
+index 0000000..66c7f1e
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/cpuid_trace.c
-@@ -0,0 +1,1153 @@
+@@ -0,0 +1,1191 @@
 +// darling-lol: cpuid execute-breakpoint tracer. See cpuid_trace.h for the why.
 +//
 +// Mechanism
@@ -2224,10 +2224,12 @@ index 0000000..1b8d54e
 +// with hw.cacheconfig, hw.cachesize and leaf 1 whatever the host's core count.
 +// A leaf above the identity's maximum basic or extended leaf returns the
 +// highest basic leaf, as Intel parts do, instead of the host's own AMD leaves
-+// (0x8000001d/0x8000001e topology and the like). Leaf 7 is masked to the
-+// compatibility profile's Coffee Lake feature set so newer host extensions
-+// (AVX-512, SHA, etc.) do not contradict the profile; the hypervisor range
-+// (0x40000000..0x4fffffff) and XSAVE leaf (0xd) pass through.
++// (0x8000001d/0x8000001e topology and the like). Leaf 7 reports the identity
++// part's words, its instruction-set bits only where the host has them, so newer
++// host extensions (AVX-512, SHA, etc.) do not contradict the profile. Leaf 0x15
++// is the part's 24 MHz crystal with the ratio of the host's TSC rate, which is
++// the rate guest rdtsc runs at. The hypervisor range (0x40000000..0x4fffffff)
++// and XSAVE leaf (0xd) pass through.
 +//
 +// The identity itself lives in one table shared with the sysctls
 +// (common/cpu_identity.h, src/common/cpu_identity.c). The brand string there is
@@ -2336,7 +2338,44 @@ index 0000000..1b8d54e
 +		*edx = 0x6u; /* inclusive, complex indexing */
 +}
 +
-+/* Leaf 0x16, processor frequency: base and maximum MHz, 100 MHz bus. */
++/* Leaf 0x15, TSC and core crystal clock: TSC = 24 MHz * EBX / EAX, with the
++ * crystal itself not enumerated (ECX 0), as on Coffee Lake-H. Guest rdtsc runs
++ * at the host's rate, and XNU's tsc_init() (like Linux's native_calibrate_tsc())
++ * takes the TSC frequency from exactly this ratio, so the ratio encodes the
++ * host's rate, the one machdep.tsc.frequency reports: a real i7-9750H says
++ * 216/2 (2592 MHz), a 2592 MHz host gets the same. The ratio is reduced, with
++ * a denominator of at least 2 (Intel parts report 2; XNU asserts M != 1). An
++ * unknown rate is "not enumerated" (EAX = EBX = 0) rather than a wrong one. */
++#define RCLOL_TSC_CRYSTAL_KHZ 24000u
++
++static void rclol_tsc_leaf(unsigned long long tsc_hz,
++	uint32_t* eax, uint32_t* ebx, uint32_t* ecx, uint32_t* edx)
++{
++	unsigned long long khz = tsc_hz / 1000u;
++	unsigned long long a = khz, b = RCLOL_TSC_CRYSTAL_KHZ;
++
++	*eax = 0;
++	*ebx = 0;
++	*ecx = 0;
++	*edx = 0;
++	if (khz == 0 || khz > 0xffffffffULL)
++		return;
++	while (b != 0) {
++		unsigned long long t = a % b;
++		a = b;
++		b = t;
++	}
++	*ebx = (uint32_t) (khz / a);
++	*eax = (uint32_t) (RCLOL_TSC_CRYSTAL_KHZ / a);
++	if (*eax == 1u) {
++		*eax = 2u;
++		*ebx *= 2u;
++	}
++}
++
++/* Leaf 0x16, processor frequency: base and maximum MHz, 100 MHz bus. The base
++ * is hw.cpufrequency, as on a real Mac; it is nominal and, as Intel documents,
++ * not a timing source (leaf 0x15 is). */
 +static void rclol_frequency_leaf(const struct darling_cpu_identity* id,
 +	uint32_t* eax, uint32_t* ebx, uint32_t* ecx, uint32_t* edx)
 +{
@@ -2397,14 +2436,18 @@ index 0000000..1b8d54e
 +		break;
 +	case 0x00000007u:
 +		/* Structured extended features: Coffee Lake-H has only subleaf 0.
-+		 * Mask host EBX to Coffee Lake's feature set so AVX-512/SHA on newer
-+		 * hosts do not contradict the i7-9750H identity, while never offering
-+		 * an instruction the host lacks. */
++		 * EBX is the i7-9750H's word, each instruction-set bit only when the
++		 * host has it (AVX-512/SHA on newer hosts never show, and an older host
++		 * is never offered AVX2 or BMI2 it cannot run), plus the ring-0-only
++		 * bits every Coffee Lake reports. ECX (SGX_LC, only with SGX) and EDX
++		 * (MD_CLEAR, the speculation-control and TSX abort facilities) are
++		 * ring-0 facilities, reported as the part has them. machdep.cpu.leaf7_*
++		 * and hw.optional report the same words. */
 +		*eax = 0;
 +		if (subleaf == 0u) {
-+			*ebx &= 0x029c6fbfu;
-+			*ecx = 0;
-+			*edx = 0;
++			*ebx = (*ebx & id->leaf7_ebx) | (id->leaf7_ebx & id->leaf7_ebx_system);
++			*ecx = (*ebx & (1u << 2)) ? id->leaf7_ecx : (id->leaf7_ecx & ~(1u << 30));
++			*edx = id->leaf7_edx;
 +		} else {
 +			*ebx = 0;
 +			*ecx = 0;
@@ -2433,12 +2476,7 @@ index 0000000..1b8d54e
 +		break;
 +	}
 +	case 0x00000015u:
-+		/* TSC/crystal ratio 216/2 of a 24 MHz crystal; the crystal itself is
-+		 * not enumerated (ECX 0), as on Coffee Lake-H. */
-+		*eax = 2u;
-+		*ebx = 216u;
-+		*ecx = 0;
-+		*edx = 0;
++		rclol_tsc_leaf(darling_host_tsc_hz(), eax, ebx, ecx, edx);
 +		break;
 +	case 0x00000016u:
 +		rclol_frequency_leaf(id, eax, ebx, ecx, edx);
@@ -4183,7 +4221,7 @@ index f273989..7cc2306 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..7564dd6 100644
+index bd9cdc2..2ea17d5 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -4194,7 +4232,7 @@ index bd9cdc2..7564dd6 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
  #include <darling/emulation/linux_premigration/ext/sysinfo.h>
  #include <darling/emulation/linux_premigration/ext/syslog.h>
-@@ -13,6 +14,7 @@
+@@ -13,9 +14,13 @@
  #include <darling/emulation/conversion/errno.h>
  #include <darling/emulation/conversion/fcntl/open.h>
  #include <darling/emulation/common/simple.h>
@@ -4202,7 +4240,13 @@ index bd9cdc2..7564dd6 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
-@@ -23,13 +25,67 @@
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/rename.h>
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ 
+ #include <darling-config.h>
+@@ -23,13 +28,67 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -4272,7 +4316,7 @@ index bd9cdc2..7564dd6 100644
  static sysctl_handler(handle_argmax);
  static sysctl_handler(handle_boottime);
  static sysctl_handler(handle_ostype);
-@@ -38,7 +94,6 @@ static sysctl_handler(handle_domainname);
+@@ -38,7 +97,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -4280,7 +4324,7 @@ index bd9cdc2..7564dd6 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,37 +101,225 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,37 +104,225 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -4516,7 +4560,7 @@ index bd9cdc2..7564dd6 100644
  	{ .oid = -1 }
  };
  
-@@ -111,25 +354,30 @@ sysctl_handler(handle_proc)
+@@ -111,25 +357,30 @@ sysctl_handler(handle_proc)
  	return _sysctl_proc(name[2], name[3], (struct kinfo_proc*) old, oldlen);
  }
  
@@ -4529,15 +4573,15 @@ index bd9cdc2..7564dd6 100644
 -	return _sysctl_procargs(name[2], (char*) old, oldlen);
 +		return -EINVAL;
 +	return _sysctl_procargs(name[2], (char*) old, oldlen, 1);
- }
- 
++}
++
 +sysctl_handler(handle_procargs)
 +{
 +	if (nlen < 3)
 +		return -EINVAL;
 +	return _sysctl_procargs(name[2], (char*) old, oldlen, 0);
-+}
-+
+ }
+ 
 +/* darling-lol: macOS has a fixed ARG_MAX of 1 MiB (kern.argmax 1048576 on
 + * macOS 15.5); a quarter of RLIMIT_STACK is the Linux rule. */
 +#define XNU_ARG_MAX (1024 * 1024)
@@ -4557,7 +4601,7 @@ index bd9cdc2..7564dd6 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +387,23 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +390,23 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -4587,7 +4631,274 @@ index bd9cdc2..7564dd6 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -230,7 +483,13 @@ sysctl_handler(handle_domainname)
+@@ -208,21 +464,255 @@ struct linux_utsname* need_uname(void)
+ 	return &lu;
+ }
+ 
++/* darling-lol: kern.hostname, which gethostname(), uname(3)'s nodename and
++ * hostname(1) read. On a Mac configd sets it from SystemConfiguration (the
++ * IPMonitor plugin's set-hostname.c): the HostName preference, else a DHCP or
++ * reverse DNS name, else LocalHostName + ".local", else "localhost". The guest
++ * has no configd, no HostName (scutil reports it "not set") and no network
++ * name of its own, so this is the LocalHostName that scutil --get
++ * LocalHostName reports (the System/Network/HostNames/LocalHostName string of
++ * /Library/Preferences/SystemConfiguration/preferences.plist, read once per
++ * process) plus ".local", or "localhost" when the prefix has none. It is never
++ * the Linux host's name.
++ *
++ * Writing it (sethostname(3), hostname NAME) is root-only, EPERM otherwise, as
++ * in XNU's sysctl_root(); a name of MAXHOSTNAMELEN (256) bytes or more is
++ * EINVAL. A name root sets lasts for the Darling session, as kern.hostname
++ * lasts until reboot: it is kept in /private/var/run, which darlingserver
++ * empties when it starts. The Linux host name is never changed. */
++#define HOSTNAME_MAX 256 /* MAXHOSTNAMELEN */
++#define HOSTNAME_PREFERENCES "/Library/Preferences/SystemConfiguration/preferences.plist"
++#define HOSTNAME_PREFERENCES_MAX (1024 * 1024)
++#define HOSTNAME_SESSION_FILE "/private/var/run/darling.kern.hostname"
++#define HOSTNAME_SESSION_TEMP HOSTNAME_SESSION_FILE ".new"
++#define HOSTNAME_DEFAULT "localhost"
++#define HOSTNAME_LABEL_MAX 63
++
++// Whether the tag starting at tag and ending at close (its '>') is name.
++static int hostname_tag_is(const char* tag, const char* close, const char* name)
++{
++	while (*name && tag < close && *tag == *name)
++	{
++		++tag;
++		++name;
++	}
++	return *name == '\0' && (tag == close || *tag == '/' || *tag == ' '
++		|| *tag == '\t' || *tag == '\r' || *tag == '\n');
++}
++
++// The text of an element whose start tag ends at text, up to "</", or NULL.
++static const char* hostname_element_text(const char* text, const char* end, unsigned long* length)
++{
++	const char* close = text;
++
++	while (close + 1 < end && !(close[0] == '<' && close[1] == '/'))
++		++close;
++	if (close + 1 >= end)
++		return NULL;
++	*length = close - text;
++	return text;
++}
++
++/* LocalHostName from an XML property list: the string under the keys
++ * System > Network > HostNames > LocalHostName. A valid name is a DNS label
++ * (1-63 letters, digits and hyphens), which SCPreferencesSetLocalHostName()
++ * enforces; anything else, a binary plist included, gives 0. */
++static int darling_plist_local_host_name(const char* xml, unsigned long size, char* out, unsigned long out_size)
++{
++	static const char* const path[] = { NULL, "System", "Network", "HostNames" };
++	const char* p = xml;
++	const char* end = xml + size;
++	const char* key = NULL;
++	unsigned long key_len = 0;
++	int depth = 0, matched = 0;
++
++	while (p < end)
++	{
++		const char* tag;
++		const char* close;
++		int closing, self_closing;
++
++		while (p < end && *p != '<')
++			++p;
++		if (p + 1 >= end)
++			break;
++		tag = p + 1;
++		if (end - tag >= 3 && tag[0] == '!' && tag[1] == '-' && tag[2] == '-')
++		{
++			for (p = tag + 3; p + 2 < end && !(p[0] == '-' && p[1] == '-' && p[2] == '>'); ++p)
++				;
++			p += 3;
++			continue;
++		}
++		for (close = tag; close < end && *close != '>'; ++close)
++			;
++		if (close >= end)
++			break;
++		p = close + 1;
++		if (*tag == '?' || *tag == '!')
++			continue;
++		closing = *tag == '/';
++		if (closing)
++			++tag;
++		self_closing = close[-1] == '/';
++
++		if (hostname_tag_is(tag, close, "dict") || hostname_tag_is(tag, close, "array"))
++		{
++			int dict = hostname_tag_is(tag, close, "dict");
++
++			if (closing)
++			{
++				if (depth > 0)
++					--depth;
++				if (matched > depth)
++					matched = depth;
++			}
++			else if (!self_closing)
++			{
++				if (dict && matched == depth && depth < 4 && (depth == 0
++						|| (key != NULL && key_len == strlen(path[depth])
++							&& strncmp(key, path[depth], key_len) == 0)))
++					matched = depth + 1;
++				++depth;
++			}
++			key = NULL;
++		}
++		else if (!closing && !self_closing && hostname_tag_is(tag, close, "key"))
++		{
++			key = hostname_element_text(p, end, &key_len);
++			if (key == NULL)
++				break;
++			p = key + key_len;
++		}
++		else if (!closing && hostname_tag_is(tag, close, "string"))
++		{
++			unsigned long length = 0;
++			const char* text = self_closing ? p : hostname_element_text(p, end, &length);
++
++			if (text == NULL)
++				break;
++			if (matched == 4 && depth == 4 && key != NULL && key_len == 13
++					&& strncmp(key, "LocalHostName", 13) == 0)
++			{
++				if (length == 0 || length > HOSTNAME_LABEL_MAX || length >= out_size)
++					return 0;
++				for (unsigned long i = 0; i < length; i++)
++				{
++					char c = text[i];
++					if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
++							|| (c >= '0' && c <= '9') || c == '-'))
++						return 0;
++				}
++				__builtin_memcpy(out, text, length);
++				out[length] = '\0';
++				return 1;
++			}
++			p = text + length;
++			key = NULL;
++		}
++		else if (!closing)
++			key = NULL; // any other value consumes the pending key
++	}
++	return 0;
++}
++
++// "<LocalHostName>.local" or "localhost" into out, resolved once per process.
++static void configured_hostname(char* out, unsigned long size)
++{
++	static char name[HOSTNAME_LABEL_MAX + sizeof(".local")];
++	static int state; // 0 unresolved, 1 resolving, 2 resolved
++	char resolved[sizeof(name)];
++	int expected = 0;
++	long fd, length = 0, got;
++	char* buffer;
++
++	if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2)
++	{
++		strlcpy(out, name, size);
++		return;
++	}
++
++	strlcpy(resolved, HOSTNAME_DEFAULT, sizeof(resolved));
++	fd = sys_open_nocancel(HOSTNAME_PREFERENCES, BSD_O_RDONLY | BSD_O_CLOEXEC, 0);
++	if (fd >= 0)
++	{
++		buffer = (char*) LINUX_SYSCALL(__NR_mmap, 0, HOSTNAME_PREFERENCES_MAX,
++			3 /* PROT_READ | PROT_WRITE */, 0x22 /* MAP_PRIVATE | MAP_ANONYMOUS */, -1, 0);
++		if ((unsigned long) buffer < (unsigned long) -4095L)
++		{
++			while (length < HOSTNAME_PREFERENCES_MAX
++					&& (got = sys_read_nocancel(fd, buffer + length, HOSTNAME_PREFERENCES_MAX - length)) > 0)
++				length += got;
++			if (darling_plist_local_host_name(buffer, length, resolved, HOSTNAME_LABEL_MAX + 1))
++			{
++				unsigned long label = strlen(resolved);
++				__builtin_memcpy(resolved + label, ".local", sizeof(".local"));
++			}
++			LINUX_SYSCALL(__NR_munmap, buffer, HOSTNAME_PREFERENCES_MAX);
++		}
++		close_internal(fd);
++	}
++
++	strlcpy(out, resolved, size);
++	// Only the first resolver publishes; one racing with it just uses its copy.
++	if (__atomic_compare_exchange_n(&state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++	{
++		strlcpy(name, resolved, sizeof(name));
++		__atomic_store_n(&state, 2, __ATOMIC_RELEASE);
++	}
++}
++
++// The name root set during this session into buffer; 0 when none was set.
++static int session_hostname(char* buffer, unsigned long size)
++{
++	long fd = sys_open_nocancel(HOSTNAME_SESSION_FILE, BSD_O_RDONLY | BSD_O_CLOEXEC, 0);
++	long length = 0, got;
++
++	if (fd < 0)
++		return 0;
++	while (length < (long) size - 1 && (got = sys_read_nocancel(fd, buffer + length, size - 1 - length)) > 0)
++		length += got;
++	close_internal(fd);
++	buffer[length] = '\0';
++	return 1;
++}
++
++static long set_session_hostname(const char* name, unsigned long length)
++{
++	long fd, rv;
++
++	fd = sys_open_nocancel(HOSTNAME_SESSION_TEMP, BSD_O_WRONLY | BSD_O_CREAT | BSD_O_TRUNC | BSD_O_CLOEXEC, 0644);
++	if (fd < 0)
++		return fd;
++	rv = length ? sys_write_nocancel(fd, name, length) : 0;
++	close_internal(fd);
++	if (rv >= 0 && (unsigned long) rv != length)
++		rv = -EIO;
++	if (rv >= 0)
++		rv = sys_rename(HOSTNAME_SESSION_TEMP, HOSTNAME_SESSION_FILE);
++	return rv < 0 ? rv : 0;
++}
++
+ sysctl_handler(handle_hostname)
+ {
+-	int rv = 0;
+-	
+-	need_uname();
+-	copyout_string(lu.nodename, (char*) old, oldlen);
+-	
+-	if (_new && newlen > 0)
++	char hostname[HOSTNAME_MAX];
++
++	/* XNU checks the write permission before the handler runs, so a denied
++	 * write returns nothing. */
++	if (_new != NULL && sys_geteuid() != 0)
++		return -EPERM;
++
++	if (!session_hostname(hostname, sizeof(hostname)))
++		configured_hostname(hostname, sizeof(hostname));
++	copyout_string(hostname, (char*) old, oldlen);
++
++	if (_new != NULL)
+ 	{
+-		rv = LINUX_SYSCALL(__NR_sethostname, _new, newlen);
+-		if (rv < 0)
+-			rv = errno_linux_to_bsd(rv);
++		if (newlen >= HOSTNAME_MAX)
++			return -EINVAL;
++		return set_session_hostname((const char*) _new, newlen);
+ 	}
+-	
+-	return rv;
++	return 0;
+ }
+ 
+ sysctl_handler(handle_domainname)
+@@ -230,7 +720,13 @@ sysctl_handler(handle_domainname)
  	int rv = 0;
  	
  	need_uname();
@@ -4602,7 +4913,7 @@ index bd9cdc2..7564dd6 100644
  	
  	if (_new && newlen > 0)
  	{
-@@ -242,49 +501,397 @@ sysctl_handler(handle_domainname)
+@@ -242,49 +738,397 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -4887,11 +5198,11 @@ index bd9cdc2..7564dd6 100644
 +	int stathz;
 +	int profhz;
 +};
- 
++
 +static sysctl_handler(handle_clockrate)
 +{
 +	struct darling_clockinfo* info = (struct darling_clockinfo*) old;
-+
+ 
 +	sysctl_handle_size(sizeof(*info));
 +	info->hz = 100;
 +	info->tick = 1000000 / 100;
@@ -5025,7 +5336,7 @@ index bd9cdc2..7564dd6 100644
  {
  	int* ovalue = (int*) old;
  	if (!oldlen)
-@@ -297,17 +904,38 @@ sysctl_handler(handle_safeboot)
+@@ -297,17 +1141,38 @@ sysctl_handler(handle_safeboot)
  	return 0;
  }
  
@@ -5066,7 +5377,7 @@ index bd9cdc2..7564dd6 100644
  sysctl_handler(handle_usrstack32)
  {
  	unsigned int* ovalue = (unsigned int*) old;
-@@ -342,3 +970,39 @@ static sysctl_handler(handle_osrevision) {
+@@ -342,3 +1207,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -5107,7 +5418,7 @@ index bd9cdc2..7564dd6 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
-index 4319355..edb4f18 100644
+index 4319355..e8f4b1d 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
 @@ -2,18 +2,32 @@
@@ -5382,7 +5693,10 @@ index 4319355..edb4f18 100644
 +// as the leaf, so every caller ran leaf 0 regardless of the value it asked for.
 +static void cpuid_leaf(unsigned int leaf, unsigned int* eax, unsigned int* ebx,
 +		unsigned int* ecx, unsigned int* edx)
-+{
+ {
+-        char tmp[64];
+-        __simple_sprintf(tmp, "%d", value);
+-        copyout_string(tmp, to_copy, to_copy_length);
 +	unsigned int a, b, c, d;
 +
 +	__cpuid(leaf, a, b, c, d);
@@ -5390,8 +5704,8 @@ index 4319355..edb4f18 100644
 +	*ebx = b;
 +	*ecx = c;
 +	*edx = d;
-+}
-+
+ }
+ 
 +// machdep.cpu.family/model/stepping/max_basic are CTLTYPE_INT on macOS: a
 +// four-byte integer. They used to be written with copyout_string(), so a
 +// caller asking for an int received the first one or two digits ("158") as the
@@ -5420,13 +5734,10 @@ index 4319355..edb4f18 100644
 +// 128 TiB user half Linux x86-64 gives a process with 4-level paging.
 +#define XNU_X86_64_VIRTUAL_ADDRESS_SIZE 47
 +static sysctl_handler(handle_virtual_address_size)
- {
--        char tmp[64];
--        __simple_sprintf(tmp, "%d", value);
--        copyout_string(tmp, to_copy, to_copy_length);
++{
 +	return copyout_int32(XNU_X86_64_VIRTUAL_ADDRESS_SIZE, old, oldlen);
- }
- 
++}
++
 +// ---------------------------------------------------------------------------
 +// The CPU identity node.
 +//
@@ -5493,7 +5804,7 @@ index 4319355..edb4f18 100644
  	v.name[12] = 0;
  	copyout_string(v.name, (char*) old, oldlen);
  
-@@ -103,219 +387,651 @@ sysctl_handler(handle_vendor)
+@@ -103,219 +387,595 @@ sysctl_handler(handle_vendor)
  
  sysctl_handler(handle_max_basic)
  {
@@ -5532,7 +5843,8 @@ index 4319355..edb4f18 100644
 -    setup(1);
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
-+
+ 
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
 +	else
@@ -5541,18 +5853,18 @@ index 4319355..edb4f18 100644
 +		signature = eax;
 +	}
  
--    __cpuid(level, eax, ebx, ecx, edx);
+-    eax = eax >> 7;
+-    eax &= 15;
 +	return copyout_int32(signature_model(signature), old, oldlen);
 +}
  
--    eax = eax >> 7;
--    eax &= 15;
+-    copyout_int(eax, old, oldlen);
 +sysctl_handler(handle_stepping)
 +{
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
  
--    copyout_int(eax, old, oldlen);
+-    return 0;
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
 +	else
@@ -5560,8 +5872,7 @@ index 4319355..edb4f18 100644
 +		cpuid_leaf(1, &eax, &ebx, &ecx, &edx);
 +		signature = eax;
 +	}
- 
--    return 0;
++
 +	return copyout_int32(signature & 0xfu, old, oldlen);
  }
  
@@ -5747,12 +6058,15 @@ index 4319355..edb4f18 100644
 +		*oldlen = sizeof(uint32_t);
 +	return 0;
 +}
-+
+ 
+-    v.name[48] = 0;
+-    copyout_string(v.name, (char*) old, oldlen);
 +// The host's online logical CPU count (machdep.cpu.thread_count on macOS).
 +sysctl_handler(handle_thread_count) {
 +	const struct darling_cpu_topology* topo = darling_host_cpu_topology();
 +	size_t thread_count = (topo->detected && !topo->fixed) ? topo->online : 0;
-+
+ 
+-    return 0;
 +	if (thread_count == 0) {
 +		// Detection failed or the opt-out is active: fall back to the same
 +		// fixed value the hw.* handlers use.
@@ -5764,8 +6078,9 @@ index 4319355..edb4f18 100644
 +	if (oldlen)
 +		*oldlen = sizeof(uint32_t);
 +	return 0;
-+}
-+
+ }
+ 
+-sysctl_handler(handle_features)
 +// ---------------------------------------------------------------------------
 +// darling-lol: the rest of XNU's x86 machdep.cpu tree, from cpuid as guest code
 +// sees it (cpuid_set_generic_info() and cpuid_set_cache_info() in
@@ -5773,14 +6088,12 @@ index 4319355..edb4f18 100644
 +// cpuid trap's transform, so these keys, hw.optional and the game's own cpuid
 +// cannot disagree. The TLB descriptors, microcode_version and processor_flag
 +// (MSRs) are not reported.
- 
--    v.name[48] = 0;
--    copyout_string(v.name, (char*) old, oldlen);
++
 +void darling_sysctl_cpuid(unsigned int leaf, unsigned int subleaf, unsigned int regs[4])
-+{
+ {
 +	unsigned int a, b, c, d;
  
--    return 0;
+-    setup(1);
 +	__asm__ ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "0"(leaf), "2"(subleaf));
 +#ifdef __x86_64__
 +	if (darling_compat_profile_enabled())
@@ -5790,51 +6103,38 @@ index 4319355..edb4f18 100644
 +	regs[1] = b;
 +	regs[2] = c;
 +	regs[3] = d;
- }
- 
--sysctl_handler(handle_features)
-+// XNU reads a leaf only when the maximum basic (or extended) leaf has it.
-+static int cpuid_has_leaf(unsigned int leaf)
- {
-+	unsigned int regs[4];
- 
--    setup(1);
-+	darling_sysctl_cpuid(leaf & 0x80000000u, 0, regs);
-+	return leaf <= regs[0];
 +}
  
 -    static const char features[][7] = {"FPU","VME", "DE", "PSE", "TSC", "MSR", "PAE", "MCE", "CX8", "APIC", "","SEP","MTRR","PGE",
 -                        "MCA", "CMOV", "PAT", "PSE-36", "PSN", "CLFSH", "", "DS", "ACPI", "MMX", "FXSR", "SSE", "SSE2", "SS",
 -                        "HTT", "TM","IA64","PBE"};
-+static unsigned int bitfield(unsigned int word, int lo, int hi)
++// XNU reads a leaf only when the maximum basic (or extended) leaf has it.
++static int cpuid_has_leaf(unsigned int leaf)
 +{
-+	unsigned int width = (unsigned int) (hi - lo + 1);
++	unsigned int regs[4];
  
 -    __cpuid(0,eax,ebx,ecx,edx);
 -    int current_length = 0;
-+	word >>= lo;
-+	return width >= 32 ? word : (word & ((1u << width) - 1u));
++	darling_sysctl_cpuid(leaf & 0x80000000u, 0, regs);
++	return leaf <= regs[0];
 +}
  
 -    if (old != NULL)
 -    {
-+static long cpuid_field(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf, int reg, int lo, int hi)
++static unsigned int bitfield(unsigned int word, int lo, int hi)
 +{
-+	unsigned int regs[4];
++	unsigned int width = (unsigned int) (hi - lo + 1);
  
 -        char *outsr = (char*)old;
-+	if (!cpuid_has_leaf(leaf))
-+		return -ENOENT;
-+	darling_sysctl_cpuid(leaf, subleaf, regs);
-+	return copyout_int32(bitfield(regs[reg], lo, hi), old, oldlen);
++	word >>= lo;
++	return width >= 32 ? word : (word & ((1u << width) - 1u));
 +}
  
 -        for (int i = 0; i < 32; i++)
 -        {
 -            if (i == 10 || i == 20)
 -                continue;
-+// machdep.cpu.xsave.extended_state(1): the four leaf 0xd words
-+static long cpuid_leaf_words(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf)
++static long cpuid_field(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf, int reg, int lo, int hi)
 +{
 +	unsigned int regs[4];
  
@@ -5843,6 +6143,25 @@ index 4319355..edb4f18 100644
 -                if (current_length)
 -                {
 -                    outsr[current_length] = ' ';
++	if (!cpuid_has_leaf(leaf))
++		return -ENOENT;
++	darling_sysctl_cpuid(leaf, subleaf, regs);
++	return copyout_int32(bitfield(regs[reg], lo, hi), old, oldlen);
++}
++
++// machdep.cpu.xsave.extended_state(1): the four leaf 0xd words
++static long cpuid_leaf_words(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf)
++{
++	unsigned int regs[4];
+ 
+-                    current_length++;
+-                }
+-                if (current_length < *oldlen)
+-                {
+-                    int len = __simple_strlen(features[i]);
+-                    
+-                    strncpy(outsr + current_length, features[i],
+-                    *oldlen - current_length);
 +	if (!cpuid_has_leaf(leaf))
 +		return -ENOENT;
 +	if (oldlen == NULL)
@@ -5860,14 +6179,10 @@ index 4319355..edb4f18 100644
 +	return 0;
 +}
  
--                    current_length++;
+-                    current_length += len;
 -                }
--                if (current_length < *oldlen)
--                {
--                    int len = __simple_strlen(features[i]);
--                    
--                    strncpy(outsr + current_length, features[i],
--                    *oldlen - current_length);
+-            }
+-        }
 +static long copyout_u64(unsigned long long value, void* old, unsigned long* oldlen)
 +{
 +	if (oldlen == NULL)
@@ -5884,38 +6199,30 @@ index 4319355..edb4f18 100644
 +	return 0;
 +}
  
--                    current_length += len;
--                }
--            }
--        }
-+#define CPUID_QUAD(hi, lo) (((unsigned long long) (hi) << 32) | (lo))
- 
 -        if (current_length < *oldlen)
 -        {
 -            outsr[current_length] = '\0';
 -        }
-+sysctl_handler(handle_max_ext)
-+{
-+	unsigned int regs[4];
++#define CPUID_QUAD(hi, lo) (((unsigned long long) (hi) << 32) | (lo))
  
 -    }
 -    else
 -    {
++sysctl_handler(handle_max_ext)
++{
++	unsigned int regs[4];
+ 
+-        for (int i = 0; i < 32; i++)
+-        {
 +	darling_sysctl_cpuid(0x80000000u, 0, regs);
 +	return copyout_int32(regs[0], old, oldlen);
 +}
  
--        for (int i = 0; i < 32; i++)
--        {
+-            if (i == 10 || i == 20)
+-                continue;
 +sysctl_handler(handle_signature)
 +{
 +	unsigned int regs[4];
- 
--            if (i == 10 || i == 20)
--                continue;
-+	darling_sysctl_cpuid(1, 0, regs);
-+	return copyout_int32(regs[0], old, oldlen);
-+}
  
 -            if (edx & (1<<i)) 
 -            {
@@ -5924,56 +6231,65 @@ index 4319355..edb4f18 100644
 -                
 -                current_length += __simple_strlen(features[i]);
 -            }
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_int32(regs[0], old, oldlen);
++}
+ 
+-        }
 +sysctl_handler(handle_extmodel)
 +{
 +	unsigned int regs[4];
  
--        }
+-        if (oldlen)
+-            *oldlen = current_length;
 +	darling_sysctl_cpuid(1, 0, regs);
 +	return copyout_int32(bitfield(regs[0], 16, 19), old, oldlen);
 +}
  
--        if (oldlen)
--            *oldlen = current_length;
+-    }
+-        
 +sysctl_handler(handle_extfamily)
 +{
 +	unsigned int regs[4];
  
--    }
--        
 +	darling_sysctl_cpuid(1, 0, regs);
 +	return copyout_int32(bitfield(regs[0], 20, 27), old, oldlen);
 +}
  
+-    return 0;
 +sysctl_handler(handle_brand)
 +{
 +	unsigned int regs[4];
  
--    return 0;
 +	darling_sysctl_cpuid(1, 0, regs);
 +	return copyout_int32(bitfield(regs[1], 0, 7), old, oldlen);
-+}
+ }
  
 +// machdep.cpu.feature_bits: leaf 1 ECX:EDX, the words machdep.cpu.features names
 +sysctl_handler(handle_feature_bits)
 +{
 +	unsigned int regs[4];
-+
-+	darling_sysctl_cpuid(1, 0, regs);
-+	return copyout_u64(CPUID_QUAD(regs[2], regs[3]), old, oldlen);
- }
- 
-+// Leaf 0x80000001 ECX:EDX with leaf 0x80000007's invariant-TSC bit folded in
-+static unsigned long long extfeature_bits(void)
-+{
-+	unsigned int regs[4];
-+	unsigned long long bits = 0;
  
 -// TODO: i doubt core count is ever going to change.
 -//       this is something that could be cached if we had some way of doing something only once in libsystem_kernel (i.e. a simple version of dispatch_once).
 -sysctl_handler(handle_core_count) {
 -	// it's easier to use /proc/cpuinfo for this.
 -	// using cpuid directly is more difficult because AMD processors don't use the same method as Intel processors.
++	darling_sysctl_cpuid(1, 0, regs);
++	return copyout_u64(CPUID_QUAD(regs[2], regs[3]), old, oldlen);
++}
+ 
+-	int infofd = sys_open_nocancel("/proc/cpuinfo", BSD_O_RDONLY, 0);
+-	struct rdline_buffer rbuf;
+-	const char* line;
++// Leaf 0x80000001 ECX:EDX with leaf 0x80000007's invariant-TSC bit folded in
++static unsigned long long extfeature_bits(void)
++{
++	unsigned int regs[4];
++	unsigned long long bits = 0;
+ 
+-	// a reasonable default
+-	size_t core_count = 1;
 +	if (cpuid_has_leaf(0x80000001u))
 +	{
 +		darling_sysctl_cpuid(0x80000001u, 0, regs);
@@ -5987,16 +6303,14 @@ index 4319355..edb4f18 100644
 +	return bits;
 +}
  
--	int infofd = sys_open_nocancel("/proc/cpuinfo", BSD_O_RDONLY, 0);
--	struct rdline_buffer rbuf;
--	const char* line;
+-	if (infofd < 0)
+-		goto out;
 +sysctl_handler(handle_extfeature_bits)
 +{
 +	return copyout_u64(extfeature_bits(), old, oldlen);
 +}
  
--	// a reasonable default
--	size_t core_count = 1;
+-	_readline_init(&rbuf);
 +// Leaf 7 ECX:EBX and EDX; XNU answers ENOENT when a word is 0
 +static void leaf7_words(unsigned long long* features, unsigned int* extfeatures)
 +{
@@ -6011,26 +6325,12 @@ index 4319355..edb4f18 100644
 +	*extfeatures = regs[3];
 +}
  
--	if (infofd < 0)
--		goto out;
-+// CTLTYPE_INT, but XNU copies out the 64-bit word
-+sysctl_handler(handle_leaf7_feature_bits)
-+{
-+	unsigned long long features;
-+	unsigned int extfeatures;
- 
--	_readline_init(&rbuf);
-+	leaf7_words(&features, &extfeatures);
-+	if (features == 0)
-+		return -ENOENT;
-+	return copyout_u64(features, old, oldlen);
-+}
- 
 -	while ((line = _readline(infofd, &rbuf)) != NULL) {
 -		if (strncmp(line, "cpu cores", 9) != 0) {
 -			continue;
 -		}
-+sysctl_handler(handle_leaf7_feature_bits_edx)
++// CTLTYPE_INT, but XNU copies out the 64-bit word
++sysctl_handler(handle_leaf7_feature_bits)
 +{
 +	unsigned long long features;
 +	unsigned int extfeatures;
@@ -6040,12 +6340,29 @@ index 4319355..edb4f18 100644
 -		while (*line != ':' && *line != '\0')
 -			++line;
 +	leaf7_words(&features, &extfeatures);
++	if (features == 0)
++		return -ENOENT;
++	return copyout_u64(features, old, oldlen);
++}
+ 
+-		// shouldn't happen, but just in case
+-		if (*line == '\0')
+-			continue;
++sysctl_handler(handle_leaf7_feature_bits_edx)
++{
++	unsigned long long features;
++	unsigned int extfeatures;
+ 
+-		++line; // skip the colon
+-		if (*line == '\0')
+-			continue;
++	leaf7_words(&features, &extfeatures);
 +	if (extfeatures == 0)
 +		return -ENOENT;
 +	return copyout_int32(extfeatures, old, oldlen);
 +}
  
--		// shouldn't happen, but just in case
+-		++line; // skip the space
 -		if (*line == '\0')
 -			continue;
 +struct cpuid_name
@@ -6054,9 +6371,8 @@ index 4319355..edb4f18 100644
 +	const char* name;
 +};
  
--		++line; // skip the colon
--		if (*line == '\0')
--			continue;
+-		core_count = __simple_atoi(line, NULL);
+-		break;
 +// XNU's extfeature_map, leaf7_feature_map and leaf7_extfeature_map
 +static const struct cpuid_name extfeature_names[] = {
 +	{ 1ULL << 11, "SYSCALL" }, { 1ULL << 20, "XD" }, { 1ULL << 26, "1GBPAGE" },
@@ -6064,10 +6380,7 @@ index 4319355..edb4f18 100644
 +	{ 1ULL << 40, "PREFETCHW" }, { 1ULL << 27, "RDTSCP" }, { 1ULL << 8, "TSCI" },
 +	{ 0, 0 }
 +};
- 
--		++line; // skip the space
--		if (*line == '\0')
--			continue;
++
 +static const struct cpuid_name leaf7_feature_names[] = {
 +	{ 1ULL << 0, "RDWRFSGS" }, { 1ULL << 1, "TSC_THREAD_OFFSET" }, { 1ULL << 2, "SGX" },
 +	{ 1ULL << 3, "BMI1" }, { 1ULL << 4, "HLE" }, { 1ULL << 5, "AVX2" }, { 1ULL << 6, "FDPEO" },
@@ -6086,9 +6399,7 @@ index 4319355..edb4f18 100644
 +	{ 1ULL << 60, "MOVDIRI64B" }, { 1ULL << 62, "SGXLC" },
 +	{ 0, 0 }
 +};
- 
--		core_count = __simple_atoi(line, NULL);
--		break;
++
 +static const struct cpuid_name leaf7_extfeature_names[] = {
 +	{ 1ULL << 2, "AVX5124VNNIW" }, { 1ULL << 3, "AVX5124FMAPS" }, { 1ULL << 4, "FSREPMOV" },
 +	{ 1ULL << 10, "MDCLEAR" }, { 1ULL << 13, "TSXFA" }, { 1ULL << 26, "IBRS" },
@@ -6212,74 +6523,18 @@ index 4319355..edb4f18 100644
 +
 +/* darling-lol: machdep.tsc.frequency, which code converting rdtsc deltas to
 + * time reads (Abseil's cycle clock does). The guest's rdtsc runs at the
-+ * host's TSC rate, so this is the host TSC frequency, measured once per process
-+ * against CLOCK_MONOTONIC_RAW over 10 ms and rounded to 1 kHz (Linux's tsc_khz
-+ * granularity). It is not the compatibility part's 2.592 GHz: a wrong rate
-+ * would make every such clock run fast or slow. */
-+struct tsc_timespec
-+{
-+	long tv_sec;
-+	long tv_nsec;
-+};
-+
-+#define TSC_LINUX_CLOCK_MONOTONIC_RAW 4
-+#define TSC_CALIBRATION_NS 10000000LL
-+
-+static unsigned long long tsc_read(void)
-+{
-+	unsigned int lo, hi;
-+
-+	__asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
-+	return ((unsigned long long) hi << 32) | lo;
-+}
-+
-+static long long tsc_clock_ns(void)
-+{
-+	struct tsc_timespec ts;
-+
-+	if (LINUX_SYSCALL(__NR_clock_gettime, TSC_LINUX_CLOCK_MONOTONIC_RAW, &ts) != 0)
-+		return -1;
-+	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
-+}
-+
-+// A clock reading bracketed by two TSC reads; the TSC value is their midpoint.
-+static long long tsc_sample(unsigned long long* tsc)
-+{
-+	unsigned long long before = tsc_read();
-+	long long ns = tsc_clock_ns();
-+	unsigned long long after = tsc_read();
-+
-+	*tsc = before + (after - before) / 2;
-+	return ns;
-+}
-+
-+// cycles over ns, in Hz rounded to the nearest kHz
-+static unsigned long long tsc_frequency_hz(unsigned long long cycles, long long ns)
-+{
-+	unsigned long long khz;
-+
-+	if (ns <= 0)
-+		return 0;
-+	khz = (cycles * 1000000ULL + (unsigned long long) ns / 2) / (unsigned long long) ns;
-+	return khz * 1000ULL;
-+}
-+
++ * host's TSC rate, so this is the host's TSC frequency (darling_host_tsc_hz(),
++ * Linux's tsc_khz in Hz), not the compatibility part's 2.592 GHz: a wrong rate
++ * would make every such clock run fast or slow. Under the compat profile the
++ * cpuid leaf 0x15 ratio (machdep.cpu.tsc_ccc) encodes the same rate, as on a
++ * real Mac, where XNU's tsc_init() computes this value from that leaf. */
 +sysctl_handler(handle_tsc_frequency)
 +{
-+	static unsigned long long frequency;
++	unsigned long long frequency = 0;
 +
-+	if (frequency == 0 && old != NULL)
++	if (old != NULL)
 +	{
-+		unsigned long long tsc0, tsc1;
-+		long long ns0 = tsc_sample(&tsc0), ns1 = ns0;
-+
-+		if (ns0 < 0)
-+			return -ENOENT;
-+		while (ns1 >= 0 && ns1 - ns0 < TSC_CALIBRATION_NS)
-+			ns1 = tsc_sample(&tsc1);
-+		if (ns1 < 0)
-+			return -ENOENT;
-+		frequency = tsc_frequency_hz(tsc1 - tsc0, ns1 - ns0);
++		frequency = darling_host_tsc_hz();
 +		if (frequency == 0)
 +			return -ENOENT;
 +	}
@@ -13707,10 +13962,10 @@ index a26ae39..0fb6d6a 100644
  	.space 13, 0x90
 diff --git a/darling/src/libsystem_kernel/emulation/include/common/cpu_identity.h b/darling/src/libsystem_kernel/emulation/include/common/cpu_identity.h
 new file mode 100644
-index 0000000..70ded6d
+index 0000000..173190d
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/common/cpu_identity.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,93 @@
 +#ifndef DARLING_LOL_CPU_IDENTITY_H
 +#define DARLING_LOL_CPU_IDENTITY_H
 +
@@ -13740,7 +13995,18 @@ index 0000000..70ded6d
 +	// reported even when the host lacks them. Every other ECX bit is an
 +	// instruction set and is reported only when the host has it too.
 +	uint32_t leaf1_ecx_system;
-+	uint32_t cores;       // physical cores (leaf 0x80000008 EBX low byte + 1)
++	// Leaf 7 subleaf 0, as a real i7-9750H on macOS 15.5 reports it. EBX is
++	// treated like leaf 1 ECX: each instruction-set bit only when the host has
++	// it, the ring-0-only bits (TSC_ADJUST, SMEP, INVPCID, SMAP, Intel PT)
++	// always. ECX (SGX_LC) and EDX (MD_CLEAR, the IBRS/STIBP/SSBD/L1D_FLUSH
++	// speculation controls, the TSX abort controls) describe only ring-0
++	// facilities and microcode behavior, so they are reported as the part has
++	// them; SGX_LC only together with SGX.
++	uint32_t leaf7_ebx;
++	uint32_t leaf7_ebx_system;
++	uint32_t leaf7_ecx;
++	uint32_t leaf7_edx;
++	uint32_t cores;     // physical cores (leaf 0x80000008 EBX low byte + 1)
 +	uint32_t threads;     // logical processors (leaf 1 EBX bits 16..23 + 1)
 +	uint32_t max_basic;   // leaf 0 EAX
 +	uint32_t max_ext;     // leaf 0x80000000 EAX
@@ -13772,13 +14038,33 @@ index 0000000..70ded6d
 +// initialized (host_info can run that early, from any process including launchd).
 +unsigned long long darling_configured_memory_bytes(void);
 +
++// The host's TSC rate in Hz, a multiple of 1 kHz, or 0 when it cannot be
++// determined. Guest rdtsc runs at this rate whatever the profile, so it is
++// what machdep.tsc.frequency and the compat cpuid leaf 0x15 ratio report.
++// Linux's own tsc_khz, read back from the TSC-to-nanoseconds scale the kernel
++// publishes in a perf_event user page; measured against CLOCK_MONOTONIC_RAW
++// over 10 ms when the kernel does not publish it. Resolved once per process,
++// with raw syscalls only, so it is safe in the cpuid trap's signal handler.
++unsigned long long darling_host_tsc_hz(void);
++
++// kHz from a perf user page's time_mult/time_shift (ns = cycles * mult >> shift),
++// rounded to the nearest kHz; 0 when the scale is unusable.
++unsigned long long darling_tsc_khz_from_scale(uint32_t mult, uint32_t shift);
++
++// cycles over ns, in Hz rounded to the nearest kHz; 0 when ns <= 0.
++unsigned long long darling_tsc_hz_from_sample(unsigned long long cycles, long long ns);
++
++// Hz from cpuid leaves 0 and 0x15 (EAX..EDX) of an Intel host whose leaf 0x15
++// names its crystal (ECX != 0), rounded to the nearest kHz; 0 otherwise.
++unsigned long long darling_tsc_hz_from_leaf15(const uint32_t leaf0[4], const uint32_t leaf15[4]);
++
 +#endif // DARLING_LOL_CPU_IDENTITY_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/common/cpu_identity.c b/darling/src/libsystem_kernel/emulation/src/common/cpu_identity.c
 new file mode 100644
-index 0000000..7bd67dd
+index 0000000..879299f
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/common/cpu_identity.c
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,421 @@
 +// darling-lol: the shared compatibility CPU identity. See common/cpu_identity.h.
 +
 +#include <darling/emulation/common/cpu_identity.h>
@@ -13803,6 +14089,17 @@ index 0000000..7bd67dd
 +	.leaf1_ecx = 0x7ffafbbfu,
 +	// DTES64 DSCPL VMX EST TM2 SEGLIM64 TPR PDCM PCID x2APIC TSCTMR.
 +	.leaf1_ecx_system = 0x0122c9b4u,
++	// Leaf 7 of an i7-9750H MacBook Pro (machdep.cpu.leaf7_feature_bits
++	// 43804591 1073741824, leaf7_feature_bits_edx 2617257472):
++	// EBX RDWRFSGS TSC_THREAD_OFFSET SGX BMI1 AVX2 SMEP BMI2 ERMS INVPCID
++	// FPU_CSDS MPX RDSEED ADX SMAP CLFSOPT IPT (no HLE/RTM: TSX is off);
++	// ECX SGX_LC; EDX SRBDS_CTRL MD_CLEAR RTM_ALWAYS_ABORT TSX_FORCE_ABORT
++	// IBRS STIBP L1D_FLUSH SSBD (no ARCH_CAPABILITIES on this stepping).
++	.leaf7_ebx = 0x029c67afu,
++	// TSC_THREAD_OFFSET SMEP INVPCID SMAP IPT
++	.leaf7_ebx_system = 0x02100482u,
++	.leaf7_ecx = 0x40000000u,
++	.leaf7_edx = 0x9c002e00u,
 +	.cores = 6,
 +	.threads = 12,
 +	.max_basic = 0x16u,
@@ -13956,6 +14253,238 @@ index 0000000..7bd67dd
 +		state = 1;
 +	}
 +	return bytes;
++}
++
++// ---------------------------------------------------------------------------
++// Host TSC rate
++//
++// Guest code reads the host's TSC directly, so every TSC rate the guest is
++// told must be the host's, or clocks built on rdtsc run fast or slow. The
++// sources, best first, each giving Linux's own tsc_khz where it can:
++// - an Intel host whose cpuid leaf 0x15 enumerates its crystal (ECX != 0):
++//   Linux takes the rate from that leaf and never recalibrates it;
++// - the TSC-to-nanoseconds scale (derived from tsc_khz) Linux publishes in a
++//   perf event's user page when the TSC drives its sched clock;
++// - a 10 ms measurement against CLOCK_MONOTONIC_RAW, which is within a few
++//   ppm of it.
++
++// struct perf_event_attr up to PERF_ATTR_SIZE_VER0 (64 bytes)
++struct darling_perf_attr
++{
++	uint32_t type;
++	uint32_t size;
++	uint64_t config;
++	uint64_t sample_period;
++	uint64_t sample_type;
++	uint64_t read_format;
++	uint64_t flags;
++	uint32_t wakeup_events;
++	uint32_t bp_type;
++	uint64_t config1;
++};
++
++#define DARLING_PERF_TYPE_SOFTWARE 1u
++#define DARLING_PERF_COUNT_SW_DUMMY 9u
++#define DARLING_PERF_ATTR_DISABLED (1ULL << 0)
++#define DARLING_PERF_ATTR_EXCLUDE_KERNEL (1ULL << 5)
++#define DARLING_PERF_ATTR_EXCLUDE_HV (1ULL << 6)
++#define DARLING_PERF_FLAG_FD_CLOEXEC 8
++// struct perf_event_mmap_page: lock, capabilities, time_shift, time_mult
++#define DARLING_PERF_PAGE_LOCK 8
++#define DARLING_PERF_PAGE_CAPABILITIES 40
++#define DARLING_PERF_PAGE_TIME_SHIFT 50
++#define DARLING_PERF_PAGE_TIME_MULT 52
++#define DARLING_PERF_CAP_USER_TIME (1ULL << 3)
++#define DARLING_PAGE_SIZE 4096
++#define DARLING_PROT_READ 1
++#define DARLING_MAP_SHARED 1
++
++#define DARLING_CLOCK_MONOTONIC_RAW 4
++#define DARLING_TSC_CALIBRATION_NS 10000000LL
++
++unsigned long long darling_tsc_khz_from_scale(uint32_t mult, uint32_t shift)
++{
++	// ns = cycles * mult >> shift, so kHz = 10^6 * 2^shift / mult. 10^6 < 2^20
++	// keeps the numerator in 64 bits up to shift 43 (Linux uses at most 32).
++	if (mult == 0 || shift > 43)
++		return 0;
++	unsigned long long scaled = 1000000ULL << shift;
++	return (scaled + mult / 2) / mult;
++}
++
++unsigned long long darling_tsc_hz_from_sample(unsigned long long cycles, long long ns)
++{
++	unsigned long long khz;
++
++	if (ns <= 0)
++		return 0;
++	khz = (cycles * 1000000ULL + (unsigned long long) ns / 2) / (unsigned long long) ns;
++	return khz * 1000ULL;
++}
++
++static unsigned long long darling_tsc_khz_from_perf(void)
++{
++	struct darling_perf_attr attr;
++	unsigned long long capabilities = 0;
++	uint32_t mult = 0, shift = 0;
++	long fd, page;
++
++	__builtin_memset(&attr, 0, sizeof(attr));
++	attr.type = DARLING_PERF_TYPE_SOFTWARE;
++	attr.size = sizeof(attr);
++	attr.config = DARLING_PERF_COUNT_SW_DUMMY;
++	attr.flags = DARLING_PERF_ATTR_DISABLED | DARLING_PERF_ATTR_EXCLUDE_KERNEL
++		| DARLING_PERF_ATTR_EXCLUDE_HV;
++
++	fd = linux_syscall((long) &attr, 0 /* this process */, -1 /* any CPU */, -1,
++		DARLING_PERF_FLAG_FD_CLOEXEC, 0, __NR_perf_event_open);
++	if (fd < 0)
++		return 0;
++	page = linux_syscall(0, DARLING_PAGE_SIZE, DARLING_PROT_READ, DARLING_MAP_SHARED,
++		fd, 0, __NR_mmap);
++	linux_syscall(fd, 0, 0, 0, 0, 0, __NR_close);
++	if ((unsigned long) page >= (unsigned long) -4095L)
++		return 0;
++
++	{
++		const volatile unsigned char* user = (const volatile unsigned char*) page;
++		int tries;
++
++		// The kernel brackets every update with an odd/even lock count.
++		for (tries = 0; tries < 64; ++tries)
++		{
++			uint32_t lock = *(const volatile uint32_t*) (user + DARLING_PERF_PAGE_LOCK);
++			__atomic_thread_fence(__ATOMIC_ACQUIRE);
++			capabilities = *(const volatile uint64_t*) (user + DARLING_PERF_PAGE_CAPABILITIES);
++			shift = *(const volatile uint16_t*) (user + DARLING_PERF_PAGE_TIME_SHIFT);
++			mult = *(const volatile uint32_t*) (user + DARLING_PERF_PAGE_TIME_MULT);
++			__atomic_thread_fence(__ATOMIC_ACQUIRE);
++			if (*(const volatile uint32_t*) (user + DARLING_PERF_PAGE_LOCK) == lock)
++				break;
++		}
++	}
++	linux_syscall(page, DARLING_PAGE_SIZE, 0, 0, 0, 0, __NR_munmap);
++
++	if (!(capabilities & DARLING_PERF_CAP_USER_TIME))
++		return 0;
++	return darling_tsc_khz_from_scale(mult, shift);
++}
++
++struct darling_tsc_timespec
++{
++	long tv_sec;
++	long tv_nsec;
++};
++
++static unsigned long long darling_rdtsc(void)
++{
++	unsigned int lo, hi;
++
++	__asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
++	return ((unsigned long long) hi << 32) | lo;
++}
++
++// A CLOCK_MONOTONIC_RAW reading bracketed by two TSC reads; the TSC value is
++// their midpoint and *width their distance. -1 when the clock cannot be read.
++static long long darling_tsc_sample(unsigned long long* tsc, unsigned long long* width)
++{
++	struct darling_tsc_timespec ts;
++	unsigned long long before = darling_rdtsc();
++	long rv = linux_syscall(DARLING_CLOCK_MONOTONIC_RAW, (long) &ts, 0, 0, 0, 0, __NR_clock_gettime);
++	unsigned long long after = darling_rdtsc();
++
++	if (rv != 0)
++		return -1;
++	*tsc = before + (after - before) / 2;
++	*width = after - before;
++	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
++}
++
++// The sample with the tightest TSC bracket of a few: a syscall interrupted or
++// delayed between the two TSC reads would skew the measurement.
++static long long darling_tsc_best_sample(unsigned long long* tsc)
++{
++	unsigned long long best_width = ~0ULL;
++	long long best_ns = -1;
++	int i;
++
++	for (i = 0; i < 8; ++i)
++	{
++		unsigned long long mid, width;
++		long long ns = darling_tsc_sample(&mid, &width);
++
++		if (ns < 0)
++			return -1;
++		if (width < best_width)
++		{
++			best_width = width;
++			best_ns = ns;
++			*tsc = mid;
++		}
++	}
++	return best_ns;
++}
++
++static unsigned long long darling_tsc_hz_measured(void)
++{
++	unsigned long long tsc0 = 0, tsc1 = 0, ignored, width;
++	long long ns0 = darling_tsc_best_sample(&tsc0), ns = ns0;
++
++	if (ns0 < 0)
++		return 0;
++	while (ns >= 0 && ns - ns0 < DARLING_TSC_CALIBRATION_NS)
++		ns = darling_tsc_sample(&ignored, &width);
++	ns = darling_tsc_best_sample(&tsc1);
++	if (ns < 0)
++		return 0;
++	return darling_tsc_hz_from_sample(tsc1 - tsc0, ns - ns0);
++}
++
++// Hz from an Intel host's own leaf 0x15 when it names the crystal, else 0.
++unsigned long long darling_tsc_hz_from_leaf15(const uint32_t leaf0[4], const uint32_t leaf15[4])
++{
++	unsigned long long hz;
++
++	// GenuineIntel, with leaf 0x15
++	if (leaf0[1] != 0x756e6547u || leaf0[3] != 0x49656e69u || leaf0[2] != 0x6c65746eu
++			|| leaf0[0] < 0x15u)
++		return 0;
++	if (leaf15[0] == 0 || leaf15[1] == 0 || leaf15[2] == 0)
++		return 0;
++	hz = (unsigned long long) leaf15[2] * leaf15[1] / leaf15[0];
++	return (hz + 500ULL) / 1000ULL * 1000ULL;
++}
++
++static unsigned long long darling_tsc_hz_from_host_cpuid(void)
++{
++	uint32_t leaf0[4], leaf15[4] = { 0, 0, 0, 0 };
++
++	__asm__ ("cpuid" : "=a"(leaf0[0]), "=b"(leaf0[1]), "=c"(leaf0[2]), "=d"(leaf0[3]) : "0"(0), "2"(0));
++	if (leaf0[0] >= 0x15u)
++		__asm__ ("cpuid" : "=a"(leaf15[0]), "=b"(leaf15[1]), "=c"(leaf15[2]), "=d"(leaf15[3]) : "0"(0x15), "2"(0));
++	return darling_tsc_hz_from_leaf15(leaf0, leaf15);
++}
++
++unsigned long long darling_host_tsc_hz(void)
++{
++	static unsigned long long g_tsc_hz; // 0: not resolved yet
++	unsigned long long hz = __atomic_load_n(&g_tsc_hz, __ATOMIC_ACQUIRE);
++	unsigned long long expected = 0;
++
++	if (hz != 0)
++		return hz;
++	hz = darling_tsc_hz_from_host_cpuid();
++	if (hz == 0)
++		hz = darling_tsc_khz_from_perf() * 1000ULL;
++	if (hz == 0)
++		hz = darling_tsc_hz_measured();
++	if (hz == 0)
++		return 0;
++	// Two threads resolving at once: the first answer wins, so a process never
++	// sees two rates.
++	if (!__atomic_compare_exchange_n(&g_tsc_hz, &expected, hz, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++		hz = expected;
++	return hz;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/thread_selfusage.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/thread_selfusage.h
 new file mode 100644

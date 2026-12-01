@@ -238,6 +238,10 @@ struct darling_cpu_identity {{
     uint32_t leaf1_edx;
     uint32_t leaf1_ecx;
     uint32_t leaf1_ecx_system;
+    uint32_t leaf7_ebx;
+    uint32_t leaf7_ebx_system;
+    uint32_t leaf7_ecx;
+    uint32_t leaf7_edx;
     uint32_t cores;
     uint32_t threads;
     uint32_t max_basic;
@@ -258,6 +262,10 @@ static const struct darling_cpu_identity k_id = {{
     .leaf1_edx = 0xbfebfbffu,
     .leaf1_ecx = 0x7ffafbbfu,
     .leaf1_ecx_system = 0x0122c9b4u,
+    .leaf7_ebx = 0x029c67afu,
+    .leaf7_ebx_system = 0x02100482u,
+    .leaf7_ecx = 0x40000000u,
+    .leaf7_edx = 0x9c002e00u,
     .cores = 6,
     .threads = 12,
     .max_basic = 0x16u,
@@ -272,6 +280,10 @@ static const struct darling_cpu_identity k_id = {{
 }};
 
 static const struct darling_cpu_identity* rclol_identity(void) {{ return &k_id; }}
+
+/* The host TSC rate leaf 0x15 encodes; the test sets it. */
+static unsigned long long g_host_tsc_hz = 2592000000ULL;
+static unsigned long long darling_host_tsc_hz(void) {{ return g_host_tsc_hz; }}
 
 static int g_log_enabled = 0;
 static int g_log_fd = -1;
@@ -364,9 +376,33 @@ int main(void) {{
     rclol_cpuid_trace_spoof(0xbu, 2u, &a, &b, &c, &d);
     assert(a == 0u && b == 0u && c == 2u && d == 5u);
 
-    // Leaves 0x15 and 0x16: 24 MHz * 216/2 TSC, 2600/4500/100 MHz.
+    // Leaf 0x15: a 24 MHz crystal (not enumerated, ECX 0) times the ratio of
+    // the host's TSC rate, which guest rdtsc runs at. A 2592 MHz host gets the
+    // real i7-9750H's 216/2.
     rclol_cpuid_trace_spoof(0x15u, 0u, &a, &b, &c, &d);
     assert(a == 2u && b == 216u && c == 0u && d == 0u);
+    // Other rates: the reduced ratio, never denominator 1 (XNU asserts M != 1),
+    // and 24 MHz * EBX / EAX is the host rate to the kHz.
+    static const unsigned long long rates[] = {{
+        3187200000ULL, 3792882000ULL, 3600000000ULL, 2100000000ULL, 4999999000ULL, 24000000ULL,
+    }};
+    for (uint32_t i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {{
+        g_host_tsc_hz = rates[i];
+        a = b = c = d = 0xdeadbeefu;
+        rclol_cpuid_trace_spoof(0x15u, 0u, &a, &b, &c, &d);
+        assert(a >= 2u && b != 0u && c == 0u && d == 0u);
+        assert(24000000ULL * b / a == rates[i] && 24000000ULL * b % a == 0u);
+    }}
+    g_host_tsc_hz = 3600000000ULL;
+    rclol_cpuid_trace_spoof(0x15u, 0u, &a, &b, &c, &d);
+    assert(a == 2u && b == 300u);
+    // An unknown rate is "not enumerated", never a wrong ratio.
+    g_host_tsc_hz = 0;
+    a = b = c = d = 0xdeadbeefu;
+    rclol_cpuid_trace_spoof(0x15u, 0u, &a, &b, &c, &d);
+    assert(a == 0u && b == 0u && c == 0u && d == 0u);
+    g_host_tsc_hz = 2592000000ULL;
+    // Leaf 0x16: base (hw.cpufrequency), maximum and bus MHz.
     rclol_cpuid_trace_spoof(0x16u, 0u, &a, &b, &c, &d);
     assert(a == 2600u && b == 4500u && c == 100u && d == 0u);
 
@@ -385,15 +421,30 @@ int main(void) {{
     rclol_cpuid_trace_spoof(0xdu, 0u, &a, &b, &c, &d);
     assert(a == 0x12345678u && b == 0x12345678u && c == 0x12345678u && d == 0x12345678u);
 
-    // Leaf 7: subleaf 0 masks host EBX to Coffee Lake-H (drops AVX-512/SHA)
-    // and clears EAX/ECX/EDX; subleaf > 0 zeroes all registers.
+    // Leaf 7 subleaf 0: a host with every bit gets exactly a real i7-9750H's
+    // words (machdep.cpu.leaf7_feature_bits 43804591 1073741824,
+    // leaf7_feature_bits_edx 2617257472): no AVX-512/SHA, no HLE/RTM.
     a = 2u; b = 0xffffffffu; c = 0xffffffffu; d = 0xffffffffu;
     rclol_cpuid_trace_spoof(7u, 0u, &a, &b, &c, &d);
-    assert(a == 0u && b == 0x029c6fbfu && c == 0u && d == 0u);
-    // Bits the host lacks are not synthesized.
+    assert(a == 0u && b == 0x029c67afu && c == 0x40000000u && d == 0x9c002e00u);
+    assert(b == 43804591u && c == 1073741824u && d == 2617257472u);
+    // Instruction-set bits the host lacks are not synthesized; the ring-0-only
+    // EBX bits (TSC_ADJUST, SMEP, INVPCID, SMAP, PT), the speculation-control
+    // EDX word and, without SGX, no SGX_LC.
     a = 1u; b = (1u << 5) | (1u << 16) | (1u << 29); c = 0x1234u; d = 0x5678u;
     rclol_cpuid_trace_spoof(7u, 0u, &a, &b, &c, &d);
-    assert(a == 0u && b == (1u << 5) && c == 0u && d == 0u);
+    assert(a == 0u && b == ((1u << 5) | 0x02100482u) && c == 0u && d == 0x9c002e00u);
+    // A Zen 3 host's leaf 7 (no SGX, MPX, FPU_CSDS; SHA, CLWB...): only the
+    // shared instruction sets survive, SGX_LC follows SGX.
+    a = 0u; b = 0x219c97a9u; c = 0x0040069cu; d = 0x00000010u;
+    rclol_cpuid_trace_spoof(7u, 0u, &a, &b, &c, &d);
+    assert(b == ((0x219c97a9u & 0x029c67afu) | 0x02100482u));
+    assert((b & ((1u << 2) | (1u << 4) | (1u << 11) | (1u << 14) | (1u << 29))) == 0u);
+    assert(c == 0u && d == 0x9c002e00u);
+    // With SGX on the host, SGX_LC is reported with it.
+    a = 0u; b = 1u << 2; c = 0u; d = 0u;
+    rclol_cpuid_trace_spoof(7u, 0u, &a, &b, &c, &d);
+    assert((b & (1u << 2)) && c == 0x40000000u);
     a = b = c = d = 0xdeadbeefu;
     rclol_cpuid_trace_spoof(7u, 1u, &a, &b, &c, &d);
     assert(a == 0u && b == 0u && c == 0u && d == 0u);

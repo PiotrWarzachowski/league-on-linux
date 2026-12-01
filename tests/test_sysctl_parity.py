@@ -7,6 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / 'patches/xnu.patch'
 MISC = 'darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/'
+EMULATION = 'darling/src/libsystem_kernel/emulation/'
 
 
 def added_file(path):
@@ -630,38 +631,391 @@ class MachdepCpuTests(unittest.TestCase):
 int main(void)
 {
 	char buf[512];
-	/* cpuid leaf 7 EBX of the i7-9750H after the compat transform's mask */
-	cpuid_names(leaf7_feature_names, 0x029c6fbfULL, buf, 0, sizeof(buf));
-	assert(strcmp(buf, "RDWRFSGS TSC_THREAD_OFFSET SGX BMI1 HLE AVX2 SMEP BMI2 ERMS INVPCID RTM "
-	                   "FPU_CSDS MPX RDSEED ADX SMAP CLFSOPT IPT") == 0);
+	/* cpuid leaf 7 ECX:EBX and EDX of the compat i7-9750H: the words and the
+	 * names of a real i7-9750H MacBook Pro (macOS 15.5 microcode: SRBDS_CTRL
+	 * and RTM_ALWAYS_ABORT have no XNU name, ACAPMSR is not set) */
+	cpuid_names(leaf7_feature_names, (0x40000000ULL << 32) | 0x029c67afULL, buf, 0, sizeof(buf));
+	assert(strcmp(buf, "RDWRFSGS TSC_THREAD_OFFSET SGX BMI1 AVX2 SMEP BMI2 ERMS INVPCID "
+	                   "FPU_CSDS MPX RDSEED ADX SMAP CLFSOPT IPT SGXLC") == 0);
+	cpuid_names(leaf7_extfeature_names, 0x9c002e00ULL, buf, 0, sizeof(buf));
+	assert(strcmp(buf, "MDCLEAR TSXFA IBRS STIBP L1DF SSBD") == 0);
 	cpuid_names(extfeature_names, (1ULL << 11) | (1ULL << 20) | (1ULL << 26) | (1ULL << 27) | (1ULL << 29)
 	            | (1ULL << 32) | (1ULL << 37) | (1ULL << 40) | (1ULL << 8), buf, 0, sizeof(buf));
 	assert(strcmp(buf, "SYSCALL XD 1GBPAGE EM64T LAHF LZCNT PREFETCHW RDTSCP TSCI") == 0);
 	cpuid_names(leaf7_feature_names, 0, buf, 0, sizeof(buf));
 	assert(buf[0] == 0);
 	/* never past the buffer */
-	assert(cpuid_names(leaf7_feature_names, 0x029c6fbfULL, buf, 0, 8) == 7 && strlen(buf) == 7);
+	assert(cpuid_names(leaf7_feature_names, 0x029c67afULL, buf, 0, 8) == 7 && strlen(buf) == 7);
 	return 0;
 }
 """.replace('@NAMES@', self.source[start:end])
         run_harness(self, harness)
 
-    def test_tsc_frequency_rounds_to_khz(self):
-        self.assertIn('#define TSC_LINUX_CLOCK_MONOTONIC_RAW 4', self.source)
+    def test_tsc_frequency_is_the_shared_host_rate(self):
+        # machdep.tsc.frequency and the compat leaf 0x15 ratio (tsc_ccc) both
+        # come from darling_host_tsc_hz(), so they cannot disagree.
+        start = self.source.index('sysctl_handler(handle_tsc_frequency)\n{')
+        handler = self.source[start:(self.source + '\n').index('\n}\n', start)]
+        self.assertIn('frequency = darling_host_tsc_hz();', handler)
+        self.assertIn('return -ENOENT;', handler)
+        self.assertNotIn('__asm__ volatile ("rdtsc"', self.source)
+        trace = added_file(EMULATION + 'src/linux_premigration/signal/cpuid_trace.c')
+        self.assertIn('rclol_tsc_leaf(darling_host_tsc_hz(), eax, ebx, ecx, edx);', trace)
+        self.assertNotIn('*ebx = 216u;', trace)
+
+    def test_host_tsc_rate_helpers_and_real_host(self):
+        """The real cpu_identity.c, host-compiled with Linux syscalls: the helpers
+        on fixtures, then darling_host_tsc_hz() on this machine."""
+        import platform
+        if platform.machine() not in ('x86_64', 'AMD64'):
+            self.skipTest('needs an x86-64 host')
+        header = added_file(EMULATION + 'include/common/cpu_identity.h')
+        source = added_file(EMULATION + 'src/common/cpu_identity.c')
+        source = source.replace('#include <darling/emulation/common/cpu_identity.h>', header)
+        source = source.replace('#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>',
+                                '#include <sys/syscall.h>')
         harness = r"""
+#define _GNU_SOURCE
 #include <assert.h>
-@FUNCTION@
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+long linux_syscall(long a1, long a2, long a3, long a4, long a5, long a6, int nr)
+{
+	long rv = syscall(nr, a1, a2, a3, a4, a5, a6);
+	return rv == -1 ? -errno : rv;
+}
+@SOURCE@
+/* Linux's clocks_calc_mult_shift(from = khz, to = NSEC_PER_MSEC, maxsec = 0),
+ * the cyc2ns scale it publishes in the perf user page */
+static void linux_cyc2ns(unsigned long long khz, uint32_t* mult, uint32_t* shift)
+{
+	uint32_t sft;
+	unsigned long long tmp = 0;
+	for (sft = 32; sft > 0; sft--) {
+		tmp = ((unsigned long long) 1000000 << sft) + khz / 2;
+		tmp /= khz;
+		if ((tmp >> 32) == 0)
+			break;
+	}
+	*mult = (uint32_t) tmp;
+	*shift = sft;
+}
 int main(void)
 {
-	assert(tsc_frequency_hz(25920000ULL, 10000000LL) == 2592000000ULL);
-	assert(tsc_frequency_hz(25920004ULL, 10000000LL) == 2592000000ULL);
-	assert(tsc_frequency_hz(25920006ULL, 10000000LL) == 2592001000ULL);
-	assert(tsc_frequency_hz(4500000000ULL, 1000000000LL) == 4500000000ULL);
-	assert(tsc_frequency_hz(1, 0) == 0 && tsc_frequency_hz(1, -5) == 0);
+	static const unsigned long long rates[] = { 1000000, 2592000, 3187200, 3792882, 4999999, 5800000 };
+	for (unsigned i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+		uint32_t mult, shift;
+		linux_cyc2ns(rates[i], &mult, &shift);
+		assert(darling_tsc_khz_from_scale(mult, shift) == rates[i]);
+	}
+	assert(darling_tsc_khz_from_scale(0, 32) == 0 && darling_tsc_khz_from_scale(1, 44) == 0);
+
+	assert(darling_tsc_hz_from_sample(25920000ULL, 10000000LL) == 2592000000ULL);
+	assert(darling_tsc_hz_from_sample(25920004ULL, 10000000LL) == 2592000000ULL);
+	assert(darling_tsc_hz_from_sample(25920006ULL, 10000000LL) == 2592001000ULL);
+	assert(darling_tsc_hz_from_sample(1, 0) == 0 && darling_tsc_hz_from_sample(1, -5) == 0);
+
+	/* GenuineIntel, leaf 0x15 with a 38.4 MHz crystal (Alder Lake: 166/2) */
+	uint32_t intel[4] = { 0x20, 0x756e6547u, 0x6c65746eu, 0x49656e69u };
+	uint32_t alder[4] = { 2, 166, 38400000, 0 };
+	assert(darling_tsc_hz_from_leaf15(intel, alder) == 3187200000ULL);
+	uint32_t coffee[4] = { 2, 216, 0, 0 }; /* crystal not enumerated: Linux recalibrates */
+	assert(darling_tsc_hz_from_leaf15(intel, coffee) == 0);
+	uint32_t amd[4] = { 0x10, 0x68747541u, 0x444d4163u, 0x69746e65u };
+	assert(darling_tsc_hz_from_leaf15(amd, alder) == 0);
+	uint32_t old_intel[4] = { 0x14, 0x756e6547u, 0x6c65746eu, 0x49656e69u };
+	assert(darling_tsc_hz_from_leaf15(old_intel, alder) == 0);
+
+	unsigned long long hz = darling_host_tsc_hz();
+	assert(hz >= 100000000ULL && hz <= 10000000000ULL && hz % 1000 == 0);
+	assert(darling_host_tsc_hz() == hz);
+	/* every source agrees with the measurement within 100 ppm */
+	unsigned long long measured = darling_tsc_hz_measured();
+	unsigned long long diff = measured > hz ? measured - hz : hz - measured;
+	assert(measured != 0 && diff * 10000ULL < hz);
+	unsigned long long perf = darling_tsc_khz_from_perf() * 1000ULL;
+	if (perf) {
+		diff = perf > measured ? perf - measured : measured - perf;
+		assert(diff * 10000ULL < perf);
+	}
+	unsigned long long cpuid = darling_tsc_hz_from_host_cpuid();
+	if (cpuid)
+		assert(cpuid == hz);
 	return 0;
 }
-""".replace('@FUNCTION@', c_function(self.source, 'tsc_frequency_hz'))
+""".replace('@SOURCE@', source)
         run_harness(self, harness)
+
+
+class KernHostnameTests(unittest.TestCase):
+    """kern.hostname (gethostname(), uname -n, hostname) is LocalHostName + ".local",
+    as configd sets it on a Mac where no HostName is set: on the reference Mac
+    (macOS 15.5) hostname, uname -n and kern.hostname all equal
+    `scutil --get LocalHostName` + ".local", HostName is not set, and a
+    non-root `hostname NAME` fails with EPERM. Never the Linux host's name."""
+
+    HELPERS = ('hostname_tag_is', 'hostname_element_text', 'darling_plist_local_host_name',
+               'configured_hostname', 'session_hostname', 'set_session_hostname')
+
+    def setUp(self):
+        self.source = added_file(MISC + 'sysctl_kern.c')
+        start = self.source.index('sysctl_handler(handle_hostname)\n{')
+        self.handler = self.source[start:self.source.index('\n}\n', start) + 3]
+
+    def test_never_the_linux_host_name(self):
+        for linux in ('need_uname', 'nodename', '__NR_sethostname', '__NR_uname'):
+            self.assertNotIn(linux, self.handler)
+            for name in self.HELPERS:
+                self.assertNotIn(linux, c_function(self.source, name))
+        self.assertEqual(table_flags(self.source, 'hostname'), 'CTLFLAG_RW')
+        self.assertIn('#define HOSTNAME_PREFERENCES "/Library/Preferences/SystemConfiguration/preferences.plist"',
+                      self.source)
+        self.assertIn('#define HOSTNAME_DEFAULT "localhost"', self.source)
+
+    def harness(self, body):
+        prelude = r"""
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#define sysctl_handler(_hname) long _hname(const int* name, int nlen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
+#define LINUX_SYSCALL(nr, ...) syscall(nr, __VA_ARGS__)
+#define BSD_O_RDONLY 0
+#define BSD_O_WRONLY 1
+#define BSD_O_CREAT 0x200
+#define BSD_O_TRUNC 0x400
+#define BSD_O_CLOEXEC 0x1000000
+/* The guest file system is a temporary directory; errors are negative errno. */
+static char g_root[256];
+static int g_euid;
+static void guest_path(const char* path, char* out) { snprintf(out, 512, "%s%s", g_root, path); }
+static long sys_open_nocancel(const char* path, int flags, unsigned int mode)
+{
+	char full[512];
+	int linux_flags = ((flags & 3) == BSD_O_WRONLY ? O_WRONLY : O_RDONLY)
+		| (flags & BSD_O_CREAT ? O_CREAT : 0) | (flags & BSD_O_TRUNC ? O_TRUNC : 0)
+		| (flags & BSD_O_CLOEXEC ? O_CLOEXEC : 0);
+	guest_path(path, full);
+	int fd = open(full, linux_flags, mode);
+	return fd < 0 ? -errno : fd;
+}
+static long sys_read_nocancel(int fd, void* mem, int len) { long r = read(fd, mem, len); return r < 0 ? -errno : r; }
+static long sys_write_nocancel(int fd, const void* mem, int len) { long r = write(fd, mem, len); return r < 0 ? -errno : r; }
+static long close_internal(int fd) { return close(fd); }
+static long sys_rename(const char* a, const char* b)
+{
+	char fa[512], fb[512];
+	guest_path(a, fa); guest_path(b, fb);
+	return rename(fa, fb) < 0 ? -errno : 0;
+}
+static long sys_geteuid(void) { return g_euid; }
+/* BSD strlcpy, which older glibc lacks */
+static unsigned long harness_strlcpy(char* dst, const char* src, unsigned long size)
+{
+	unsigned long length = strlen(src);
+	if (size) {
+		unsigned long n = length < size - 1 ? length : size - 1;
+		memcpy(dst, src, n);
+		dst[n] = '\0';
+	}
+	return length;
+}
+#define strlcpy harness_strlcpy
+@COPYOUT@
+@DEFINES@
+@HELPERS@
+@HANDLER@
+static void write_guest(const char* path, const char* text)
+{
+	char full[512];
+	guest_path(path, full);
+	FILE* f = fopen(full, "w");
+	assert(f);
+	fputs(text, f);
+	fclose(f);
+}
+static void read_name(char* buf, unsigned long size, unsigned long* length)
+{
+	*length = size;
+	assert(handle_hostname(NULL, 0, buf, length, NULL, 0) == 0);
+}
+"""
+        sysctl = added_file('darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c')
+        start = self.source.index('#define HOSTNAME_MAX 256')
+        defines = self.source[start:self.source.index('\n\n', start)]
+        helpers = '\n'.join(c_function(self.source, name) for name in self.HELPERS)
+        return (prelude.replace('@COPYOUT@', c_function(sysctl, 'copyout_string'))
+                .replace('@DEFINES@', defines).replace('@HELPERS@', helpers)
+                .replace('@HANDLER@', self.handler) + body)
+
+    def test_local_host_name_from_systemconfiguration_preferences(self):
+        body = r"""
+static const char* PLIST_HEAD =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	"<plist version=\"1.0\">\n<dict>\n";
+static int parse(const char* body, char* out)
+{
+	char xml[8192];
+	snprintf(xml, sizeof(xml), "%s%s</dict>\n</plist>\n", PLIST_HEAD, body);
+	return darling_plist_local_host_name(xml, strlen(xml), out, 64);
+}
+int main(void)
+{
+	char out[64];
+	/* configd's layout, with the decoys a real file has before it */
+	const char* real =
+		"\t<key>CurrentSet</key>\n\t<string>/Sets/0</string>\n"
+		"\t<key>NetworkServices</key>\n\t<dict>\n\t\t<key>0</key>\n\t\t<dict>\n"
+		"\t\t\t<key>LocalHostName</key>\n\t\t\t<string>Decoy-1</string>\n"
+		"\t\t\t<key>Proxies</key>\n\t\t\t<dict>\n\t\t\t\t<key>ExceptionsList</key>\n"
+		"\t\t\t\t<array>\n\t\t\t\t\t<string>*.local</string>\n\t\t\t\t\t<dict/>\n\t\t\t\t</array>\n"
+		"\t\t\t\t<key>FTPPassive</key>\n\t\t\t\t<integer>1</integer>\n\t\t\t</dict>\n\t\t</dict>\n\t</dict>\n"
+		"\t<!-- <key>LocalHostName</key><string>Decoy-2</string> -->\n"
+		"\t<key>System</key>\n\t<dict>\n"
+		"\t\t<key>Network</key>\n\t\t<dict>\n"
+		"\t\t\t<key>Interface</key>\n\t\t\t<dict/>\n"
+		"\t\t\t<key>HostNames</key>\n\t\t\t<dict>\n"
+		"\t\t\t\t<key>LocalHostName</key>\n\t\t\t\t<string>MacBook-Pro</string>\n"
+		"\t\t\t</dict>\n\t\t</dict>\n"
+		"\t\t<key>System</key>\n\t\t<dict>\n"
+		"\t\t\t<key>ComputerName</key>\n\t\t\t<string>MacBook Pro</string>\n"
+		"\t\t\t<key>ComputerNameEncoding</key>\n\t\t\t<integer>0</integer>\n"
+		"\t\t</dict>\n\t</dict>\n";
+	assert(parse(real, out) && strcmp(out, "MacBook-Pro") == 0);
+
+	/* only System > Network > HostNames counts */
+	assert(!parse("<key>System</key><dict><key>System</key><dict>"
+		"<key>LocalHostName</key><string>Decoy</string></dict></dict>", out));
+	assert(!parse("<key>Network</key><dict><key>HostNames</key><dict>"
+		"<key>LocalHostName</key><string>Decoy</string></dict></dict>", out));
+	assert(!parse("<key>System</key><dict><key>Network</key><dict><key>HostNames</key><dict/>"
+		"<key>LocalHostName</key><string>Decoy</string></dict></dict>", out));
+	/* not a DNS label: empty, spaces, entities, over 63 characters */
+	const char* bad[] = { "<string></string>", "<string/>", "<string>My Mac</string>",
+		"<string>a&amp;b</string>", "<string>a.b</string>",
+		"<string>a123456789012345678901234567890123456789012345678901234567890123</string>",
+		"<integer>5</integer>" };
+	for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+		char body[512];
+		snprintf(body, sizeof(body), "<key>System</key><dict><key>Network</key><dict><key>HostNames</key>"
+			"<dict><key>LocalHostName</key>%s</dict></dict></dict>", bad[i]);
+		assert(!parse(body, out));
+	}
+	/* a 63-character label is fine */
+	assert(parse("<key>System</key><dict><key>Network</key><dict><key>HostNames</key><dict>"
+		"<key>LocalHostName</key><string>a12345678901234567890123456789012345678901234567890123456789012</string>"
+		"</dict></dict></dict>", out) && strlen(out) == 63);
+	/* binary or truncated plists give nothing */
+	assert(!darling_plist_local_host_name("bplist00\xd1\x01\x02", 11, out, 64));
+	assert(!darling_plist_local_host_name("<plist><dict><key>Sys", 21, out, 64));
+	return 0;
+}
+"""
+        run_harness(self, self.harness(body))
+
+    def test_reads_writes_and_permissions(self):
+        body = r"""
+static void scenario(int (*run)(void))
+{
+	pid_t child = fork();
+	assert(child >= 0);
+	if (child == 0)
+		_exit(run());
+	int status;
+	assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+static int no_preferences(void)
+{
+	char buf[256];
+	unsigned long length = 0;
+	/* configd's last resort, never the Linux host name */
+	assert(handle_hostname(NULL, 0, NULL, &length, NULL, 0) == 0 && length == sizeof("localhost"));
+	read_name(buf, sizeof(buf), &length);
+	assert(strcmp(buf, "localhost") == 0 && length == sizeof("localhost"));
+	return 0;
+}
+static int with_preferences(void)
+{
+	char buf[256];
+	unsigned long length;
+	write_guest("/Library/Preferences/SystemConfiguration/preferences.plist",
+		"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>System</key><dict>"
+		"<key>Network</key><dict><key>HostNames</key><dict><key>LocalHostName</key>"
+		"<string>MacBook-Pro</string></dict></dict></dict></dict></plist>");
+	read_name(buf, sizeof(buf), &length);
+	assert(strcmp(buf, "MacBook-Pro.local") == 0 && length == sizeof("MacBook-Pro.local"));
+	/* gethostname() into a short buffer truncates, as sysctl_io_string() does */
+	length = 5;
+	assert(handle_hostname(NULL, 0, buf, &length, NULL, 0) == 0 && strcmp(buf, "MacB") == 0 && length == 5);
+	/* resolved once per process */
+	write_guest("/Library/Preferences/SystemConfiguration/preferences.plist", "<plist/>");
+	read_name(buf, sizeof(buf), &length);
+	assert(strcmp(buf, "MacBook-Pro.local") == 0);
+
+	/* a user cannot set it: EPERM before anything is copied out */
+	g_euid = 501;
+	memset(buf, 'x', sizeof(buf));
+	length = sizeof(buf);
+	assert(handle_hostname(NULL, 0, buf, &length, "other", 5) == -EPERM);
+	assert(buf[0] == 'x' && length == sizeof(buf));
+	assert(handle_hostname(NULL, 0, NULL, NULL, "other", 5) == -EPERM);
+	char full[512];
+	guest_path("/private/var/run/darling.kern.hostname", full);
+	assert(access(full, F_OK) != 0);
+
+	/* root can, up to MAXHOSTNAMELEN - 1 bytes, for the session */
+	g_euid = 0;
+	char long_name[257];
+	memset(long_name, 'a', sizeof(long_name));
+	assert(handle_hostname(NULL, 0, NULL, NULL, long_name, 256) == -EINVAL);
+	assert(access(full, F_OK) != 0);
+	length = sizeof(buf);
+	assert(handle_hostname(NULL, 0, buf, &length, "guest-mac", 9) == 0);
+	assert(strcmp(buf, "MacBook-Pro.local") == 0); /* the old value comes back */
+	g_euid = 501;
+	read_name(buf, sizeof(buf), &length);
+	assert(strcmp(buf, "guest-mac") == 0 && length == sizeof("guest-mac"));
+	g_euid = 0;
+	assert(handle_hostname(NULL, 0, NULL, NULL, long_name, 255) == 0);
+	read_name(buf, sizeof(buf), &length);
+	assert(strlen(buf) == 255 && length == 256);
+	return 0;
+}
+static int session_name_seen_by_another_process(void)
+{
+	char buf[256];
+	unsigned long length;
+	read_name(buf, sizeof(buf), &length);
+	assert(strlen(buf) == 255 && buf[0] == 'a');
+	return 0;
+}
+int main(void)
+{
+	char root[] = "/tmp/hostname-guest-XXXXXX";
+	assert(mkdtemp(root));
+	snprintf(g_root, sizeof(g_root), "%s", root);
+	char cmd[512];
+	snprintf(cmd, sizeof(cmd), "mkdir -p %s/Library/Preferences/SystemConfiguration %s/private/var/run", root, root);
+	assert(system(cmd) == 0);
+	scenario(no_preferences);
+	scenario(with_preferences);
+	scenario(session_name_seen_by_another_process);
+	snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+	assert(system(cmd) == 0);
+	return 0;
+}
+"""
+        run_harness(self, self.harness(body))
 
 
 class KernConstantTests(unittest.TestCase):
