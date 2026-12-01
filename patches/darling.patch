@@ -13105,22 +13105,80 @@ index 072a6e244..80f00398e 100755
  
  echo "No instances running now"
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8077b7e9..409940f2 100644
+index 8077b7e9..1c9bccdd 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -204,8 +204,9 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
+@@ -204,10 +204,65 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
  InstallSymlink(private/etc ${CMAKE_INSTALL_PREFIX}/libexec/darling/etc)
  InstallSymlink(private/var ${CMAKE_INSTALL_PREFIX}/libexec/darling/var)
  
 -install(FILES etc/resolv.conf
 -	DESTINATION libexec/darling/private/etc)
-+# Follow the host resolver, including local DNS proxies and network changes.
-+# Prefix-local resolver overrides still take precedence over this base symlink.
-+InstallSymlink(/Volumes/SystemRoot/etc/resolv.conf ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/resolv.conf)
- InstallSymlink(/Volumes/SystemRoot/etc/machine-id ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/machine-id)
- InstallSymlink(/Volumes/SystemRoot/etc/nsswitch.conf ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/nsswitch.conf)
+-InstallSymlink(/Volumes/SystemRoot/etc/machine-id ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/machine-id)
+-InstallSymlink(/Volumes/SystemRoot/etc/nsswitch.conf ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/nsswitch.conf)
++# As on macOS, /etc/resolv.conf links to ../var/run/resolv.conf. darling writes
++# that file in the prefix from the host resolver each time the container
++# starts (writeResolverConfig() in src/startup/darling.c). A prefix-local
++# /etc/resolv.conf file still takes precedence over this base symlink.
++InstallSymlink(../var/run/resolv.conf ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/resolv.conf)
++
++# macOS has no /etc/machine-id, /etc/nsswitch.conf or /etc/mtab, and no guest
++# code reads them: gethostuuid() opens the host machine-id through
++# /Volumes/SystemRoot and getfsstat() reads /proc/self/mounts. Remove the
++# links earlier installs made; a file in their place is left alone.
++install(CODE "
++	foreach(_darling_linux_etc machine-id nsswitch.conf mtab)
++		set(_darling_linux_etc \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/\${_darling_linux_etc}\")
++		if(IS_SYMLINK \"\${_darling_linux_etc}\")
++			file(REMOVE \"\${_darling_linux_etc}\")
++		endif()
++	endforeach()
++")
++
++# Stock macOS 15 files the guest /etc lacked. They configure services Darling
++# does not run (automount, NFS, network time, sudo), so they are listed only.
++set(DARLING_GUEST_ETC "${CMAKE_CURRENT_BINARY_DIR}/guest-etc")
++file(REMOVE_RECURSE "${DARLING_GUEST_ETC}")
++file(WRITE "${DARLING_GUEST_ETC}/auto_master" [=[
++#
++# Automounter master map
++#
+++auto_master		# Use directory service
++#/net			-hosts		-nobrowse,hidefromfinder,nosuid
++/home			auto_home	-nobrowse,hidefromfinder
++/Network/Servers	-fstab
++/-			-static
++]=])
++file(WRITE "${DARLING_GUEST_ETC}/auto_home" [=[
++#
++# Automounter map for /home
++#
+++auto_home	# Use directory service
++#
++# Get /home records synthesized from user records
++#
+++/usr/libexec/od_user_homes
++]=])
++file(WRITE "${DARLING_GUEST_ETC}/nfs.conf" [=[
++#
++# nfs.conf: the NFS configuration file
++#
++]=])
++file(WRITE "${DARLING_GUEST_ETC}/ntp.conf" "server time.apple.com\n")
++file(WRITE "${DARLING_GUEST_ETC}/hosts.equiv" "")
++install(FILES
++	"${DARLING_GUEST_ETC}/auto_master"
++	"${DARLING_GUEST_ETC}/auto_home"
++	"${DARLING_GUEST_ETC}/nfs.conf"
++	"${DARLING_GUEST_ETC}/ntp.conf"
++	"${DARLING_GUEST_ETC}/hosts.equiv"
++	DESTINATION libexec/darling/private/etc
++	PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
++install(DIRECTORY DESTINATION libexec/darling/private/etc/sudoers.d)
  
-@@ -217,13 +218,40 @@ install(DIRECTORY DESTINATION libexec/darling/proc)
+ install(DIRECTORY DESTINATION libexec/darling/Volumes)
+ install(DIRECTORY DESTINATION libexec/darling/Volumes/SystemRoot)
+@@ -217,26 +272,66 @@ install(DIRECTORY DESTINATION libexec/darling/proc)
  
  install(DIRECTORY DESTINATION libexec/darling/var/root)
  install(DIRECTORY DESTINATION libexec/darling/var/run)
@@ -13162,8 +13220,8 @@ index 8077b7e9..409940f2 100644
 +	FILE_PERMISSIONS OWNER_READ GROUP_READ WORLD_READ)
  InstallSymlink(private/tmp ${CMAKE_INSTALL_PREFIX}/libexec/darling/tmp)
  
- InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/mtab)
-@@ -231,12 +259,26 @@ InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private
+-InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/mtab)
+ #InstallSymlink(/Volumes/SystemRoot/etc/passwd ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/passwd)
  #InstallSymlink(/Volumes/SystemRoot/etc/group ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/group)
  InstallSymlink(/Volumes/SystemRoot/etc/localtime ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/localtime)
  
@@ -16428,20 +16486,21 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..f345e302 100644
+index a3f27fbf..972748f5 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
-@@ -36,6 +36,9 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -36,6 +36,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  #include <termios.h>
  #include <pty.h>
  #include <pwd.h>
 +#include <ftw.h>
 +#include <dirent.h>
 +#include <limits.h>
++#include <arpa/inet.h>
  #include "../shellspawn/shellspawn.h"
  #include "darling.h"
  #include "darling-config.h"
-@@ -48,9 +51,21 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -48,9 +52,24 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  
  char *prefix;
  uid_t g_originalUid, g_originalGid;
@@ -16455,6 +16514,9 @@ index a3f27fbf..f345e302 100644
 +#define GUEST_ZONEINFO "/var/db/timezone/zoneinfo/"
 +#define GUEST_VAR_LINK "private/var"
 +#define GUEST_DEFAULT_LOCALTIME "/Volumes/SystemRoot/etc/localtime"
++#define GUEST_RESOLV_CONF "/private/var/run/resolv.conf"
++// Apple's libresolv and glibc both use the first three (MAXNS).
++#define RESOLVER_MAX_SERVERS 3
  bool g_fixPermissions = false;
  char g_workingDirectory[4096];
  
@@ -16463,7 +16525,12 @@ index a3f27fbf..f345e302 100644
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -167,6 +182,8 @@ int main(int argc, char ** argv)
+@@ -164,9 +183,13 @@ int main(int argc, char ** argv)
+ 		return 0;
+ 	}
+ 
++	writeResolverConfig();
++
  	// If prefix's init is not running, start it up
  	if (pidInit == 0)
  	{
@@ -16472,7 +16539,7 @@ index a3f27fbf..f345e302 100644
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +191,9 @@ int main(int argc, char ** argv)
+@@ -174,6 +197,9 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
@@ -16482,7 +16549,7 @@ index a3f27fbf..f345e302 100644
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -596,7 +616,7 @@ void setupShellspawnEnv(int sockfd)
+@@ -596,7 +622,7 @@ void setupShellspawnEnv(int sockfd)
  		"/usr/sbin:"
  		"/sbin:"
  		"/usr/local/bin");
@@ -16491,7 +16558,7 @@ index a3f27fbf..f345e302 100644
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -645,7 +665,7 @@ void setupWorkingDir(int sockfd)
+@@ -645,7 +671,7 @@ void setupWorkingDir(int sockfd)
  
  void setupIDs(int sockfd)
  {
@@ -16500,7 +16567,7 @@ index a3f27fbf..f345e302 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +958,79 @@ void createDir(const char* path)
+@@ -938,6 +964,79 @@ void createDir(const char* path)
  	}
  }
  
@@ -16580,7 +16647,7 @@ index a3f27fbf..f345e302 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1070,466 @@ int checkPrefixDir()
+@@ -977,12 +1076,676 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -16607,6 +16674,10 @@ index a3f27fbf..f345e302 100644
 +		out[0] = out[0] - 'a' + 'A';
 +}
 +
++// trustd's service account, as macOS 15.5 lists it; trustd runs as _trustd.
++#define GUEST_TRUSTD_PASSWD "_trustd:*:282:282:trustd:/var/empty:/usr/bin/false\n"
++#define GUEST_TRUSTD_MASTER "_trustd:*:282:282::0:0:trustd:/var/empty:/usr/bin/false\n"
++
 +// /etc/passwd (master == 0) or /etc/master.passwd (master != 0) for the guest.
 +int formatPasswd(char* buf, size_t len, const struct passwd* pw, int uid, int gid, int master)
 +{
@@ -16616,10 +16687,12 @@ index a3f27fbf..f345e302 100644
 +	if (master)
 +		return snprintf(buf, len,
 +			"root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n"
++			GUEST_TRUSTD_MASTER
 +			"%s:*:%d:%d::0:0:%s:/Users/%s:" GUEST_LOGIN_SHELL "\n",
 +			pw->pw_name, uid, gid, realName, pw->pw_name);
 +	return snprintf(buf, len,
 +		"root:*:0:0:System Administrator:/var/root:/bin/sh\n"
++		GUEST_TRUSTD_PASSWD
 +		"%s:*:%d:%d:%s:/Users/%s:" GUEST_LOGIN_SHELL "\n",
 +		pw->pw_name, uid, gid, realName, pw->pw_name);
 +}
@@ -16660,6 +16733,7 @@ index a3f27fbf..f345e302 100644
 +	{ "_lpoperator", 100, "", true },
 +	{ "_developer", 204, "", true },
 +	{ "_analyticsusers", 250, "", true },
++	{ "_trustd", 282, "_trustd", false },
 +};
 +
 +// /etc/group for the guest. A primary gid macOS has no group for gets one
@@ -16951,6 +17025,209 @@ index a3f27fbf..f345e302 100644
 +	setegid(egid);
 +}
 +
++// The host resolver settings the guest's /var/run/resolv.conf repeats.
++struct hostResolver
++{
++	char servers[RESOLVER_MAX_SERVERS][INET6_ADDRSTRLEN];
++	int count;
++	// "search a b" or "domain a": the last of the two wins, as in libresolv.
++	char search[1024];
++	char options[256];
++};
++
++static bool resolverDomainValid(const char* name)
++{
++	size_t n = strlen(name);
++
++	// systemd-resolved writes "search ." for no domain.
++	if (n == 0 || n > 253 || strspn(name, ".") == n)
++		return false;
++	for (size_t i = 0; i < n; i++)
++	{
++		char c = name[i];
++		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
++			|| c == '.' || c == '-' || c == '_'))
++			return false;
++	}
++	return true;
++}
++
++// The options Apple's libresolv understands (res_setoptions); Linux-only ones
++// such as trust-ad and single-request are dropped.
++static bool resolverOptionKept(const char* option)
++{
++	static const char* const flags[] = {
++		"rotate", "edns0", "inet6", "no-check-names", "no_tld_query", "no-tld-query",
++	};
++	static const char* const values[] = { "ndots:", "timeout:", "attempts:" };
++
++	for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++)
++		if (strcmp(option, flags[i]) == 0)
++			return true;
++	for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++)
++	{
++		size_t n = strlen(values[i]);
++		const char* value = option + n;
++		size_t digits = strspn(value, "0123456789");
++		if (strncmp(option, values[i], n) == 0 && digits > 0 && digits <= 2 && value[digits] == '\0')
++			return true;
++	}
++	return false;
++}
++
++// Read a Linux resolv.conf. Returns -1 when it cannot be opened.
++int readHostResolver(const char* path, struct hostResolver* out)
++{
++	char line[1024];
++	FILE* file = fopen(path, "r");
++	memset(out, 0, sizeof(*out));
++	if (!file)
++		return -1;
++	while (fgets(line, sizeof(line), file))
++	{
++		char* save = NULL;
++		char* key;
++		char* value;
++
++		line[strcspn(line, "#;")] = '\0';
++		key = strtok_r(line, " \t\r\n", &save);
++		value = key ? strtok_r(NULL, " \t\r\n", &save) : NULL;
++		if (!value)
++			continue;
++		if (strcmp(key, "nameserver") == 0)
++		{
++			unsigned char addr[sizeof(struct in6_addr)];
++			if (inet_pton(AF_INET, value, addr) != 1 && inet_pton(AF_INET6, value, addr) != 1)
++				continue;
++			if (out->count < RESOLVER_MAX_SERVERS)
++				snprintf(out->servers[out->count++], INET6_ADDRSTRLEN, "%s", value);
++		}
++		else if (strcmp(key, "search") == 0 || strcmp(key, "domain") == 0)
++		{
++			bool search = key[0] == 's';
++			size_t used = (size_t) snprintf(out->search, sizeof(out->search), "%s", key);
++			int domains = 0;
++
++			for (; value && domains < (search ? 6 : 1); value = strtok_r(NULL, " \t\r\n", &save))
++			{
++				if (!resolverDomainValid(value) || used + 1 + strlen(value) >= sizeof(out->search))
++					continue;
++				used += (size_t) snprintf(out->search + used, sizeof(out->search) - used, " %s", value);
++				domains++;
++			}
++			if (domains == 0)
++				out->search[0] = '\0';
++		}
++		else if (strcmp(key, "options") == 0)
++		{
++			for (; value; value = strtok_r(NULL, " \t\r\n", &save))
++			{
++				size_t used = strlen(out->options);
++				if (!resolverOptionKept(value) || used + 1 + strlen(value) >= sizeof(out->options))
++					continue;
++				snprintf(out->options + used, sizeof(out->options) - used, "%s%s", used ? " " : "", value);
++			}
++		}
++	}
++	fclose(file);
++	return 0;
++}
++
++// resolv.conf as macOS configd writes it (set_dns() in IPMonitor's
++// ip_plugin.c): its notice, search or domain, then the nameservers.
++int formatResolverConfig(const struct hostResolver* r, char* buf, size_t len)
++{
++	size_t used = 0;
++	int n = snprintf(buf, len,
++		"#\n"
++		"# macOS Notice\n"
++		"#\n"
++		"# This file is not consulted for DNS hostname resolution, address\n"
++		"# resolution, or the DNS query routing mechanism used by most\n"
++		"# processes on this system.\n"
++		"#\n"
++		"# To view the DNS configuration used by this system, use:\n"
++		"#   scutil --dns\n"
++		"#\n"
++		"# SEE ALSO\n"
++		"#   dns-sd(1), scutil(8)\n"
++		"#\n"
++		"# This file is automatically generated.\n"
++		"#\n");
++
++	if (n < 0)
++		return n;
++	used = (size_t) n;
++	if (r->search[0])
++	{
++		n = snprintf(buf + used, used < len ? len - used : 0, "%s\n", r->search);
++		if (n < 0)
++			return n;
++		used += (size_t) n;
++	}
++	for (int i = 0; i < r->count; i++)
++	{
++		n = snprintf(buf + used, used < len ? len - used : 0, "nameserver %s\n", r->servers[i]);
++		if (n < 0)
++			return n;
++		used += (size_t) n;
++	}
++	if (r->options[0])
++	{
++		n = snprintf(buf + used, used < len ? len - used : 0, "options %s\n", r->options);
++		if (n < 0)
++			return n;
++		used += (size_t) n;
++	}
++	return (int) used;
++}
++
++// Write the prefix's /var/run/resolv.conf, which /etc/resolv.conf links to as
++// on macOS, from the host resolver. The guest shares the host network, so the
++// host's nameservers work as they are. systemd-resolved's stub (127.0.0.53)
++// stays: listing its upstream servers instead would bypass split DNS (VPN
++// domains, Tailscale MagicDNS) and DNS-over-TLS. With no nameserver the file
++// is removed, as configd
++// does without a network. Runs for every darling command, so a running
++// container follows network changes the next time darling is called.
++void writeResolverConfig(void)
++{
++	struct hostResolver host;
++	char content[8192];
++	char path[4096];
++	char dir[4096];
++	uid_t euid = geteuid();
++	gid_t egid = getegid();
++	int n;
++
++	readHostResolver("/etc/resolv.conf", &host);
++
++	setegid(g_originalGid);
++	seteuid(g_originalUid);
++
++	snprintf(dir, sizeof(dir), "%s/private/var", prefix);
++	snprintf(path, sizeof(path), "%s" GUEST_RESOLV_CONF, prefix);
++	if (host.count == 0)
++	{
++		if (unlink(path) != 0 && errno != ENOENT)
++			fprintf(stderr, "Failed to remove /var/run/resolv.conf within the prefix\n");
++	}
++	else
++	{
++		mkdir(dir, 0755);
++		strncat(dir, "/run", sizeof(dir) - strlen(dir) - 1);
++		mkdir(dir, 0755);
++		n = formatResolverConfig(&host, content, sizeof(content));
++		// 0644 as on macOS, whatever the user's umask.
++		if (n < 0 || (size_t) n >= sizeof(content) || writeFileIfChanged(path, content) != 0
++			|| chmod(path, 0644) != 0)
++			fprintf(stderr, "Failed to write /var/run/resolv.conf within the prefix\n");
++	}
++
++	seteuid(euid);
++	setegid(egid);
++}
++
 +// Move `src` into `dst` entry by entry. Files under run/ are left from the
 +// last container and give way to the same name in `dst`; any other clash
 +// stops the move. With apply false nothing changes, so a clash is found first.
@@ -17049,7 +17326,7 @@ index a3f27fbf..f345e302 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -995,10 +1542,8 @@ void setupPrefix()
+@@ -995,10 +1758,8 @@ void setupPrefix()
  		"/private/var/log",
  		"/private/var/db",
  		"/private/etc",
@@ -17062,7 +17339,7 @@ index a3f27fbf..f345e302 100644
  	};
  
  	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
-@@ -1018,68 +1563,10 @@ void setupPrefix()
+@@ -1018,68 +1779,10 @@ void setupPrefix()
  		createDir(path);
  	}
  
@@ -17073,7 +17350,10 @@ index a3f27fbf..f345e302 100644
 -		fprintf(stderr, "Failed to find Linux /etc/passwd entry for current user\n");
 -		exit(1);
 -	}
--
++	linkGuestVar();
++	writeAccountFiles();
++	writeTimeZoneLink();
+ 
 -	path[plen] = '\0';
 -	strcat(path, "/private/etc/passwd");
 -	file = fopen(path, "w");
@@ -17091,10 +17371,7 @@ index a3f27fbf..f345e302 100644
 -		passwd_entry->pw_name
 -	);
 -	fclose(file);
-+	linkGuestVar();
-+	writeAccountFiles();
-+	writeTimeZoneLink();
- 
+-
 -	path[plen] = '\0';
 -	strcat(path, "/private/etc/master.passwd");
 -	file = fopen(path, "w");
@@ -42450,16 +42727,17 @@ index 00000000..256f5153
 +#define	LSOF_USER	""
 +#define	LSOF_VERSION	"4.91"
 diff --git a/src/startup/darling.h b/src/startup/darling.h
-index 1a49e2f5..25b59413 100644
+index 1a49e2f5..bc2e5cf9 100644
 --- a/src/startup/darling.h
 +++ b/src/startup/darling.h
-@@ -35,6 +35,11 @@ void setupWorkdir(void);
+@@ -35,6 +35,12 @@ void setupWorkdir(void);
  
  void setupPrefix(void);
  
 +void writeAccountFiles(void);
 +int timeZoneNameFromLink(const char* link, char* out, size_t len);
 +void writeTimeZoneLink(void);
++void writeResolverConfig(void);
 +void linkGuestVar(void);
 +
  int checkPrefixDir(void);

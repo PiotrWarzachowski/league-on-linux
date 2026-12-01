@@ -519,6 +519,31 @@ applied to the Linux host's pointer or keyboard and no preference is written
 Only the parameter connection opens; the window server connection stays
 unsupported.
 
+### DNS resolver file and /etc
+
+As on macOS, the guest's `/etc/resolv.conf` links to `../var/run/resolv.conf`.
+Every `darling` command writes `<prefix>/private/var/run/resolv.conf` from the
+host resolver in configd's format: the "macOS Notice" header, then `search` or
+`domain`, then up to three nameservers, keeping only the options Apple's
+libresolv understands (Linux-only options such as `trust-ad` are dropped). The
+guest shares the host network, so the host's nameservers are listed as they
+are, including systemd-resolved's stub (127.0.0.53): listing resolved's
+upstream servers would bypass split DNS (VPN domains, Tailscale MagicDNS) and
+DNS-over-TLS. With no nameserver the file is removed, as configd does without
+a network. A running session picks up host network changes the next time
+`darling` is called.
+
+The guest's `/etc` no longer has Linux's `machine-id`, `nsswitch.conf` and
+`mtab` links (`gethostuuid()` reads the host machine-id through
+`/Volumes/SystemRoot` and `getfsstat()` reads `/proc/self/mounts` directly). It
+lists macOS 15's stock `auto_master`, `auto_home`, `nfs.conf`, `ntp.conf`
+(`server time.apple.com`), an empty `hosts.equiv` and an empty `sudoers.d`, for
+services Darling does not run. The launcher no longer keeps `*.before-m325`
+copies of the account files and removes old ones. Darling's own identity
+files (`darling-platform.plist`, `darling-smbios.conf`, `darling-system.prop`,
+`darling-identity-salt`) stay in `/private/etc`; iokitd, xnu and several host
+tools read them there.
+
 ## Guest account
 
 `darling` writes the prefix's `/etc/passwd`, `/etc/master.passwd` and
@@ -531,6 +556,9 @@ content changes. The layout is the one macOS 15 gives the first local account:
   with its first letter in capitals as the full name (`pedro` gives `Pedro`).
   The Linux GECOS field is not used: container images leave their default
   user's name there, such as `Ubuntu`;
+- trustd's service account `_trustd` (uid and gid 282, `/var/empty`,
+  `/usr/bin/false`) is listed in `passwd`, `master.passwd` and `group`, as on
+  macOS 15.5;
 - `/etc/group` lists the macOS groups, with the user in `staff`, `everyone`,
   `localaccounts`, `admin`, `_appstore`, `_lpadmin`, `_lpoperator`,
   `_developer`, `_analyticsusers`, `_appserverusr` and `_appserveradm`, the

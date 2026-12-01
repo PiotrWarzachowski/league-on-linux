@@ -17,9 +17,6 @@ def ensure_entry(path, entry):
         return
     if any(len(row) > 2 and row[2] == "282" for row in rows):
         raise SystemExit(f"Cannot add trustd: guest {path.name} ID 282 is already assigned")
-    backup = path.with_name(path.name + ".before-m325")
-    if not backup.exists():
-        shutil.copy2(path, backup)
     temporary = path.with_name(path.name + ".m325-next")
     shutil.copy2(path, temporary)
     temporary.write_text(content.rstrip("\n") + "\n" + entry + "\n")
@@ -27,8 +24,21 @@ def ensure_entry(path, entry):
     print(f"Added Darling trustd {path.name} entry", flush=True)
 
 
+def remove_stale_backups(etc):
+    """Remove the copies earlier versions kept before the first edit.
+
+    darling rewrites passwd, master.passwd and group each time the container
+    starts, so the copies restore nothing; a Mac's /etc has no such files.
+    """
+    for name in entries:
+        backup = etc / (name + ".before-m325")
+        if backup.is_file() and not backup.is_symlink():
+            backup.unlink()
+
+
 for name, entry in entries.items():
     ensure_entry(prefix / "private/etc" / name, entry)
+remove_stale_backups(prefix / "private/etc")
 
 # A prefix-local /etc directory used for DNS overrides shadows Darling's
 # stock /etc -> private/etc link. Supply its missing account files too.
@@ -41,3 +51,4 @@ if etc.is_dir() and not etc.is_symlink():
             print(f"Exposed Darling /etc/{name}", flush=True)
         elif not path.is_symlink():
             ensure_entry(path, entries[name])
+    remove_stale_backups(etc)

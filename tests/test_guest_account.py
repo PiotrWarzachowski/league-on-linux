@@ -40,7 +40,8 @@ class GuestAccountTests(unittest.TestCase):
         source = self.source()
         table = re.search(r'^static const struct\n\{.*?^\} macosGroups\[\] = \{.*?^\};\n',
                           source, re.M | re.S).group(0)
-        return table + ''.join(function(source, name) for name in
+        defines = ''.join(line + '\n' for line in source.splitlines() if line.startswith('#define GUEST_TRUSTD_'))
+        return defines + table + ''.join(function(source, name) for name in
                                ('accountRealName', 'formatPasswd', 'formatGroup'))
 
     def run_formatters(self, checks):
@@ -75,10 +76,12 @@ int main(void) {
 	formatPasswd(buf, sizeof(buf), &pw, 501, 20, 0);
 	assert(strcmp(buf,
 		"root:*:0:0:System Administrator:/var/root:/bin/sh\n"
+		"_trustd:*:282:282:trustd:/var/empty:/usr/bin/false\n"
 		"pedro:*:501:20:Pedro:/Users/pedro:/bin/zsh\n") == 0);
 	formatPasswd(buf, sizeof(buf), &pw, 501, 20, 1);
 	assert(strcmp(buf,
 		"root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n"
+		"_trustd:*:282:282::0:0:trustd:/var/empty:/usr/bin/false\n"
 		"pedro:*:501:20::0:0:Pedro:/Users/pedro:/bin/zsh\n") == 0);
 ''')
 
@@ -121,6 +124,8 @@ int main(void) {
         self.assertEqual(by_gid[80], ('admin', ['root', 'pedro']))
         self.assertEqual(by_gid[0], ('wheel', ['root']))
         self.assertEqual(by_gid[-2], ('nobody', []))
+        # trustd's service group, as on macOS 15.5
+        self.assertEqual(by_gid[282], ('_trustd', ['_trustd']))
         member_of = {gid for gid, (_, members) in by_gid.items() if 'pedro' in members}
         # The Linux primary gid keeps a group named after the user until the
         # account takes macOS's staff group.

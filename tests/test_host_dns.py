@@ -109,9 +109,9 @@ int main(int argc, const char **argv) {
         self.assertEqual(self.read_guest('/guest-link'), self.resolver.read_text())
 
     @unittest.skipUnless(shutil.which('cmake'), 'CMake required')
-    def test_base_install_replaces_google_file_with_host_link(self):
+    def test_base_install_replaces_google_file_with_macos_link(self):
         cmake = self.patched('darling', 'CMakeLists.txt')
-        start = cmake.index('# Follow the host resolver')
+        start = cmake.index('# As on macOS, /etc/resolv.conf links')
         end = cmake.index('\n', cmake.index('InstallSymlink(', start))
         macro = self.patched('darling', 'cmake/InstallSymlink.cmake')
         project = self.root / 'project'
@@ -130,4 +130,5 @@ int main(int argc, const char **argv) {
                             '-DBINARY_PACKAGING_MODE=' + packaging], check=True, capture_output=True)
             subprocess.run(['cmake', '--install', str(build)], check=True, capture_output=True)
             self.assertTrue(target.is_symlink())
-            self.assertEqual(os.readlink(target), '/Volumes/SystemRoot/etc/resolv.conf')
+            # darling writes the prefix's /var/run/resolv.conf from the host resolver.
+            self.assertEqual(os.readlink(target), '../var/run/resolv.conf')
