@@ -1,4 +1,5 @@
 """system_profiler hardware/software overviews, with stub guest commands; never starts Darling."""
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -299,6 +300,45 @@ class SystemProfilerTests(unittest.TestCase):
         self.assertIn('SPAudioDataType', listed)
         types = [entry['_dataType'] for entry in plistlib.loads(self.run_profiler('-xml').encode())]
         self.assertEqual(types[:2], ['SPHardwareDataType', 'SPSoftwareDataType'])
+
+    def test_json_matches_the_xml_items_in_macos_layout(self):
+        # The Riot Client's crash reporter runs `system_profiler SPHardwareDataType -json`
+        # and reads SPHardwareDataType[0].machine_model; macOS 10.15+ prints one object
+        # keyed by data type with each type's _items, as measured on the reference Mac.
+        env = {'RCLOL_SYSTEM_ROOT': str(self.network_root()), 'RCLOL_PLATFORM_PROFILE': 'compat',
+               'RCLOL_SYSTEM_PROP': str(Path(self.folder.name) / 'missing.prop')}
+        types = ['SPSoftwareDataType', 'SPHardwareDataType', 'SPAudioDataType',
+                 'SPEthernetDataType', 'SPAirPortDataType']
+        report = json.loads(self.run_profiler(*types, '-json', env=env))
+        self.assertEqual(list(report), sorted(types))
+        xml = plistlib.loads(self.run_profiler('-xml', *types, env=env).encode())
+        for entry in xml:
+            self.assertEqual(report[entry['_dataType']], entry['_items'], entry['_dataType'])
+        self.assertEqual(report['SPHardwareDataType'][0]['machine_model'], 'MacBookPro16,1')
+        self.assertEqual(report['SPHardwareDataType'][0]['number_processors'], 8)
+
+    def test_json_formatting_follows_nsjsonserialization(self):
+        output = self.run_profiler('-json', 'SPSoftwareDataType', 'SPNoSuchDataType',
+                                   env={'USER': 'a"b/c&<d>'})
+        # Sorted keys, two-space indents, " : ", an empty array as "[", a blank line
+        # and "]", unescaped slashes, escaped quotes and no final newline.
+        self.assertEqual(output, '{\n'
+                         '  "SPNoSuchDataType" : [\n\n  ],\n'
+                         '  "SPSoftwareDataType" : [\n'
+                         '    {\n'
+                         '      "_name" : "os_overview",\n'
+                         '      "boot_mode" : "normal_boot",\n'
+                         '      "boot_volume" : "Macintosh HD",\n'
+                         '      "kernel_version" : "Darwin 20.6.0",\n'
+                         '      "local_host_name" : "darling",\n'
+                         '      "os_version" : "macOS 11.7.4 (20G1120)",\n'
+                         '      "user_name" : "a\\"b/c&<d>"\n'
+                         '    }\n'
+                         '  ]\n'
+                         '}')
+        # -xml wins over -json in either order, as on macOS.
+        for args in (('-json', '-xml'), ('-xml', '-json')):
+            self.assertTrue(self.run_profiler(*args, 'SPSoftwareDataType').startswith('<?xml'))
 
     def test_host_display_reports_host_card_by_default(self):
         item = self.display(self.drm_root(), RCLOL_PLATFORM_PROFILE='host',

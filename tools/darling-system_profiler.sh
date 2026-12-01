@@ -7,10 +7,12 @@
 # Installed as /usr/sbin/system_profiler by tools/install-darling-system-profiler.py.
 host=${RCLOL_SYSTEM_ROOT:-/Volumes/SystemRoot}
 xml=0
+json=0
 types=
 while [ $# -gt 0 ]; do
  case "$1" in
   -xml) xml=1;;
+  -json) json=1;;
   -detailLevel|-timeout) shift;;
   -listDataTypes) printf 'Available Datatypes:\nSPAirPortDataType\nSPAudioDataType\nSPDisplaysDataType\nSPEthernetDataType\nSPHardwareDataType\nSPSoftwareDataType\n'; exit 0;;
   SP*DataType) types="$types $1";;
@@ -579,7 +581,7 @@ audio_report() { # text|xml; macOS 15.5's layout, XML keys in its sorted order
  fi
 }
 
-if [ "$xml" = 1 ]; then
+xml_report() {
  echo '<?xml version="1.0" encoding="UTF-8"?>'
  echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
  echo '<plist version="1.0">'
@@ -619,6 +621,103 @@ if [ "$xml" = 1 ]; then
  done
  echo '</array>'
  echo '</plist>'
+}
+
+# -json prints the same report the way macOS 10.15+ does (NSJSONSerialization's
+# pretty printing): one object keyed by data type, each holding that type's _items,
+# every dictionary's keys in byte order, two-space indents, " : " separators, an
+# empty array as "[", a blank line and "]", unescaped slashes and no final newline.
+# This reads only the plist subset xml_report writes (dict, array, key, string,
+# integer, real) and runs under the guest's one-true-awk.
+plist_json() {
+ LC_ALL=C awk '
+  function unxml(s) { gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&amp;/, "\\&", s); return s }
+  function jstr(s,   out, c, i) { # gsub backslash rules differ between awks; escape by hand
+   out = ""
+   for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\" || c == "\"") out = out "\\" c
+    else if (c == "\t") out = out "\\t"
+    else out = out c
+   }
+   return "\"" out "\""
+  }
+  function pad(n,   out) { out = ""; while (n-- > 0) out = out " "; return out }
+  function node(kind, value) {
+   count++; kind_of[count] = kind; value_of[count] = value; kids[count] = 0
+   if (depth > 0) {
+    parent = stack[depth]; kids[parent]++
+    child[parent, kids[parent]] = count; name_of[parent, kids[parent]] = pending
+   } else if (!root) root = count
+   pending = ""
+   return count
+  }
+  function order(n,   i, j, swap) { # ranks node n children by key; arrays keep their order
+   for (i = 1; i <= kids[n]; i++) rank[n, i] = i
+   if (kind_of[n] != "dict") return
+   for (i = 2; i <= kids[n]; i++)
+    for (j = i; j > 1 && name_of[n, rank[n, j]] "" < name_of[n, rank[n, j - 1]] ""; j--) {
+     swap = rank[n, j]; rank[n, j] = rank[n, j - 1]; rank[n, j - 1] = swap
+    }
+  }
+  function emit(n, indent,   i, last) {
+   if (kind_of[n] == "string") { printf "%s", jstr(value_of[n]); return }
+   if (kind_of[n] == "number") { printf "%s", value_of[n]; return }
+   last = (kind_of[n] == "dict") ? "}" : "]"
+   printf "%s\n", (kind_of[n] == "dict") ? "{" : "["
+   if (kids[n] == 0) { printf "\n%s%s", pad(indent), last; return }
+   order(n)
+   for (i = 1; i <= kids[n]; i++) {
+    printf "%s", pad(indent + 2)
+    if (kind_of[n] == "dict") printf "%s : ", jstr(name_of[n, rank[n, i]])
+    emit(child[n, rank[n, i]], indent + 2)
+    printf "%s\n", (i < kids[n]) ? "," : ""
+   }
+   printf "%s%s", pad(indent), last
+  }
+  { text = text $0 "\n" }
+  END {
+   while (match(text, /<[^>]*>/)) {
+    between = substr(text, 1, RSTART - 1); tag = substr(text, RSTART, RLENGTH)
+    text = substr(text, RSTART + RLENGTH)
+    if (tag == "<dict>" || tag == "<array>") { n = node(substr(tag, 2, length(tag) - 2), ""); stack[++depth] = n }
+    else if (tag == "</dict>" || tag == "</array>") depth--
+    else if (tag == "</key>") pending = unxml(between)
+    else if (tag == "</string>") node("string", unxml(between))
+    else if (tag == "</integer>" || tag == "</real>") node("number", between + 0)
+   }
+   # The top level is an object keyed by data type, sorted, each holding its _items.
+   types = 0
+   for (i = 1; i <= kids[root]; i++) {
+    report = child[root, i]; type = ""; items = 0
+    for (j = 1; j <= kids[report]; j++) {
+     if (name_of[report, j] == "_dataType") type = value_of[child[report, j]]
+     if (name_of[report, j] == "_items") items = child[report, j]
+    }
+    if (type == "" || !items || (type in seen)) continue
+    seen[type] = 1; types++; type_name[types] = type; type_items[types] = items
+   }
+   for (i = 2; i <= types; i++)
+    for (j = i; j > 1 && type_name[j] "" < type_name[j - 1] ""; j--) {
+     swap = type_name[j]; type_name[j] = type_name[j - 1]; type_name[j - 1] = swap
+     swap = type_items[j]; type_items[j] = type_items[j - 1]; type_items[j - 1] = swap
+    }
+   printf "{\n"
+   for (i = 1; i <= types; i++) {
+    printf "  %s : ", jstr(type_name[i]); emit(type_items[i], 2)
+    printf "%s\n", (i < types) ? "," : ""
+   }
+   printf "}"
+  }'
+}
+
+# -xml wins over -json, in either order, as on macOS.
+if [ "$xml" = 1 ]; then
+ xml_report
+ exit 0
+fi
+if [ "$json" = 1 ]; then
+ xml_report | plist_json
  exit 0
 fi
 

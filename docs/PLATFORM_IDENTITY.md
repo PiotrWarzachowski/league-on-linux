@@ -270,6 +270,11 @@ and provisioning UDID from IOKit's `IOPlatformExpertDevice` (via `ioreg`), CPU,
 cache and memory from `sysctl`, and the OS version from `sw_vers` and `uname`. It
 keeps no identity of its own, so it reports the same values as IOKit, including any
 override saved by this tool. A field the guest does not provide is left out.
+Every data type prints as text, as `-xml` and as `-json`. `-json` has macOS
+15.5's layout: one object keyed by data type, each holding that type's items,
+keys sorted, two-space indents and no final newline; `-xml` wins when both are
+given. The Riot Client's crash reporter reads `machine_model` from
+`system_profiler SPHardwareDataType -json`.
 `python3 -m unittest tests.test_system_profiler` checks the output with stub
 commands.
 
