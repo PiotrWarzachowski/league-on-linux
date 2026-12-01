@@ -367,6 +367,8 @@ does (measured on the reference Mac, 2026-11-26):
   `/proc/sys/fs/file-nr` (capped at `kern.maxfiles`); `kern.tcsm_available`
   and `kern.tcsm_enable` are 0 and `machdep.virtual_address_size` is 47, as on
   macOS 15.5, which the Riot crash handler and CEF read.
+- The NIS domain is `kern.nisdomainname`, empty as on macOS; Darling listed
+  it as `kern.domainname` with Linux's unset value `(none)`.
 
 ## Guest system view: /dev, mounts, tools and caches
 

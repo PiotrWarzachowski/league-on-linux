@@ -3811,7 +3811,7 @@ index f273989..d3b372f 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..4e16012 100644
+index bd9cdc2..dac7e31 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -3862,7 +3862,7 @@ index bd9cdc2..4e16012 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,6 +64,31 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,17 +64,56 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -3894,7 +3894,12 @@ index bd9cdc2..4e16012 100644
  
  extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
  extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen);
-@@ -57,6 +100,19 @@ const struct known_sysctl sysctls_kern_sysv[] = {
+ extern int strlcpy(char* dst, const char* src, __SIZE_TYPE__ dst_size);
+ extern __SIZE_TYPE__ strlen(const char* str);
++extern int strcmp(const char* a, const char* b);
+ 
+ const struct known_sysctl sysctls_kern_sysv[] = {
+ 	{ .oid = _KERN_SEMMNS, .type = CTLTYPE_INT, .exttype = "I", .name = "semmns", .handler = handle_sysv_semmns },
  	{ .oid = -1 }
  };
  
@@ -3914,7 +3919,16 @@ index bd9cdc2..4e16012 100644
  const struct known_sysctl sysctls_kern[] = {
  	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
  	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
-@@ -76,7 +132,32 @@ const struct known_sysctl sysctls_kern[] = {
+@@ -68,7 +125,7 @@ const struct known_sysctl sysctls_kern[] = {
+ 	{ .oid = KERN_BOOTTIME, .type = CTLTYPE_STRUCT, .exttype = "S,timeval", .name = "boottime", .handler = handle_boottime },
+ 	{ .oid = KERN_OSTYPE, .type = CTLTYPE_STRING, .exttype = "S", .name = "ostype", .handler = handle_ostype },
+ 	{ .oid = KERN_HOSTNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "hostname", .handler = handle_hostname },
+-	{ .oid = KERN_DOMAINNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "domainname", .handler = handle_domainname },
++	{ .oid = KERN_DOMAINNAME, .type = CTLTYPE_STRING, .exttype = "S", .name = "nisdomainname", .handler = handle_domainname },
+ 	{ .oid = KERN_OSRELEASE, .type = CTLTYPE_STRING, .exttype = "S", .name = "osrelease", .handler = handle_osrelease },
+ 	{ .oid = KERN_VERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "version", .handler = handle_version },
+ 	{ .oid = KERN_OSVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osversion", .handler = handle_osversion },
+@@ -76,7 +133,32 @@ const struct known_sysctl sysctls_kern[] = {
  	{ .oid = KERN_USRSTACK64, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "usrstack64", .handler = handle_usrstack64 },
  	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osproductversion", .handler = handle_osproductversion },
  	{ .oid = KERN_OSREV, .type = CTLTYPE_INT, .exttype = "I", .name = "osrevision", .handler = handle_osrevision },
@@ -3947,7 +3961,7 @@ index bd9cdc2..4e16012 100644
  	{ .oid = -1 }
  };
  
-@@ -118,18 +199,15 @@ sysctl_handler(handle_procargs32)
+@@ -118,18 +200,15 @@ sysctl_handler(handle_procargs32)
  	return _sysctl_procargs(name[2], (char*) old, oldlen);
  }
  
@@ -3970,7 +3984,7 @@ index bd9cdc2..4e16012 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +217,23 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +218,23 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -4000,7 +4014,22 @@ index bd9cdc2..4e16012 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -242,32 +325,213 @@ sysctl_handler(handle_domainname)
+@@ -230,7 +314,13 @@ sysctl_handler(handle_domainname)
+ 	int rv = 0;
+ 	
+ 	need_uname();
+-	copyout_string(lu.domainname, (char*) old, oldlen);
++	/* darling-lol: macOS names this key kern.nisdomainname (KERN_DOMAINNAME is
++	 * KERN_NISDOMAINNAME) and leaves it empty without NIS; "(none)" is Linux's
++	 * unset value. */
++	if (strcmp(lu.domainname, "(none)") == 0)
++		copyout_string("", (char*) old, oldlen);
++	else
++		copyout_string(lu.domainname, (char*) old, oldlen);
+ 	
+ 	if (_new && newlen > 0)
+ 	{
+@@ -242,32 +332,213 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -4231,7 +4260,7 @@ index bd9cdc2..4e16012 100644
  	return 0;
  }
  
-@@ -342,3 +606,39 @@ static sysctl_handler(handle_osrevision) {
+@@ -342,3 +613,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }

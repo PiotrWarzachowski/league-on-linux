@@ -117,6 +117,12 @@ class KernSysctlTests(unittest.TestCase):
         self.assertIn('handle_ipc_maxsockbuf) { return copyout_int(8 * 1024 * 1024, old, oldlen); }',
                       self.source)
 
+    def test_nis_domain_name_is_the_macos_key_and_empty(self):
+        self.assertEqual(table_entry(self.source, 'nisdomainname')[:2], ('KERN_DOMAINNAME', 'CTLTYPE_STRING'))
+        self.assertNotIn('.name = "domainname"', self.source)
+        self.assertIn('if (strcmp(lu.domainname, "(none)") == 0)\n\t\tcopyout_string("", (char*) old, oldlen);',
+                      self.source)
+
     def test_osvariant_status_matches_macos_15_5(self):
         self.assertIn('0x70010000f388828aULL', self.source)
         self.assertNotIn('0x70000000f288828aULL', self.source)
