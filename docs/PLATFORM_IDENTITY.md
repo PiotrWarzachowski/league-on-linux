@@ -453,6 +453,19 @@ no devices, volumes or data.
   rtnetlink with their macOS meanings, and `SIOCGIFINFO_IN6` reports
   neighbour-discovery parameters from `/proc/sys/net/ipv6` with macOS
   defaults.
+- Socket options at `IPPROTO_TCP` use macOS's numbers and semantics:
+  `TCP_KEEPALIVE`, `TCP_KEEPINTVL` and `TCP_KEEPCNT` map to Linux's keepalive
+  options with macOS's defaults for 0, `TCP_NOPUSH` to `TCP_CORK`,
+  `TCP_RXT_CONNDROPTIME` to `TCP_USER_TIMEOUT`, and `TCP_CONNECTIONTIMEOUT`
+  limits a blocking connect exactly (a temporary `TCP_USER_TIMEOUT`) and every
+  connect approximately (`TCP_SYNCNT`). `TCP_CONNECTION_INFO` and the private
+  `TCP_INFO` are built from Linux's `TCP_INFO`. Options Linux lacks are
+  validated as macOS validates them and read back.
+- Interface requests in group `'i'` that `ifconfig` makes (metric,
+  capabilities, extended flags, type, link quality, state, link parameters and
+  so on) are answered with what macOS 15.5 reports for an interface of the
+  same kind. No macOS request number is passed to Linux: an unknown interface
+  is `ENXIO` and an unknown request `EOPNOTSUPP`, as xnu's `ifioctl` answers.
 - Network interfaces have macOS names. `getifaddrs`,
   `if_nametoindex`/`if_indextoname`, `NET_RT_IFLIST`/`NET_RT_IFLIST2`,
   `SIOCGIFCONF`, the interface ioctls that take a name, the routing socket's

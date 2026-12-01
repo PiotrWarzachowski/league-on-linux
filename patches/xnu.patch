@@ -29,7 +29,7 @@ index e14e7ea..024981b 100644
  #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
  make_fat(system_kernel)
 diff --git a/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
-index 5b2e765..6ebf5af 100644
+index 5b2e765..0df4484 100644
 --- a/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 +++ b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 @@ -6,13 +6,12 @@ enable_language(ASM)
@@ -68,16 +68,25 @@ index 5b2e765..6ebf5af 100644
  	src/linux_premigration/elfcalls_wrapper.c
  	src/linux_premigration/linux-syscall.S
  	src/linux_premigration/vchroot_userspace.c
-@@ -108,6 +109,8 @@ set(xnu_syscall_bsd_sources
+@@ -96,6 +97,7 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/helper/ioctl/termios.c
+ 	src/xnu_syscall/bsd/helper/ioctl/filio.c
+ 	src/xnu_syscall/bsd/helper/ioctl/socket.c
++	src/xnu_syscall/bsd/helper/ioctl/ifinfo.c
+ 	src/xnu_syscall/bsd/helper/misc/common_at.c
+ 	src/xnu_syscall/bsd/helper/misc/readline.c
+ 	src/xnu_syscall/bsd/helper/misc/fdpath.c
+@@ -108,6 +110,9 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
  	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
  	src/xnu_syscall/bsd/helper/network/duct.c
 +	src/xnu_syscall/bsd/helper/network/route.c
 +	src/xnu_syscall/bsd/helper/network/nosigpipe.c
++	src/xnu_syscall/bsd/helper/network/tcpopt.c
  
  	src/xnu_syscall/bsd/impl/audit/audit_addr.c
  	src/xnu_syscall/bsd/impl/audit/audit_session_join.c
-@@ -134,6 +137,7 @@ set(xnu_syscall_bsd_sources
+@@ -134,6 +139,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c
  	src/xnu_syscall/bsd/impl/guarded/guarded_kqueue_np.c
  	src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c
@@ -85,7 +94,7 @@ index 5b2e765..6ebf5af 100644
  	src/xnu_syscall/bsd/impl/hfs/stub.c
  	src/xnu_syscall/bsd/impl/ioctl/ioctl.c
  	src/xnu_syscall/bsd/impl/kqueue/kevent.c
-@@ -144,6 +148,7 @@ set(xnu_syscall_bsd_sources
+@@ -144,6 +150,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/clonefile.c
  	src/xnu_syscall/bsd/impl/misc/csops.c
  	src/xnu_syscall/bsd/impl/misc/csrctl.c
@@ -93,7 +102,7 @@ index 5b2e765..6ebf5af 100644
  	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
  	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
  	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
-@@ -153,7 +158,10 @@ set(xnu_syscall_bsd_sources
+@@ -153,7 +160,10 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/getrlimit.c
  	src/xnu_syscall/bsd/impl/misc/getrusage.c
  	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
@@ -104,7 +113,7 @@ index 5b2e765..6ebf5af 100644
  	src/xnu_syscall/bsd/impl/misc/ptrace.c
  	src/xnu_syscall/bsd/impl/misc/reboot.c
  	src/xnu_syscall/bsd/impl/misc/setlogin.c
-@@ -162,6 +170,7 @@ set(xnu_syscall_bsd_sources
+@@ -162,6 +172,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/syscall.c
  	src/xnu_syscall/bsd/impl/misc/sysctl.c
  	src/xnu_syscall/bsd/impl/misc/thread_selfid.c
@@ -112,7 +121,7 @@ index 5b2e765..6ebf5af 100644
  	src/xnu_syscall/bsd/impl/mman/madvise.c
  	src/xnu_syscall/bsd/impl/mman/mman.c
  	src/xnu_syscall/bsd/impl/mman/msync.c
-@@ -169,6 +178,7 @@ set(xnu_syscall_bsd_sources
+@@ -169,6 +180,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/network/accept.c
  	src/xnu_syscall/bsd/impl/network/bind.c
  	src/xnu_syscall/bsd/impl/network/connect.c
@@ -120,7 +129,7 @@ index 5b2e765..6ebf5af 100644
  	src/xnu_syscall/bsd/impl/network/getpeername.c
  	src/xnu_syscall/bsd/impl/network/getsockname.c
  	src/xnu_syscall/bsd/impl/network/getsockopt.c
-@@ -359,6 +369,11 @@ set(emulation_sources
+@@ -359,6 +371,11 @@ set(emulation_sources
  	${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c
  )
  
@@ -16182,15 +16191,17 @@ index c9e80e8..46c8d31 100644
  int sfamily_linux_to_bsd(int family);
  int sfamily_bsd_to_linux(int family);
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h
-index b493faf..97dd07d 100644
+index b493faf..1824527 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h
-@@ -4,5 +4,7 @@
+@@ -4,5 +4,9 @@
  #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
  
  int handle_socket(int fd, unsigned int cmd, void* arg, int* retval);
 +// darling-lol: SIOCGIFAFLAG_IN6, SIOCGIFALIFETIME_IN6 and SIOCGIFINFO_IN6
 +int handle_socket_in6(int fd, unsigned int cmd, void* arg, int* retval);
++// darling-lol: the other interface requests (group 'i'), as macOS answers them (ifinfo.c)
++int handle_socket_ifinfo(int fd, unsigned int cmd, void* arg, int* retval);
  
  #endif // EMU_SOCKET_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/nosigpipe.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/nosigpipe.h
@@ -16282,10 +16293,10 @@ index 19138b4..e04fda4 100644
  	return oflags;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c b/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
-index 36b559b..e5f75db 100644
+index 36b559b..415cd99 100644
 --- a/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
 +++ b/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
-@@ -78,7 +78,9 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+@@ -78,27 +78,20 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
  			case BSD_SO_LINGER_SEC:
  				*optname = LINUX_SO_LINGER; break;
  			case BSD_SO_NOSIGNAL:
@@ -16296,6 +16307,31 @@ index 36b559b..e5f75db 100644
  			default:
  				return -EINVAL;
  		}
+ 	}
+ 	else if (*level == XNU_IPPROTO_TCP)
+ 	{
+-		switch (*optname)
+-		{
+-			case BSD_TCP_NODELAY:
+-			case BSD_TCP_MAXSEG:
+-				break;
+-			case BSD_TCP_KEEPALIVE:
+-				*optname = LINUX_TCP_KEEPIDLE; break;
+-			case BSD_TCP_KEEPINTVL:
+-				*optname = LINUX_TCP_KEEPINTVL; break;
+-			case BSD_TCP_KEEPCNT:
+-				*optname = LINUX_TCP_KEEPCNT; break;
+-			default:
+-				return -ENOTSUP;
+-		}
++		// darling-lol: never reached from sys_setsockopt or sys_getsockopt, which
++		// answer IPPROTO_TCP as macOS does (helper/network/tcpopt.c): the macOS and
++		// Linux numbers differ (0x10 is TCP_KEEPALIVE on macOS, 0x20 a connection
++		// timeout), and macOS knows options Linux has not.
++		return -ENOPROTOOPT;
+ 	}
+ 	else if (*level == XNU_IPPROTO_IP)
+ 	{
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/nosigpipe.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/nosigpipe.c
 new file mode 100644
 index 0000000..1e18f15
@@ -16494,17 +16530,19 @@ index 0000000..1e18f15
 +	return nosigpipe_result(fd, LINUX_SYSCALL(__NR_sendmsg, fd, &msg, LINUX_MSG_NOSIGNAL));
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
-index cbfba07..a0128c1 100644
+index cbfba07..5f0a196 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
-@@ -17,6 +17,7 @@
+@@ -17,7 +17,9 @@
  long sys_ioctl(int fd, int cmd, void* arg)
  {
  	IOCTL_STEP(handle_filio(fd, cmd, arg, &retval));
 +	IOCTL_STEP(handle_socket_in6(fd, cmd, arg, &retval));
  	IOCTL_STEP(handle_socket(fd, cmd, arg, &retval));
++	IOCTL_STEP(handle_socket_ifinfo(fd, cmd, arg, &retval));
  	IOCTL_STEP(handle_termios(fd, cmd, arg, &retval));
  	
+ run_ioctl:
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c
 new file mode 100644
 index 0000000..90fe753
@@ -16836,14 +16874,15 @@ index 0000000..90fe753
 +	return sys_disconnectx_nocancel(fd, associd, connid);
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
-index 941c0e6..341f7fe 100644
+index 941c0e6..c4a41fe 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
-@@ -7,11 +7,16 @@
+@@ -7,11 +7,20 @@
  #include <darling/emulation/conversion/network/getsockopt.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/tcpopt.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
  
  long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
@@ -16853,6 +16892,9 @@ index 941c0e6..341f7fe 100644
 +	// darling-lol: the SO_NOSIGPIPE setsockopt kept (helper/network/nosigpipe.c)
 +	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGNAL)
 +		return darling_nosigpipe_getsockopt(fd, optval, optlen);
++	// darling-lol: macOS's TCP options are not Linux's (helper/network/tcpopt.c)
++	if (level == XNU_IPPROTO_TCP)
++		return darling_tcpopt_getsockopt(fd, optname, optval, optlen);
  	
  	linux_level = level;
  	linux_optname = optname;
@@ -16901,18 +16943,19 @@ index 820a7eb..22dfd78 100644
  #ifdef __NR_socketcall
  	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO,
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
-index 6070082..bc0a654 100644
+index 6070082..928a35d 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,8 @@
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/tcpopt.h>
  
  #define LINGER_TICKS_PER_SEC	100 // Is this the right number of ticks per sec?
  
-@@ -17,6 +18,10 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
+@@ -17,6 +19,13 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
  {
  	int ret, linux_level, linux_optname;
  	char buf[100];
@@ -16920,6 +16963,9 @@ index 6070082..bc0a654 100644
 +	// darling-lol: Linux has no SO_NOSIGPIPE; it is kept here (helper/network/nosigpipe.c)
 +	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGNAL)
 +		return darling_nosigpipe_setsockopt(fd, optval, optlen);
++	// darling-lol: macOS's TCP options are not Linux's (helper/network/tcpopt.c)
++	if (level == XNU_IPPROTO_TCP)
++		return darling_tcpopt_setsockopt(fd, optname, optval, optlen);
  	
  	linux_level = level;
  	linux_optname = optname;
@@ -17021,3 +17067,1412 @@ index 247e992..6fae53d 100644
  	ret = LINUX_SYSCALL3(__NR_writev, fd, iovp, len);
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
+diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h b/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
+index dec8be6..2288e74 100644
+--- a/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
++++ b/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
+@@ -75,15 +75,41 @@ enum
+ 	LINUX_TCP_KEEPIDLE,
+ 	LINUX_TCP_KEEPINTVL,
+ 	LINUX_TCP_KEEPCNT,
++	// darling-lol: the others helper/network/tcpopt.c uses (<linux/tcp.h>)
++	LINUX_TCP_SYNCNT,
++	LINUX_TCP_INFO = 11,
++	LINUX_TCP_USER_TIMEOUT = 18,
++	LINUX_TCP_FASTOPEN = 23,
++	LINUX_TCP_NOTSENT_LOWAT = 25,
+ };
+ 
++// darling-lol: every IPPROTO_TCP option macOS 15.5 knows (bsd/netinet/tcp.h and
++// tcp_private.h); they are answered by helper/network/tcpopt.c, not converted here.
+ enum
+ {
+ 	BSD_TCP_NODELAY = 1,
+ 	BSD_TCP_MAXSEG,
++	BSD_TCP_NOPUSH = 0x04,
++	BSD_TCP_NOOPT = 0x08,
+ 	BSD_TCP_KEEPALIVE = 0x10,
++	BSD_TCP_CONNECTIONTIMEOUT = 0x20,
++	BSD_TCP_PERSIST_TIMEOUT = 0x40,
++	BSD_TCP_RXT_CONNDROPTIME = 0x80,
++	BSD_TCP_RXT_FINDROP = 0x100,
+ 	BSD_TCP_KEEPINTVL = 0x101,
+ 	BSD_TCP_KEEPCNT,
++	BSD_TCP_SENDMOREACKS,
++	BSD_TCP_ENABLE_ECN,
++	BSD_TCP_FASTOPEN,
++	BSD_TCP_CONNECTION_INFO,
++	BSD_TCP_INFO = 0x200,
++	BSD_TCP_NOTSENT_LOWAT = 0x201,
++	BSD_TCP_ADAPTIVE_READ_TIMEOUT = 0x205,
++	BSD_TCP_ADAPTIVE_WRITE_TIMEOUT = 0x207,
++	BSD_TCP_NOTIMEWAIT = 0x208,
++	BSD_TCP_DISABLE_BLACKHOLE_DETECTION = 0x209,
++	BSD_TCP_ECN_MODE = 0x210,
++	BSD_TCP_RXT_MINIMUM_TIMEOUT = 0x215,
+ };
+ 
+ enum
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/tcpopt.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/tcpopt.h
+new file mode 100644
+index 0000000..f07c3ac
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/tcpopt.h
+@@ -0,0 +1,24 @@
++#ifndef NETWORK_TCPOPT_H
++#define NETWORK_TCPOPT_H
++
++// darling-lol: setsockopt/getsockopt at IPPROTO_TCP as macOS answers them (see tcpopt.c)
++
++// Set once a socket got TCP_CONNECTIONTIMEOUT; until then connect looks at nothing.
++extern int darling_tcpopt_connect_used;
++
++long darling_tcpopt_setsockopt(int fd, int optname, const void* optval, int optlen);
++long darling_tcpopt_getsockopt(int fd, int optname, void* optval, int* optlen);
++
++// connect: a blocking connect on a socket with TCP_CONNECTIONTIMEOUT gives up after
++// that many seconds. begin returns 1 when it armed the limit, which end then lifts
++// (saved is what end needs).
++int darling_tcpopt_connect_begin(int fd, int* saved);
++void darling_tcpopt_connect_end(int fd, int saved);
++
++static inline int darling_tcpopt_connect_armed(int fd, int* saved)
++{
++	return __atomic_load_n(&darling_tcpopt_connect_used, __ATOMIC_RELAXED)
++		&& darling_tcpopt_connect_begin(fd, saved);
++}
++
++#endif // NETWORK_TCPOPT_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/ifinfo.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/ifinfo.c
+new file mode 100644
+index 0000000..f5353b8
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/ifinfo.c
+@@ -0,0 +1,493 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/ioctl/socket.h>
++
++#include <sys/errno.h>
++#include <sys/ioccom.h>
++#include <sys/socket.h>
++#include <net/if.h>
++#include <net/if_types.h>
++#include <stddef.h>
++#include <netinet/in.h>
++#include <netinet6/in6_var.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++
++/* darling-lol: the other interface requests (group 'i') on a socket. macOS's ifconfig
++ * asks, for every interface, SIOCGIFMETRIC, SIOCGIFCONSTRAINED, SIOCGIFCAP, the tunnel,
++ * VLAN, bond, bridge and 6LoWPAN configuration, SIOCGIFSTATUS, the CLAT46 address and
++ * the NAT64 prefixes, and with -v the extended flags, type, link quality, state, link
++ * parameters, description and the rest. Darling passed these macOS numbers to Linux,
++ * where they mean nothing or something else, and printed "Passing thru unhandled
++ * ioctl" for each.
++ *
++ * The read-only ones are answered as macOS 15.5 answers them for an interface of the
++ * same kind (measured on the reference Mac for lo0, en0 (Wi-Fi), wired Ethernet ports,
++ * bridge0, utun0, gif0 and stf0): lo0 has options RXCSUM,TXCSUM,TXSTATUS,SW_TIMESTAMP,
++ * link quality 100 and no device MTU; en interfaces are Wi-Fi (Linux "wireless") or
++ * wired Ethernet with the FQ_CODEL scheduler, link quality 100 while running (-2, off,
++ * otherwise); the generation id is the interface index. Nothing reports a delegate,
++ * description, log level, throttling, low power or constrained mode. There are no
++ * network agents, CLAT46 addresses or NAT64 prefixes (ENOENT, which ifconfig does not
++ * print), and probing connectivity is EPERM, as for an unprivileged process.
++ *
++ * Every other request names an interface in its first IFNAMSIZ bytes, as ifioctl
++ * reads it: a name no interface has is ENXIO (as is a request that copies nothing
++ * in), and one that exists EOPNOTSUPP, what macOS's protocols and drivers answer for a
++ * request they do not know (the tunnel, VLAN, bond, bridge, 6LoWPAN and status
++ * queries on the interfaces above, and the ones that set something). A descriptor
++ * that is not a socket is ENOTTY. Interfaces are named as the guest knows them
++ * (helper/network/route.c, "interface names"). Only the LP64 layouts are known: a
++ * 32-bit caller's link parameters, agent ids and driver requests are EOPNOTSUPP. */
++
++#define LOLIFI_SOL_SOCKET 1
++#define LOLIFI_SO_DOMAIN 39
++#define LOLIFI_ENOTSOCK 88
++#define LOLIFI_SIOCGIFFLAGS 0x8913
++#define LOLIFI_SIOCGIFMTU 0x8921
++#define LOLIFI_IFF_RUNNING 0x40
++#define LOLIFI_O_RDONLY_DIRECTORY 0200000
++
++struct lolifi_ifreq {
++	char name[IFNAMSIZ];
++	union {
++		unsigned char bytes[16];
++		int value;
++		unsigned int words[4];
++		unsigned long long wide;
++	};
++};
++
++// sockio_private.h's requests and if_private.h's layouts (macOS 15.5, LP64)
++struct lolifi_descreq {
++	char name[IFNAMSIZ];
++	unsigned int length;
++	unsigned char desc[128];
++};
++struct lolifi_throttlereq {
++	char name[IFNAMSIZ];
++	unsigned int level;
++};
++struct lolifi_linkparamsreq {
++	char name[IFNAMSIZ];
++	unsigned int flags, sched;
++	unsigned char rest[240 - IFNAMSIZ - 8];
++};
++struct lolifi_clat46req {
++	char name[IFNAMSIZ];
++	unsigned char rest[20];
++};
++struct lolifi_nat64req {
++	char name[IFNAMSIZ];
++	unsigned char rest[80];
++};
++
++_Static_assert(sizeof(struct lolifi_ifreq) == 32 && sizeof(struct ifreq) == 32, "ifreq layout");
++_Static_assert(sizeof(struct lolifi_descreq) == 148, "if_descreq layout");
++_Static_assert(sizeof(struct lolifi_throttlereq) == 20, "if_throttlereq layout");
++_Static_assert(sizeof(struct lolifi_linkparamsreq) == 240, "if_linkparamsreq layout");
++_Static_assert(sizeof(struct lolifi_clat46req) == 36, "if_clat46req layout");
++_Static_assert(sizeof(struct lolifi_nat64req) == 96, "if_nat64req layout");
++
++#define LOLIFI_IFREQ(n) _IOWR('i', n, struct lolifi_ifreq)
++#define LOLIFI_SIOCGIFPHYS LOLIFI_IFREQ(53)
++#define LOLIFI_SIOCGIFPSRCADDR LOLIFI_IFREQ(63)
++#define LOLIFI_SIOCGIFPDSTADDR LOLIFI_IFREQ(64)
++#define LOLIFI_SIOCGIFDEVMTU LOLIFI_IFREQ(68)
++#define LOLIFI_SIOCGIFCAP LOLIFI_IFREQ(91)
++#define LOLIFI_SIOCGLINKHEURISTICS LOLIFI_IFREQ(93)
++#define LOLIFI_SIOCGPOINTOPOINTMDNS LOLIFI_IFREQ(95)
++#define LOLIFI_SIOCGIFWAKEFLAGS LOLIFI_IFREQ(136)
++#define LOLIFI_SIOCGIFGETRTREFCNT LOLIFI_IFREQ(137)
++#define LOLIFI_SIOCGIFLINKQUALITYMETRIC LOLIFI_IFREQ(138)
++#define LOLIFI_SIOCGIFOPPORTUNISTIC LOLIFI_IFREQ(140)
++#define LOLIFI_SIOCGIFEFLAGS LOLIFI_IFREQ(142)
++#define LOLIFI_SIOCGIFLOG LOLIFI_IFREQ(156)
++#define LOLIFI_SIOCGIFDELEGATE LOLIFI_IFREQ(157)
++#define LOLIFI_SIOCGIFTYPE LOLIFI_IFREQ(159)
++#define LOLIFI_SIOCGIFEXPENSIVE LOLIFI_IFREQ(160)
++#define LOLIFI_SIOCGIF2KCL LOLIFI_IFREQ(162)
++#define LOLIFI_SIOCGSTARTDELAY LOLIFI_IFREQ(164)
++#define LOLIFI_SIOCGIFAGENTIDS LOLIFI_IFREQ(167) // struct if_agentidsreq64: same size
++#define LOLIFI_SIOCGIFINTERFACESTATE LOLIFI_IFREQ(170)
++#define LOLIFI_SIOCGIFPROBECONNECTIVITY LOLIFI_IFREQ(172)
++#define LOLIFI_SIOCGIFFUNCTIONALTYPE LOLIFI_IFREQ(173)
++#define LOLIFI_SIOCGECNMODE LOLIFI_IFREQ(176)
++#define LOLIFI_SIOCGQOSMARKINGMODE LOLIFI_IFREQ(182)
++#define LOLIFI_SIOCGQOSMARKINGENABLED LOLIFI_IFREQ(183)
++#define LOLIFI_SIOCGIFTIMESTAMPENABLED LOLIFI_IFREQ(186)
++#define LOLIFI_SIOCGIFLOWINTERNET LOLIFI_IFREQ(192)
++#define LOLIFI_SIOCGIFLOWPOWER LOLIFI_IFREQ(199)
++#define LOLIFI_SIOCGIFMPKLOG LOLIFI_IFREQ(202)
++#define LOLIFI_SIOCGIFCONSTRAINED LOLIFI_IFREQ(204)
++#define LOLIFI_SIOCGIFXFLAGS LOLIFI_IFREQ(206)
++#define LOLIFI_SIOCGIFNOACKPRIO LOLIFI_IFREQ(207)
++#define LOLIFI_SIOCGETROUTERMODE LOLIFI_IFREQ(209)
++#define LOLIFI_SIOCGIFNOTRAFFICSHAPING LOLIFI_IFREQ(216)
++#define LOLIFI_SIOCGIFGENERATIONID LOLIFI_IFREQ(217)
++#define LOLIFI_SIOCGIFULTRACONSTRAINED LOLIFI_IFREQ(218)
++#define LOLIFI_SIOCGIFDIRECTLINK LOLIFI_IFREQ(222)
++#define LOLIFI_SIOCGIFDELAYWAKEPKTEVENT LOLIFI_IFREQ(224)
++#define LOLIFI_SIOCGIFDISABLEINPUT LOLIFI_IFREQ(225)
++#define LOLIFI_SIOCGIFCONGESTEDLINK LOLIFI_IFREQ(226)
++#define LOLIFI_SIOCGIFMETRIC LOLIFI_IFREQ(23)
++#define LOLIFI_SIOCGETROUTERMODE_IN6 _IOWR('i', 137, struct in6_ifreq)
++#define LOLIFI_SIOCGIFDESC _IOWR('i', 144, struct lolifi_descreq)
++#define LOLIFI_SIOCGIFLINKPARAMS _IOWR('i', 146, struct lolifi_linkparamsreq)
++#define LOLIFI_SIOCGIFTHROTTLE _IOWR('i', 149, struct lolifi_throttlereq)
++#define LOLIFI_SIOCGIFNAT64PREFIX _IOWR('i', 193, struct lolifi_nat64req)
++#define LOLIFI_SIOCGIFCLAT46ADDR _IOWR('i', 201, struct lolifi_clat46req)
++
++// if_private.h, if_var_private.h
++#define LOLIFI_FUNCTIONAL_UNKNOWN 0
++#define LOLIFI_FUNCTIONAL_LOOPBACK 1
++#define LOLIFI_FUNCTIONAL_WIRED 2
++#define LOLIFI_FUNCTIONAL_WIFI_INFRA 3
++#define LOLIFI_SUBFAMILY_WIFI 3
++#define LOLIFI_SUBFAMILY_VMNET 9
++#define LOLIFI_LQM_OFF (-2)
++#define LOLIFI_LQM_UNKNOWN (-1)
++#define LOLIFI_LQM_GOOD 100
++#define LOLIFI_STATE_LQM_VALID 0x2
++#define LOLIFI_STATE_AVAILABILITY_VALID 0x4
++#define LOLIFI_LPRF_DRVMANAGED 0x2
++#define LOLIFI_PKTSCHEDT_FQ_CODEL 7
++#define LOLIFI_ECN_ENABLE 1
++#define LOLIFI_ECN_DISABLE 2
++
++// What macOS 15.5 reports for an interface of each kind (the Mac's lo0, en0, a wired
++// port, bridge0, utun0, gif0, stf0; PPP, bonds, VLANs and vmenet follow the closest).
++struct lolifi_kind {
++	unsigned int eflags, xflags, cap;
++	unsigned char type, family, subfamily, functional;
++	signed char lqm; // while running; LOLIFI_LQM_UNKNOWN: no LQM state
++	unsigned char qos, noack, wake, ecn, throttle, devmtu, linkparams;
++};
++
++static const struct lolifi_kind lolifi_lo =
++	{ 0x12000000, 0x4, 0x1203, IFT_LOOP, 1, 0, LOLIFI_FUNCTIONAL_LOOPBACK, LOLIFI_LQM_GOOD, 0, 0, 0, LOLIFI_ECN_DISABLE, 0, 0, 0 };
++static const struct lolifi_kind lolifi_wifi =
++	{ 0x45200890, 0x1, 0x6460, IFT_ETHER, 2, LOLIFI_SUBFAMILY_WIFI, LOLIFI_FUNCTIONAL_WIFI_INFRA, LOLIFI_LQM_GOOD, 1, 1, 1, LOLIFI_ECN_ENABLE, 1, 1, 1 };
++static const struct lolifi_kind lolifi_wired =
++	{ 0x41000080, 0, 0x460, IFT_ETHER, 2, 0, LOLIFI_FUNCTIONAL_WIRED, LOLIFI_LQM_GOOD, 1, 0, 0, LOLIFI_ECN_ENABLE, 1, 1, 1 };
++static const struct lolifi_kind lolifi_vmenet =
++	{ 0x41000080, 0, 0x460, IFT_ETHER, 2, LOLIFI_SUBFAMILY_VMNET, LOLIFI_FUNCTIONAL_WIRED, LOLIFI_LQM_GOOD, 1, 0, 0, LOLIFI_ECN_ENABLE, 1, 1, 1 };
++static const struct lolifi_kind lolifi_bridge =
++	{ 0x41010000, 0, 0x63, IFT_BRIDGE, 2, 0, LOLIFI_FUNCTIONAL_WIRED, LOLIFI_LQM_UNKNOWN, 1, 0, 0, LOLIFI_ECN_ENABLE, 0, 0, 0 };
++static const struct lolifi_kind lolifi_bond =
++	{ 0x41010000, 0, 0, IFT_IEEE8023ADLAG, 14, 0, LOLIFI_FUNCTIONAL_WIRED, LOLIFI_LQM_UNKNOWN, 1, 0, 0, LOLIFI_ECN_ENABLE, 0, 0, 0 };
++static const struct lolifi_kind lolifi_vlan =
++	{ 0x41010000, 0, 0, IFT_L2VLAN, 5, 0, LOLIFI_FUNCTIONAL_WIRED, LOLIFI_LQM_UNKNOWN, 1, 0, 0, LOLIFI_ECN_ENABLE, 0, 0, 0 };
++static const struct lolifi_kind lolifi_utun =
++	{ 0x1002080, 0x4, 0, IFT_OTHER, 17, 0, LOLIFI_FUNCTIONAL_UNKNOWN, LOLIFI_LQM_UNKNOWN, 0, 0, 0, LOLIFI_ECN_ENABLE, 1, 0, 1 };
++static const struct lolifi_kind lolifi_gif =
++	{ 0x1000000, 0, 0, IFT_GIF, 10, 0, LOLIFI_FUNCTIONAL_UNKNOWN, LOLIFI_LQM_UNKNOWN, 0, 0, 0, LOLIFI_ECN_ENABLE, 0, 0, 0 };
++static const struct lolifi_kind lolifi_stf =
++	{ 0x1000000, 0, 0, IFT_STF, 12, 0, LOLIFI_FUNCTIONAL_UNKNOWN, LOLIFI_LQM_UNKNOWN, 0, 0, 0, LOLIFI_ECN_ENABLE, 0, 0, 0 };
++static const struct lolifi_kind lolifi_ppp =
++	{ 0x1000000, 0, 0, IFT_PPP, 6, 0, LOLIFI_FUNCTIONAL_UNKNOWN, LOLIFI_LQM_UNKNOWN, 0, 0, 0, LOLIFI_ECN_ENABLE, 0, 0, 0 };
++
++struct lolifi_interface {
++	const struct lolifi_kind* kind;
++	int index, running;
++	unsigned int mtu;
++};
++
++static int lolifi_same(const char* a, const char* b)
++{
++	int i;
++	for (i = 0; i < IFNAMSIZ; i++)
++	{
++		if (a[i] != b[i])
++			return 0;
++		if (a[i] == '\0')
++			return 1;
++	}
++	return 1;
++}
++
++// Linux reports a wireless interface in sysfs (and names it wl*)
++static int lolifi_wireless(const char* linux_name)
++{
++	char path[64] = "/sys/class/net/";
++	int at = 15, i;
++	long fd;
++
++	if (linux_name[0] == 'w' && linux_name[1] == 'l')
++		return 1;
++	for (i = 0; linux_name[i] != '\0' && i < DARLING_IFNAMSIZ && at < (int) sizeof(path) - 10; i++)
++		path[at++] = linux_name[i];
++	for (i = 0; "/wireless"[i] != '\0'; i++)
++		path[at++] = "/wireless"[i];
++	path[at] = '\0';
++#ifdef __NR_open
++	fd = LINUX_SYSCALL(__NR_open, path, LOLIFI_O_RDONLY_DIRECTORY, 0);
++#else
++	fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, path, LOLIFI_O_RDONLY_DIRECTORY, 0);
++#endif
++	if (fd < 0)
++		return 0;
++	LINUX_SYSCALL(__NR_close, fd);
++	return 1;
++}
++
++static const struct lolifi_kind* lolifi_kind_of(int kind, const char* linux_name)
++{
++	switch (kind)
++	{
++		case DARLING_IF_LO: return &lolifi_lo;
++		case DARLING_IF_EN: return lolifi_wireless(linux_name) ? &lolifi_wifi : &lolifi_wired;
++		case DARLING_IF_BRIDGE: return &lolifi_bridge;
++		case DARLING_IF_GIF: return &lolifi_gif;
++		case DARLING_IF_STF: return &lolifi_stf;
++		case DARLING_IF_PPP: return &lolifi_ppp;
++		case DARLING_IF_BOND: return &lolifi_bond;
++		case DARLING_IF_VLAN: return &lolifi_vlan;
++		case DARLING_IF_VMENET: return &lolifi_vmenet;
++	}
++	return &lolifi_utun;
++}
++
++/* The interface the guest calls name (IFNAMSIZ bytes): 0, or -ENXIO. Without a full
++ * map (a failed dump) the name is Linux's, and Linux says whether it exists. */
++static int lolifi_find(int fd, const char* name, struct lolifi_interface* out)
++{
++	struct darling_ifmap map;
++	char linux_name[DARLING_IFNAMSIZ];
++	struct { char name[IFNAMSIZ]; union { short flags; int mtu; char pad[24]; }; } lifr;
++	int i;
++
++	darling_ifmap_load(&map, NULL);
++	for (i = 0; i < map.count; i++)
++	{
++		const struct darling_ifmap_entry* e = &map.entries[i];
++		if (!lolifi_same(e->name, name))
++			continue;
++		out->kind = lolifi_kind_of(e->kind, e->linux_name);
++		out->index = e->index;
++		out->running = (e->flags & LOLIFI_IFF_RUNNING) != 0;
++		out->mtu = e->mtu;
++		return 0;
++	}
++	if (darling_ifmap_linux(&map, name, linux_name) != 0)
++		return -ENXIO;
++
++	for (i = 0; i < (int) sizeof(lifr); i++)
++		((char*) &lifr)[i] = 0;
++	for (i = 0; i < IFNAMSIZ - 1 && linux_name[i] != '\0'; i++)
++		lifr.name[i] = linux_name[i];
++	if (__real_ioctl(fd, LOLIFI_SIOCGIFFLAGS, &lifr) < 0)
++		return -ENXIO;
++	out->kind = (lifr.flags & 0x8 /* IFF_LOOPBACK */) ? &lolifi_lo : &lolifi_utun;
++	out->index = 0;
++	out->running = (lifr.flags & LOLIFI_IFF_RUNNING) != 0;
++	out->mtu = (__real_ioctl(fd, LOLIFI_SIOCGIFMTU, &lifr) == 0) ? (unsigned int) lifr.mtu : 0;
++	return 0;
++}
++
++static void lolifi_zero(void* p, unsigned long length)
++{
++	unsigned long i;
++	for (i = 0; i < length; i++)
++		((unsigned char*) p)[i] = 0;
++}
++
++static int lolifi_lqm(const struct lolifi_interface* ifp)
++{
++	if (ifp->kind->lqm == LOLIFI_LQM_UNKNOWN || ifp->running || ifp->kind == &lolifi_lo)
++		return ifp->kind->lqm;
++	return LOLIFI_LQM_OFF;
++}
++
++/* A request answered with a struct ifreq: 0, a negative errno, or 1 when cmd is none. */
++static int lolifi_ifreq(unsigned int cmd, const struct lolifi_interface* ifp, struct lolifi_ifreq* ifr)
++{
++	const struct lolifi_kind* k = ifp->kind;
++
++	switch (cmd)
++	{
++		case LOLIFI_SIOCGIFAGENTIDS:
++			ifr->words[0] = 0; // no network agents; the list pointer stays as given
++			return 0;
++		case LOLIFI_SIOCGIFPROBECONNECTIVITY:
++		case LOLIFI_SIOCGIFDIRECTLINK:
++			return -EPERM;
++		case LOLIFI_SIOCGIFPSRCADDR:
++		case LOLIFI_SIOCGIFPDSTADDR:
++			// a gif tunnel without addresses; no other interface is a gif tunnel
++			return (k == &lolifi_gif) ? -EADDRNOTAVAIL : -EOPNOTSUPP;
++		case LOLIFI_SIOCGIFDEVMTU:
++			if (!k->devmtu)
++				return -EOPNOTSUPP;
++			break;
++		case LOLIFI_SIOCGIFOPPORTUNISTIC:
++			if (!k->throttle)
++				return -ENXIO;
++			break;
++		case LOLIFI_SIOCGIFMETRIC: case LOLIFI_SIOCGIFCONSTRAINED: case LOLIFI_SIOCGIFEFLAGS:
++		case LOLIFI_SIOCGIFXFLAGS: case LOLIFI_SIOCGIFCAP: case LOLIFI_SIOCGIFGENERATIONID:
++		case LOLIFI_SIOCGIFTYPE: case LOLIFI_SIOCGIFFUNCTIONALTYPE: case LOLIFI_SIOCGIFLINKQUALITYMETRIC:
++		case LOLIFI_SIOCGIFINTERFACESTATE: case LOLIFI_SIOCGIFLOG: case LOLIFI_SIOCGIFDELEGATE:
++		case LOLIFI_SIOCGSTARTDELAY: case LOLIFI_SIOCGIFTIMESTAMPENABLED: case LOLIFI_SIOCGQOSMARKINGENABLED:
++		case LOLIFI_SIOCGQOSMARKINGMODE: case LOLIFI_SIOCGIFLOWPOWER: case LOLIFI_SIOCGIFMPKLOG:
++		case LOLIFI_SIOCGIFLOWINTERNET: case LOLIFI_SIOCGIFEXPENSIVE: case LOLIFI_SIOCGIF2KCL:
++		case LOLIFI_SIOCGIFULTRACONSTRAINED: case LOLIFI_SIOCGIFNOACKPRIO: case LOLIFI_SIOCGIFNOTRAFFICSHAPING:
++		case LOLIFI_SIOCGIFCONGESTEDLINK: case LOLIFI_SIOCGIFDISABLEINPUT: case LOLIFI_SIOCGIFWAKEFLAGS:
++		case LOLIFI_SIOCGIFGETRTREFCNT: case LOLIFI_SIOCGIFPHYS: case LOLIFI_SIOCGECNMODE:
++		case LOLIFI_SIOCGIFDELAYWAKEPKTEVENT: case LOLIFI_SIOCGETROUTERMODE: case LOLIFI_SIOCGLINKHEURISTICS:
++		case LOLIFI_SIOCGPOINTOPOINTMDNS:
++			break;
++		default:
++			return 1;
++	}
++
++	lolifi_zero(ifr->bytes, sizeof(ifr->bytes));
++	switch (cmd)
++	{
++		case LOLIFI_SIOCGIFEFLAGS:
++			ifr->wide = k->eflags;
++			break;
++		case LOLIFI_SIOCGIFXFLAGS:
++			ifr->wide = k->xflags;
++			break;
++		case LOLIFI_SIOCGIFCAP:
++			ifr->words[0] = ifr->words[1] = k->cap; // requested, current
++			break;
++		case LOLIFI_SIOCGIFDEVMTU:
++			// struct ifdevmtu: current, min, max
++			ifr->words[0] = ifp->mtu;
++			ifr->words[1] = 46; // ETHERMIN
++			ifr->words[2] = (k == &lolifi_wifi || ifp->mtu > 9000) ? (ifp->mtu > 1500 ? ifp->mtu : 1500) : 9000;
++			break;
++		case LOLIFI_SIOCGIFGENERATIONID:
++			ifr->wide = (unsigned long long) ifp->index;
++			break;
++		case LOLIFI_SIOCGIFTYPE:
++			ifr->words[0] = k->type;
++			ifr->words[1] = k->family;
++			ifr->words[2] = k->subfamily;
++			break;
++		case LOLIFI_SIOCGIFFUNCTIONALTYPE:
++			ifr->words[0] = k->functional;
++			break;
++		case LOLIFI_SIOCGIFLINKQUALITYMETRIC:
++			ifr->value = lolifi_lqm(ifp);
++			break;
++		case LOLIFI_SIOCGIFINTERFACESTATE:
++			// struct if_interface_state: valid bitmask, RRC state, LQM, availability (0: available)
++			if (k->lqm == LOLIFI_LQM_UNKNOWN)
++				ifr->bytes[0] = LOLIFI_STATE_AVAILABILITY_VALID;
++			else
++			{
++				ifr->bytes[0] = LOLIFI_STATE_AVAILABILITY_VALID | LOLIFI_STATE_LQM_VALID;
++				ifr->bytes[2] = (unsigned char) (signed char) lolifi_lqm(ifp);
++			}
++			break;
++		case LOLIFI_SIOCGQOSMARKINGENABLED:
++			ifr->words[0] = k->qos;
++			break;
++		case LOLIFI_SIOCGIFNOACKPRIO:
++			ifr->words[0] = k->noack;
++			break;
++		case LOLIFI_SIOCGIFWAKEFLAGS:
++			ifr->words[0] = k->wake;
++			break;
++		case LOLIFI_SIOCGECNMODE:
++			ifr->words[0] = k->ecn;
++			break;
++	}
++	return 0;
++}
++
++int handle_socket_ifinfo(int fd, unsigned int cmd, void* arg, int* retval)
++{
++	struct lolifi_interface ifp;
++	char name[IFNAMSIZ];
++	unsigned int length = IOCPARM_LEN(cmd), i;
++	int domain = 0, size = sizeof(domain), status;
++	long ret;
++
++	if (IOCGROUP(cmd) != 'i')
++		return IOCTL_PASS;
++	if (arg == NULL && length != 0)
++	{
++		*retval = -EFAULT;
++		return IOCTL_HANDLED;
++	}
++	// soo_ioctl: only sockets know these requests
++	ret = LINUX_SYSCALL(__NR_getsockopt, fd, LOLIFI_SOL_SOCKET, LOLIFI_SO_DOMAIN, &domain, &size);
++	if (ret < 0)
++	{
++		*retval = (ret == -LOLIFI_ENOTSOCK) ? -ENOTTY : errno_linux_to_bsd(ret);
++		return IOCTL_HANDLED;
++	}
++	// ifioctl: the interface named by what the request copies in
++	if (!(cmd & IOC_IN) || length == 0)
++	{
++		*retval = -ENXIO;
++		return IOCTL_HANDLED;
++	}
++	for (i = 0; i < IFNAMSIZ; i++)
++		name[i] = (i < length && i < IFNAMSIZ - 1) ? ((const char*) arg)[i] : '\0';
++	status = lolifi_find(fd, name, &ifp);
++	if (status != 0)
++	{
++		*retval = status;
++		return IOCTL_HANDLED;
++	}
++
++	switch (cmd)
++	{
++		case LOLIFI_SIOCGIFCLAT46ADDR:
++		case LOLIFI_SIOCGIFNAT64PREFIX:
++			*retval = -ENOENT;
++			return IOCTL_HANDLED;
++		case LOLIFI_SIOCGIFTHROTTLE:
++		{
++			struct lolifi_throttlereq* r = (struct lolifi_throttlereq*) arg;
++			if (!ifp.kind->throttle)
++				*retval = -ENXIO;
++			else
++			{
++				r->level = 0; // IFNET_THROTTLE_OFF
++				*retval = 0;
++			}
++			return IOCTL_HANDLED;
++		}
++		case LOLIFI_SIOCGIFDESC:
++		{
++			struct lolifi_descreq* r = (struct lolifi_descreq*) arg;
++			r->length = 0;
++			lolifi_zero(r->desc, sizeof(r->desc));
++			*retval = 0;
++			return IOCTL_HANDLED;
++		}
++		case LOLIFI_SIOCGIFLINKPARAMS:
++		{
++			struct lolifi_linkparamsreq* r = (struct lolifi_linkparamsreq*) arg;
++			// no bandwidth, latency or token bucket figures; an FQ_CODEL queue where
++			// the interface starts its own transmission (IFEF_TXSTART), driver-managed on Wi-Fi
++			lolifi_zero(&r->flags, sizeof(*r) - IFNAMSIZ);
++			if (ifp.kind->linkparams)
++			{
++				r->flags = (ifp.kind == &lolifi_wifi) ? LOLIFI_LPRF_DRVMANAGED : 0;
++				r->sched = LOLIFI_PKTSCHEDT_FQ_CODEL;
++			}
++			*retval = 0;
++			return IOCTL_HANDLED;
++		}
++		case LOLIFI_SIOCGETROUTERMODE_IN6:
++		{
++			struct in6_ifreq* r = (struct in6_ifreq*) arg;
++			lolifi_zero(&r->ifr_ifru, sizeof(r->ifr_ifru)); // IFRTYPE_ROUTER_DISABLED
++			*retval = 0;
++			return IOCTL_HANDLED;
++		}
++	}
++
++	status = lolifi_ifreq(cmd, &ifp, (struct lolifi_ifreq*) arg);
++	*retval = (status == 1) ? -EOPNOTSUPP : status;
++	return IOCTL_HANDLED;
++}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/tcpopt.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/tcpopt.c
+new file mode 100644
+index 0000000..0883170
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/tcpopt.c
+@@ -0,0 +1,791 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/tcpopt.h>
++
++#include <stddef.h>
++#include <sys/errno.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/conversion/network/getsockopt.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++/* darling-lol: the IPPROTO_TCP socket options, as macOS 15.5 answers them. Darling
++ * passed TCP_NODELAY and TCP_MAXSEG through, mapped TCP_KEEPALIVE/KEEPINTVL/KEEPCNT and
++ * failed every other option with ENOTSUP, so `nc -G 2` (TCP_CONNECTIONTIMEOUT) stopped
++ * with "TCP_CONNECTIONTIMEOUT: Operation not supported". The macOS numbers are not
++ * Linux's (0x10 and 0x20 are TCP_KEEPALIVE and TCP_CONNECTIONTIMEOUT on macOS), so
++ * every option is answered here:
++ *
++ * - TCP_NODELAY, TCP_MAXSEG, TCP_NOTSENT_LOWAT are Linux's options; TCP_NOPUSH is
++ *   TCP_CORK. Read back, TCP_NODELAY and TCP_NOPUSH are the tcpcb flag bits macOS
++ *   reports (4 and 0x1000), and the 536-byte segment Linux assumes before a connection
++ *   is macOS's 512;
++ * - TCP_KEEPALIVE, TCP_KEEPINTVL, TCP_KEEPCNT are TCP_KEEPIDLE, TCP_KEEPINTVL and
++ *   TCP_KEEPCNT; 0 selects macOS's default (7200 s, 75 s, 8), and a value above Linux's
++ *   limit (32767 s, 127) is set at that limit and read back as given;
++ * - TCP_CONNECTIONTIMEOUT (seconds to establish a connection, 0 for macOS's 75): a
++ *   blocking connect gives up after exactly that long (ETIMEDOUT): TCP_USER_TIMEOUT,
++ *   which Linux also applies to the SYN retransmissions, is set for the connect and
++ *   put back after it, so it does not stay on the connection. TCP_SYNCNT bounds every
++ *   connect, a non-blocking one too, to the fewest SYN retransmissions that last at
++ *   least that long (3, 7, 15, 31, 63, 127 s, ...);
++ * - TCP_RXT_CONNDROPTIME (drop a connection whose retransmissions last that many
++ *   seconds) is TCP_USER_TIMEOUT;
++ * - TCP_FASTOPEN enables a listening socket's TCP Fast Open queue (Linux's
++ *   TCP_FASTOPEN with macOS's backlog of 10), on other sockets EINVAL and ENOTSUP;
++ * - TCP_CONNECTION_INFO and the private TCP_INFO are filled from Linux's TCP_INFO;
++ * - TCP_NOOPT, TCP_RXT_FINDROP, TCP_SENDMOREACKS, TCP_ENABLE_ECN, TCP_ECN_MODE,
++ *   TCP_ADAPTIVE_READ_TIMEOUT, TCP_ADAPTIVE_WRITE_TIMEOUT, TCP_NOTIMEWAIT,
++ *   TCP_DISABLE_BLACKHOLE_DETECTION, TCP_RXT_MINIMUM_TIMEOUT and PERSIST_TIMEOUT have
++ *   no Linux counterpart: they are checked as macOS checks them, kept and read back.
++ *
++ * Other options are ENOPROTOOPT; on a UDP or raw Internet socket every option is
++ * EINVAL, as ip_ctloutput answers. Values are kept per socket, keyed by its Linux
++ * socket cookie (SO_COOKIE, unique per boot), so a dup shares them; a closed socket's
++ * entry is reused once its descriptor no longer names it. They are not kept in dyld,
++ * and an accepted socket does not inherit them. */
++
++#define TCPOPT_LINUX_IPPROTO_TCP 6
++#define TCPOPT_SO_PROTOCOL 38
++#define TCPOPT_SO_DOMAIN 39
++#define TCPOPT_SO_COOKIE 57
++#define TCPOPT_AF_INET 2
++#define TCPOPT_AF_INET6 10
++#define TCPOPT_F_GETFL 3
++#define TCPOPT_O_NONBLOCK 04000
++#define TCPOPT_TIOCOUTQ 0x5411
++#define TCPOPT_SIOCOUTQNSD 0x894b
++#define TCPOPT_PROT_READ_WRITE 3
++#define TCPOPT_MAP_PRIVATE_ANONYMOUS 0x22
++#define TCPOPT_INT_MAX 0x7fffffff
++
++// tcp_var.h: the flags getsockopt reports for TCP_NODELAY, TCP_NOOPT, TCP_NOPUSH, TCP_RXT_FINDROP
++#define TCPOPT_TF_NODELAY 0x4
++#define TCPOPT_TF_NOOPT 0x8
++#define TCPOPT_TF_NOPUSH 0x1000
++#define TCPOPT_TF_RXTFINDROP 0x1
++// macOS's defaults (tcp_timer.h, tcp_subr.c) and limits (tcp_usrreq.c, tcp_var.h)
++#define TCPOPT_KEEPIDLE 7200
++#define TCPOPT_KEEPINTVL 75
++#define TCPOPT_KEEPCNT 8
++#define TCPOPT_KEEPINIT 75
++#define TCPOPT_MSSDFLT 512
++#define TCPOPT_SECONDS_MAX (0xffffffffu / 1000) // UINT32_MAX / TCP_RETRANSHZ
++#define TCPOPT_MINMSS 216
++#define TCPOPT_ADAPTIVE_TIMEOUT_MAX 10
++#define TCPOPT_RXT_MINIMUM_TIMEOUT_LIMIT 300
++#define TCPOPT_FASTOPEN_BACKLOG 10
++#define TCPOPT_MAXWIN_SCALED (65535u << 14) // TCP_MAXWIN << TCP_MAX_WINSHIFT
++#define TCPOPT_CI_OPT_SACK 0x2
++#define TCPOPT_CI_OPT_WSCALE 0x4
++#define TCPOPT_CI_FLAG_LOSSRECOVERY 0x1
++#define TCPOPT_CI_FLAG_REORDERING_DETECTED 0x2
++// Linux's limits and defaults (<net/tcp.h>)
++#define TCPOPT_LINUX_KEEP_MAX 32767
++#define TCPOPT_LINUX_KEEPCNT_MAX 127
++#define TCPOPT_LINUX_SYNCNT_MAX 127
++#define TCPOPT_LINUX_RTO_MAX 120
++#define TCPOPT_LINUX_MSS_DEFAULT 536
++#define TCPOPT_LINUX_INFINITE_SSTHRESH 0x7fffffff
++#define TCPOPT_LINUX_SYN_SENT 2
++#define TCPOPT_LINUX_SYN_RECV 3
++#define TCPOPT_LINUX_CA_RECOVERY 3
++
++typedef unsigned long long tcpopt_u64 __attribute__((aligned(8)));
++
++// macOS's struct tcp_connection_info (netinet/tcp.h)
++struct tcpopt_connection_info {
++	unsigned char state, snd_wscale, rcv_wscale, pad;
++	unsigned int options, flags, rto, maxseg, snd_ssthresh, snd_cwnd, snd_wnd, snd_sbbytes;
++	unsigned int rcv_wnd, rttcur, srtt, rttvar, tfo;
++	tcpopt_u64 txpackets, txbytes, txretransmitbytes, rxpackets, rxbytes, rxoutoforderbytes;
++	tcpopt_u64 txretransmitpackets;
++};
++
++// macOS 15.5's private struct tcp_info (netinet/tcp_private.h): the fields up to
++// tcpi_synrexmits; the rest (interface, ECN, TFO and probe statistics) stays 0.
++struct tcpopt_info {
++	unsigned char state, options, snd_wscale, rcv_wscale;
++	unsigned int flags, rto, snd_mss, rcv_mss, rttcur, srtt, rttvar, rttbest;
++	unsigned int snd_ssthresh, snd_cwnd, rcv_space, snd_wnd, snd_nxt, rcv_nxt;
++	int last_outif;
++	unsigned int snd_sbbytes;
++	tcpopt_u64 txpackets, txbytes, txretransmitbytes, txunacked, rxpackets, rxbytes;
++	tcpopt_u64 rxduplicatebytes, rxoutoforderbytes, snd_bw;
++	unsigned char synrexmits;
++	unsigned char rest[408 - 145];
++};
++
++_Static_assert(sizeof(struct tcpopt_connection_info) == 112, "tcp_connection_info layout");
++_Static_assert(offsetof(struct tcpopt_connection_info, txpackets) == 56, "tcp_connection_info layout");
++_Static_assert(sizeof(struct tcpopt_info) == 408, "tcp_info layout");
++_Static_assert(offsetof(struct tcpopt_info, txpackets) == 72, "tcp_info layout");
++_Static_assert(offsetof(struct tcpopt_info, synrexmits) == 144, "tcp_info layout");
++
++// What is kept per socket (0 until set)
++enum {
++	TCPOPT_NOOPT,
++	TCPOPT_RXT_FINDROP,
++	TCPOPT_SENDMOREACKS,
++	TCPOPT_NOTIMEWAIT,
++	TCPOPT_NOBLACKHOLE,
++	TCPOPT_ECN_MODE, // 1 enabled, 2 disabled (TCP_ECN_MODE's values)
++	TCPOPT_ADAPTIVE_READ,
++	TCPOPT_ADAPTIVE_WRITE,
++	TCPOPT_PERSIST,
++	TCPOPT_RXT_MINIMUM,
++	TCPOPT_CONNECTIONTIMEOUT, // as set
++	TCPOPT_CONNECT_WAIT, // what connect waits: as set, 75 for 0
++	TCPOPT_KEEPIDLE_ASKED, // a keepalive value above Linux's limit
++	TCPOPT_KEEPINTVL_ASKED,
++	TCPOPT_KEEPCNT_ASKED,
++	TCPOPT_FIELDS
++};
++
++struct tcpopt_entry {
++	unsigned long long cookie; // 0: free
++	int fd; // a descriptor of the socket, to tell when the entry is stale
++	unsigned int value[TCPOPT_FIELDS];
++};
++
++#define TCPOPT_SLOTS 512
++#define TCPOPT_PROBE 8
++
++int darling_tcpopt_connect_used = 0;
++
++static long tcpopt_linux_get_int(int fd, int level, int name, int* value)
++{
++	int length = sizeof(*value);
++	*value = 0;
++	return LINUX_SYSCALL(__NR_getsockopt, fd, level, name, value, &length);
++}
++
++static long tcpopt_linux_set_int(int fd, int name, int value)
++{
++	return LINUX_SYSCALL(__NR_setsockopt, fd, TCPOPT_LINUX_IPPROTO_TCP, name, &value, sizeof(value));
++}
++
++#ifndef VARIANT_DYLD
++static struct tcpopt_entry* tcpopt_table;
++static int tcpopt_lock;
++
++static unsigned long long tcpopt_cookie(int fd)
++{
++	unsigned long long cookie = 0;
++	int length = sizeof(cookie);
++
++	if (LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, TCPOPT_SO_COOKIE, &cookie, &length) < 0)
++		return 0;
++	return cookie;
++}
++
++static struct tcpopt_entry* tcpopt_slots(int create)
++{
++	struct tcpopt_entry* table = __atomic_load_n(&tcpopt_table, __ATOMIC_ACQUIRE);
++	struct tcpopt_entry* expected = NULL;
++	unsigned long size = TCPOPT_SLOTS * sizeof(struct tcpopt_entry);
++	long p;
++
++	if (table != NULL || !create)
++		return table;
++#ifdef __NR_mmap2
++	p = LINUX_SYSCALL(__NR_mmap2, 0, size, TCPOPT_PROT_READ_WRITE, TCPOPT_MAP_PRIVATE_ANONYMOUS, -1, 0);
++#else
++	p = LINUX_SYSCALL(__NR_mmap, 0, size, TCPOPT_PROT_READ_WRITE, TCPOPT_MAP_PRIVATE_ANONYMOUS, -1, 0);
++#endif
++	if (p < 0 && p > -4096)
++		return NULL;
++	table = (struct tcpopt_entry*) p;
++	if (!__atomic_compare_exchange_n(&tcpopt_table, &expected, table, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++	{
++		/* another thread mapped it first */
++		LINUX_SYSCALL(__NR_munmap, table, size);
++		table = expected;
++	}
++	return table;
++}
++
++static void tcpopt_acquire(void)
++{
++	while (__atomic_exchange_n(&tcpopt_lock, 1, __ATOMIC_ACQUIRE))
++		LINUX_SYSCALL(__NR_sched_yield);
++}
++
++static void tcpopt_release(void)
++{
++	__atomic_store_n(&tcpopt_lock, 0, __ATOMIC_RELEASE);
++}
++
++/* Under the lock: the entry of cookie, or with create one made for it (a free or stale
++ * slot near its home, else its home slot). */
++static struct tcpopt_entry* tcpopt_find(struct tcpopt_entry* table, unsigned long long cookie, int fd, int create)
++{
++	unsigned int home = (unsigned int) ((cookie * 0x9e3779b97f4a7c15ULL) >> 40) % TCPOPT_SLOTS;
++	struct tcpopt_entry* spare = NULL;
++	int i;
++
++	for (i = 0; i < TCPOPT_PROBE; i++)
++	{
++		struct tcpopt_entry* e = &table[(home + i) % TCPOPT_SLOTS];
++		if (e->cookie == cookie)
++			return e;
++		if (create && spare == NULL && (e->cookie == 0 || tcpopt_cookie(e->fd) != e->cookie))
++			spare = e;
++	}
++	if (!create)
++		return NULL;
++	if (spare == NULL)
++		spare = &table[home];
++	spare->cookie = cookie;
++	for (i = 0; i < TCPOPT_FIELDS; i++)
++		spare->value[i] = 0;
++	return spare;
++}
++
++static unsigned int tcpopt_get(int fd, int field)
++{
++	struct tcpopt_entry* table = tcpopt_slots(0);
++	struct tcpopt_entry* e;
++	unsigned long long cookie;
++	unsigned int value = 0;
++
++	if (table == NULL || (cookie = tcpopt_cookie(fd)) == 0)
++		return 0;
++	tcpopt_acquire();
++	e = tcpopt_find(table, cookie, fd, 0);
++	if (e != NULL)
++		value = e->value[field];
++	tcpopt_release();
++	return value;
++}
++
++static void tcpopt_put(int fd, int field, unsigned int value)
++{
++	struct tcpopt_entry* table = tcpopt_slots(value != 0);
++	struct tcpopt_entry* e;
++	unsigned long long cookie;
++
++	if (table == NULL || (cookie = tcpopt_cookie(fd)) == 0)
++		return;
++	tcpopt_acquire();
++	e = tcpopt_find(table, cookie, fd, value != 0);
++	if (e != NULL)
++	{
++		e->fd = fd;
++		e->value[field] = value;
++	}
++	tcpopt_release();
++}
++#else
++static unsigned int tcpopt_get(int fd, int field)
++{
++	return 0;
++}
++
++static void tcpopt_put(int fd, int field, unsigned int value)
++{
++}
++#endif
++
++/* A Linux error as macOS reports it: an Internet socket that is not TCP has no
++ * IPPROTO_TCP options (ip_ctloutput: EINVAL). */
++static long tcpopt_error(int fd, long ret)
++{
++	if (ret == -LINUX_ENOPROTOOPT || ret == -LINUX_EOPNOTSUPP)
++	{
++		int domain = 0, protocol = 0;
++		if (tcpopt_linux_get_int(fd, LINUX_SOL_SOCKET, TCPOPT_SO_DOMAIN, &domain) == 0
++		    && (domain == TCPOPT_AF_INET || domain == TCPOPT_AF_INET6)
++		    && tcpopt_linux_get_int(fd, LINUX_SOL_SOCKET, TCPOPT_SO_PROTOCOL, &protocol) == 0
++		    && protocol != TCPOPT_LINUX_IPPROTO_TCP)
++			return -EINVAL;
++	}
++	return errno_linux_to_bsd(ret);
++}
++
++/* 0 for a TCP socket; else EBADF, ENOTSOCK, EINVAL (another Internet socket) or
++ * Linux's answer (EOPNOTSUPP for a UNIX socket). */
++static long tcpopt_socket(int fd)
++{
++	int value;
++	long ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_NODELAY, &value);
++	return ret < 0 ? tcpopt_error(fd, ret) : 0;
++}
++
++static int tcpopt_listening(int fd)
++{
++	int value;
++	return tcpopt_linux_get_int(fd, LINUX_SOL_SOCKET, LINUX_SO_ACCEPTCONN, &value) == 0 && value != 0;
++}
++
++/* The fewest SYN retransmissions (TCP_SYNCNT) whose timeouts, starting at 1 s and
++ * doubling up to TCP_RTO_MAX, last at least seconds: 1 is 3 s, 2 is 7 s, 6 is 127 s. */
++static int tcpopt_syncnt(unsigned int seconds)
++{
++	unsigned long long total = 1, rto = 1;
++	int retries;
++
++	for (retries = 1; retries < TCPOPT_LINUX_SYNCNT_MAX; retries++)
++	{
++		rto = (rto * 2 > TCPOPT_LINUX_RTO_MAX) ? TCPOPT_LINUX_RTO_MAX : rto * 2;
++		total += rto;
++		if (total >= seconds)
++			return retries;
++	}
++	return TCPOPT_LINUX_SYNCNT_MAX;
++}
++
++/* TCP_KEEPALIVE, TCP_KEEPINTVL, TCP_KEEPCNT: 0 is macOS's default; a value above
++ * Linux's limit is set at the limit and read back as given. */
++static long tcpopt_keep(int fd, int linux_name, int field, int value, unsigned int limit,
++	int fallback, int linux_limit)
++{
++	long ret;
++
++	if (value < 0 || (unsigned int) value > limit)
++		return -EINVAL;
++	ret = tcpopt_linux_set_int(fd, linux_name,
++		value == 0 ? fallback : (value > linux_limit ? linux_limit : value));
++	if (ret < 0)
++		return tcpopt_error(fd, ret);
++	tcpopt_put(fd, field, value > linux_limit ? (unsigned int) value : 0);
++	return 0;
++}
++
++static long tcpopt_keep_get(int fd, int linux_name, int field, int* value)
++{
++	*value = (int) tcpopt_get(fd, field);
++	return *value != 0 ? 0 : tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, linux_name, value);
++}
++
++static long tcpopt_flag(int fd, int field, int value, int binary)
++{
++	if (binary && (value < 0 || value > 1))
++		return -EINVAL;
++	tcpopt_put(fd, field, value != 0);
++	return 0;
++}
++
++static long tcpopt_range(int fd, int field, int value, int max)
++{
++	if (value < 0 || value > max)
++		return -EINVAL;
++	tcpopt_put(fd, field, (unsigned int) value);
++	return 0;
++}
++
++long darling_tcpopt_setsockopt(int fd, int optname, const void* optval, int optlen)
++{
++	long ret;
++	int value;
++
++	/* setsockopt, tcp_ctloutput and sooptcopyin, in macOS's order */
++	if (optval == NULL && optlen != 0)
++		return -EFAULT;
++	ret = tcpopt_socket(fd);
++	if (ret != 0)
++		return ret;
++	switch (optname)
++	{
++		case BSD_TCP_NODELAY: case BSD_TCP_MAXSEG: case BSD_TCP_NOPUSH: case BSD_TCP_NOOPT:
++		case BSD_TCP_KEEPALIVE: case BSD_TCP_CONNECTIONTIMEOUT: case BSD_TCP_PERSIST_TIMEOUT:
++		case BSD_TCP_RXT_CONNDROPTIME: case BSD_TCP_RXT_FINDROP: case BSD_TCP_KEEPINTVL:
++		case BSD_TCP_KEEPCNT: case BSD_TCP_SENDMOREACKS: case BSD_TCP_ENABLE_ECN:
++		case BSD_TCP_FASTOPEN: case BSD_TCP_NOTSENT_LOWAT: case BSD_TCP_ADAPTIVE_READ_TIMEOUT:
++		case BSD_TCP_ADAPTIVE_WRITE_TIMEOUT: case BSD_TCP_NOTIMEWAIT:
++		case BSD_TCP_DISABLE_BLACKHOLE_DETECTION: case BSD_TCP_ECN_MODE:
++		case BSD_TCP_RXT_MINIMUM_TIMEOUT:
++			break;
++		default: // TCP_CONNECTION_INFO and TCP_INFO are read-only
++			return -ENOPROTOOPT;
++	}
++	if (optlen < (int) sizeof(int))
++		return -EINVAL;
++	value = *(const int*) optval;
++
++	switch (optname)
++	{
++		case BSD_TCP_NODELAY:
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_NODELAY, value != 0);
++			break;
++		case BSD_TCP_NOPUSH:
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_CORK, value != 0);
++			break;
++		case BSD_TCP_MAXSEG:
++			// a smaller segment only (tcp_minmss); Linux bounds the larger ones
++			if (value <= 0 || value + 40 < TCPOPT_MINMSS)
++				return -EINVAL;
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_MAXSEG, value);
++			break;
++		case BSD_TCP_NOTSENT_LOWAT:
++			if (value < 0)
++				return -EINVAL;
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_NOTSENT_LOWAT, value);
++			break;
++		case BSD_TCP_KEEPALIVE:
++			return tcpopt_keep(fd, LINUX_TCP_KEEPIDLE, TCPOPT_KEEPIDLE_ASKED, value, TCPOPT_SECONDS_MAX,
++				TCPOPT_KEEPIDLE, TCPOPT_LINUX_KEEP_MAX);
++		case BSD_TCP_KEEPINTVL:
++			return tcpopt_keep(fd, LINUX_TCP_KEEPINTVL, TCPOPT_KEEPINTVL_ASKED, value, TCPOPT_SECONDS_MAX,
++				TCPOPT_KEEPINTVL, TCPOPT_LINUX_KEEP_MAX);
++		case BSD_TCP_KEEPCNT:
++			return tcpopt_keep(fd, LINUX_TCP_KEEPCNT, TCPOPT_KEEPCNT_ASKED, value, TCPOPT_INT_MAX,
++				TCPOPT_KEEPCNT, TCPOPT_LINUX_KEEPCNT_MAX);
++		case BSD_TCP_CONNECTIONTIMEOUT:
++		{
++			unsigned int wait = value != 0 ? (unsigned int) value : TCPOPT_KEEPINIT;
++			if (value < 0 || (unsigned int) value > TCPOPT_SECONDS_MAX)
++				return -EINVAL;
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_SYNCNT, tcpopt_syncnt(wait));
++			if (ret < 0)
++				break;
++			tcpopt_put(fd, TCPOPT_CONNECTIONTIMEOUT, (unsigned int) value);
++			tcpopt_put(fd, TCPOPT_CONNECT_WAIT, wait);
++			__atomic_store_n(&darling_tcpopt_connect_used, 1, __ATOMIC_RELAXED);
++			break;
++		}
++		case BSD_TCP_RXT_CONNDROPTIME:
++		{
++			// t_rxt_conndroptime holds milliseconds in 32 bits, and wraps there
++			unsigned int ms = (unsigned int) value * 1000u;
++			if (value < 0)
++				return -EINVAL;
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_USER_TIMEOUT, ms > TCPOPT_INT_MAX ? TCPOPT_INT_MAX : (int) ms);
++			break;
++		}
++		case BSD_TCP_PERSIST_TIMEOUT:
++			if (value < 0)
++				return -EINVAL;
++			tcpopt_put(fd, TCPOPT_PERSIST, ((unsigned int) value * 1000u) / 1000u);
++			return 0;
++		case BSD_TCP_RXT_MINIMUM_TIMEOUT:
++			if (value < 0)
++				return -EINVAL;
++			tcpopt_put(fd, TCPOPT_RXT_MINIMUM,
++				value > TCPOPT_RXT_MINIMUM_TIMEOUT_LIMIT ? TCPOPT_RXT_MINIMUM_TIMEOUT_LIMIT : (unsigned int) value);
++			return 0;
++		case BSD_TCP_FASTOPEN:
++			if (value < 0 || value > 1 || !tcpopt_listening(fd))
++				return -EINVAL;
++			ret = tcpopt_linux_set_int(fd, LINUX_TCP_FASTOPEN, value ? TCPOPT_FASTOPEN_BACKLOG : 0);
++			break;
++		case BSD_TCP_NOOPT:
++			return tcpopt_flag(fd, TCPOPT_NOOPT, value, 0);
++		case BSD_TCP_RXT_FINDROP:
++			return tcpopt_flag(fd, TCPOPT_RXT_FINDROP, value, 0);
++		case BSD_TCP_NOTIMEWAIT:
++			return tcpopt_flag(fd, TCPOPT_NOTIMEWAIT, value, 0);
++		case BSD_TCP_SENDMOREACKS:
++			return tcpopt_flag(fd, TCPOPT_SENDMOREACKS, value, 1);
++		case BSD_TCP_DISABLE_BLACKHOLE_DETECTION:
++			return tcpopt_flag(fd, TCPOPT_NOBLACKHOLE, value, 1);
++		case BSD_TCP_ENABLE_ECN:
++			tcpopt_put(fd, TCPOPT_ECN_MODE, value ? 1 : 2);
++			return 0;
++		case BSD_TCP_ECN_MODE:
++			return tcpopt_range(fd, TCPOPT_ECN_MODE, value, 2);
++		case BSD_TCP_ADAPTIVE_READ_TIMEOUT:
++			return tcpopt_range(fd, TCPOPT_ADAPTIVE_READ, value, TCPOPT_ADAPTIVE_TIMEOUT_MAX);
++		case BSD_TCP_ADAPTIVE_WRITE_TIMEOUT:
++			return tcpopt_range(fd, TCPOPT_ADAPTIVE_WRITE, value, TCPOPT_ADAPTIVE_TIMEOUT_MAX);
++	}
++	return ret < 0 ? tcpopt_error(fd, ret) : 0;
++}
++
++// Linux's struct tcp_info, read by offset (<linux/tcp.h>; fields past the length the
++// kernel returned read as 0)
++struct tcpopt_linux_info {
++	int length;
++	unsigned char raw[256];
++};
++
++static unsigned int tcpopt_read32(const struct tcpopt_linux_info* li, int at)
++{
++	const unsigned char* p = li->raw + at;
++	if (at + 4 > li->length)
++		return 0;
++	return p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned int) p[3] << 24);
++}
++
++static unsigned long long tcpopt_read64(const struct tcpopt_linux_info* li, int at)
++{
++	if (at + 8 > li->length)
++		return 0;
++	return tcpopt_read32(li, at) | ((unsigned long long) tcpopt_read32(li, at + 4) << 32);
++}
++
++static unsigned int tcpopt_bytes(unsigned int segments, unsigned int mss)
++{
++	unsigned long long bytes = (unsigned long long) segments * mss;
++	return bytes > 0xffffffffu ? 0xffffffffu : (unsigned int) bytes;
++}
++
++static unsigned int tcpopt_ms(unsigned int us)
++{
++	return (us == 0xffffffffu) ? 0 : (unsigned int) (((unsigned long long) us + 999) / 1000);
++}
++
++/* tcp_fill_info: macOS's view of Linux's TCP_INFO. Sequence numbers, the interface and
++ * bandwidth are not known (0). */
++static long tcpopt_fill(int fd, struct tcpopt_info* ti, struct tcpopt_linux_info* lip)
++{
++	// Linux TCP_* states (1 ESTABLISHED ... 11 CLOSING) as macOS's TCPS_*
++	static const unsigned char states[12] = { 0, 4, 2, 3, 6, 9, 10, 0, 5, 8, 1, 7 };
++	struct tcpopt_linux_info li;
++	unsigned int mss, unacked, value;
++	int i, queued = 0, unsent = 0;
++	long ret;
++
++	for (i = 0; i < (int) sizeof(*ti); i++)
++		((unsigned char*) ti)[i] = 0;
++	for (i = 0; i < (int) sizeof(li.raw); i++)
++		li.raw[i] = 0;
++	li.length = sizeof(li.raw);
++	ret = LINUX_SYSCALL(__NR_getsockopt, fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_INFO, li.raw, &li.length);
++	if (ret < 0)
++		return tcpopt_error(fd, ret);
++
++	ti->state = li.raw[0] < 12 ? states[li.raw[0]] : 0;
++	mss = tcpopt_read32(&li, 16);
++	if (ti->state <= 1)
++	{
++		// closed or listening: SACK is on, as macOS reports it; its default segment
++		ti->options = TCPOPT_CI_OPT_SACK;
++		if (mss == TCPOPT_LINUX_MSS_DEFAULT)
++			mss = TCPOPT_MSSDFLT;
++	}
++	else
++	{
++		ti->options = li.raw[5] & 0xf; // timestamps, SACK, window scaling, ECN: same bits
++		if (ti->options & TCPOPT_CI_OPT_WSCALE)
++		{
++			ti->snd_wscale = li.raw[6] & 0xf;
++			ti->rcv_wscale = li.raw[6] >> 4;
++		}
++	}
++	if (li.raw[1] >= TCPOPT_LINUX_CA_RECOVERY || li.raw[2] > 0)
++		ti->flags |= TCPOPT_CI_FLAG_LOSSRECOVERY;
++	if (tcpopt_read32(&li, 220) > 0) // tcpi_reord_seen
++		ti->flags |= TCPOPT_CI_FLAG_REORDERING_DETECTED;
++	unacked = tcpopt_read32(&li, 24);
++	// the retransmission timer runs while data or a SYN is unacknowledged
++	if (unacked > 0 || li.raw[0] == TCPOPT_LINUX_SYN_SENT || li.raw[0] == TCPOPT_LINUX_SYN_RECV)
++		ti->rto = tcpopt_read32(&li, 8) / 1000;
++	ti->snd_mss = mss;
++	ti->rcv_mss = tcpopt_read32(&li, 20);
++	ti->srtt = ti->rttcur = tcpopt_ms(tcpopt_read32(&li, 68));
++	ti->rttvar = tcpopt_read32(&li, 72) / 1000;
++	ti->rttbest = tcpopt_ms(tcpopt_read32(&li, 148));
++	value = tcpopt_read32(&li, 76);
++	ti->snd_ssthresh = value >= TCPOPT_LINUX_INFINITE_SSTHRESH ? TCPOPT_MAXWIN_SCALED : tcpopt_bytes(value, mss);
++	ti->snd_cwnd = tcpopt_bytes(tcpopt_read32(&li, 80), mss);
++	ti->rcv_space = tcpopt_read32(&li, 96);
++	ti->snd_wnd = tcpopt_read32(&li, 228);
++	if (LINUX_SYSCALL(__NR_ioctl, fd, TCPOPT_TIOCOUTQ, &queued) < 0 || queued < 0)
++		queued = 0;
++	if (LINUX_SYSCALL(__NR_ioctl, fd, TCPOPT_SIOCOUTQNSD, &unsent) < 0 || unsent < 0 || unsent > queued)
++		unsent = queued;
++	ti->snd_sbbytes = queued;
++	ti->txunacked = queued - unsent;
++	ti->txpackets = tcpopt_read32(&li, 156); // data segments, as inp_stat counts them
++	ti->txbytes = li.length >= 208 ? tcpopt_read64(&li, 200) : tcpopt_read64(&li, 120);
++	ti->txretransmitbytes = tcpopt_read64(&li, 208);
++	ti->rxpackets = tcpopt_read32(&li, 152);
++	ti->rxbytes = tcpopt_read64(&li, 128);
++	*lip = li;
++	return 0;
++}
++
++static long tcpopt_connection_info(int fd, struct tcpopt_connection_info* ci, struct tcpopt_info* ti)
++{
++	struct tcpopt_linux_info li;
++	long ret = tcpopt_fill(fd, ti, &li);
++	int i;
++
++	if (ret != 0)
++		return ret;
++	for (i = 0; i < (int) sizeof(*ci); i++)
++		((unsigned char*) ci)[i] = 0;
++	ci->state = ti->state;
++	ci->snd_wscale = ti->snd_wscale;
++	ci->rcv_wscale = ti->rcv_wscale;
++	ci->options = ti->options;
++	ci->flags = ti->flags;
++	ci->rto = ti->rto;
++	ci->maxseg = ti->snd_mss;
++	ci->snd_ssthresh = ti->snd_ssthresh;
++	ci->snd_cwnd = ti->snd_cwnd;
++	ci->snd_wnd = ti->snd_wnd;
++	ci->snd_sbbytes = ti->snd_sbbytes;
++	ci->rttcur = ti->rttcur;
++	ci->srtt = ti->srtt;
++	ci->rttvar = ti->rttvar;
++	ci->txpackets = ti->txpackets;
++	ci->txbytes = ti->txbytes;
++	ci->txretransmitbytes = ti->txretransmitbytes;
++	ci->rxpackets = ti->rxpackets;
++	ci->rxbytes = ti->rxbytes;
++	// tcpi_rcv_wnd (Linux 6.x), else the advertised space; tcpi_total_retrans
++	ci->rcv_wnd = li.length >= 236 ? tcpopt_read32(&li, 232) : tcpopt_read32(&li, 96);
++	ci->txretransmitpackets = tcpopt_read32(&li, 100);
++	return 0;
++}
++
++/* sooptcopyout: as much as fits, and that size */
++static long tcpopt_copyout(void* optval, int* optlen, const void* value, int size)
++{
++	int length = *optlen < size ? *optlen : size, i;
++
++	if (optval != NULL)
++	{
++		for (i = 0; i < length; i++)
++			((char*) optval)[i] = ((const char*) value)[i];
++	}
++	*optlen = length;
++	return 0;
++}
++
++// TCP_MAXSEG: Linux's segment, or macOS's default before a connection
++static long tcpopt_maxseg(int fd, int* value)
++{
++	long ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_MAXSEG, value);
++	if (ret == 0 && *value == TCPOPT_LINUX_MSS_DEFAULT)
++	{
++		struct tcpopt_linux_info li;
++		li.length = sizeof(li.raw);
++		li.raw[0] = 0;
++		// TCP_CLOSE (7) or TCP_LISTEN (10)
++		if (LINUX_SYSCALL(__NR_getsockopt, fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_INFO, li.raw, &li.length) == 0
++		    && (li.raw[0] == 7 || li.raw[0] == 10))
++			*value = TCPOPT_MSSDFLT;
++	}
++	return ret;
++}
++
++long darling_tcpopt_getsockopt(int fd, int optname, void* optval, int* optlen)
++{
++	int value = 0;
++	long ret = 0;
++
++	if (optlen == NULL)
++		return -EFAULT;
++	if (*optlen < 0)
++		return -EINVAL;
++	ret = tcpopt_socket(fd);
++	if (ret != 0)
++		return ret;
++
++	switch (optname)
++	{
++		case BSD_TCP_CONNECTION_INFO:
++		case BSD_TCP_INFO:
++		{
++			struct tcpopt_info ti;
++			struct tcpopt_connection_info ci;
++			struct tcpopt_linux_info li;
++			if (optname == BSD_TCP_INFO)
++			{
++				ret = tcpopt_fill(fd, &ti, &li);
++				return ret != 0 ? ret : tcpopt_copyout(optval, optlen, &ti, sizeof(ti));
++			}
++			ret = tcpopt_connection_info(fd, &ci, &ti);
++			return ret != 0 ? ret : tcpopt_copyout(optval, optlen, &ci, sizeof(ci));
++		}
++		case BSD_TCP_NODELAY:
++			ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_NODELAY, &value);
++			value = value ? TCPOPT_TF_NODELAY : 0;
++			break;
++		case BSD_TCP_NOPUSH:
++			ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_CORK, &value);
++			value = value ? TCPOPT_TF_NOPUSH : 0;
++			break;
++		case BSD_TCP_MAXSEG:
++			ret = tcpopt_maxseg(fd, &value);
++			break;
++		case BSD_TCP_NOTSENT_LOWAT:
++			ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_NOTSENT_LOWAT, &value);
++			break;
++		case BSD_TCP_KEEPALIVE:
++			ret = tcpopt_keep_get(fd, LINUX_TCP_KEEPIDLE, TCPOPT_KEEPIDLE_ASKED, &value);
++			break;
++		case BSD_TCP_KEEPINTVL:
++			ret = tcpopt_keep_get(fd, LINUX_TCP_KEEPINTVL, TCPOPT_KEEPINTVL_ASKED, &value);
++			break;
++		case BSD_TCP_KEEPCNT:
++			ret = tcpopt_keep_get(fd, LINUX_TCP_KEEPCNT, TCPOPT_KEEPCNT_ASKED, &value);
++			break;
++		case BSD_TCP_RXT_CONNDROPTIME:
++			ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_USER_TIMEOUT, &value);
++			value = (int) ((unsigned int) value / 1000u);
++			break;
++		case BSD_TCP_FASTOPEN:
++			if (!tcpopt_listening(fd))
++				return -ENOTSUP;
++			ret = tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_FASTOPEN, &value);
++			value = value != 0;
++			break;
++		case BSD_TCP_CONNECTIONTIMEOUT:
++			value = (int) tcpopt_get(fd, TCPOPT_CONNECTIONTIMEOUT);
++			break;
++		case BSD_TCP_PERSIST_TIMEOUT:
++			value = (int) tcpopt_get(fd, TCPOPT_PERSIST);
++			break;
++		case BSD_TCP_RXT_MINIMUM_TIMEOUT:
++			value = (int) tcpopt_get(fd, TCPOPT_RXT_MINIMUM);
++			break;
++		case BSD_TCP_NOOPT:
++			value = tcpopt_get(fd, TCPOPT_NOOPT) ? TCPOPT_TF_NOOPT : 0;
++			break;
++		case BSD_TCP_RXT_FINDROP:
++			value = tcpopt_get(fd, TCPOPT_RXT_FINDROP) ? TCPOPT_TF_RXTFINDROP : 0;
++			break;
++		case BSD_TCP_NOTIMEWAIT:
++			value = (int) tcpopt_get(fd, TCPOPT_NOTIMEWAIT);
++			break;
++		case BSD_TCP_SENDMOREACKS:
++			value = (int) tcpopt_get(fd, TCPOPT_SENDMOREACKS);
++			break;
++		case BSD_TCP_DISABLE_BLACKHOLE_DETECTION:
++			value = (int) tcpopt_get(fd, TCPOPT_NOBLACKHOLE);
++			break;
++		case BSD_TCP_ENABLE_ECN:
++			value = tcpopt_get(fd, TCPOPT_ECN_MODE) == 1;
++			break;
++		case BSD_TCP_ECN_MODE:
++			value = (int) tcpopt_get(fd, TCPOPT_ECN_MODE);
++			break;
++		case BSD_TCP_ADAPTIVE_READ_TIMEOUT:
++			value = (int) tcpopt_get(fd, TCPOPT_ADAPTIVE_READ);
++			break;
++		case BSD_TCP_ADAPTIVE_WRITE_TIMEOUT:
++			value = (int) tcpopt_get(fd, TCPOPT_ADAPTIVE_WRITE);
++			break;
++		default:
++			return -ENOPROTOOPT;
++	}
++	if (ret < 0)
++		return tcpopt_error(fd, ret);
++	return tcpopt_copyout(optval, optlen, &value, sizeof(value));
++}
++
++int darling_tcpopt_connect_begin(int fd, int* saved)
++{
++	unsigned int wait = tcpopt_get(fd, TCPOPT_CONNECT_WAIT);
++	long flags;
++
++	if (wait == 0)
++		return 0;
++	// a non-blocking connect is bounded by TCP_SYNCNT alone
++	flags = LINUX_SYSCALL(__NR_fcntl, fd, TCPOPT_F_GETFL);
++	if (flags < 0 || (flags & TCPOPT_O_NONBLOCK))
++		return 0;
++	if (tcpopt_linux_get_int(fd, TCPOPT_LINUX_IPPROTO_TCP, LINUX_TCP_USER_TIMEOUT, saved) < 0)
++		return 0;
++	return tcpopt_linux_set_int(fd, LINUX_TCP_USER_TIMEOUT,
++		wait > TCPOPT_INT_MAX / 1000 ? TCPOPT_INT_MAX : (int) (wait * 1000)) == 0;
++}
++
++void darling_tcpopt_connect_end(int fd, int saved)
++{
++	tcpopt_linux_set_int(fd, LINUX_TCP_USER_TIMEOUT, saved);
++}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+index 4e5aba4..f17e4fd 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+@@ -8,6 +8,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/tcpopt.h>
+ 
+ extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+ extern __SIZE_TYPE__ strlen(const char* src);
+@@ -26,7 +27,7 @@ long sys_connect(int fd, const void* name, int socklen)
+ 
+ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ {
+-	int ret;
++	int ret, armed, saved = 0;
+ 	int linux_domain;
+ 	struct sockaddr_fixup* fixed;
+ 
+@@ -38,11 +39,15 @@ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ 	if (ret < 0)
+ 		return ret;
+ 
++	// darling-lol: TCP_CONNECTIONTIMEOUT bounds a blocking connect (helper/network/tcpopt.c)
++	armed = darling_tcpopt_connect_armed(fd, &saved);
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { fd, fixed, socklen }));
+ #else
+ 	ret = LINUX_SYSCALL(__NR_connect, fd, fixed, socklen);
+ #endif
++	if (armed)
++		darling_tcpopt_connect_end(fd, saved);
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);

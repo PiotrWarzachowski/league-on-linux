@@ -88,6 +88,12 @@ static long darling_nosigpipe_getsockopt(int fd, void* value, int* length)
 	assert(!"SO_NOSIGPIPE is not asked here");
 	return 0;
 }
+/* IPPROTO_TCP is answered elsewhere (test_tcp_options.py) */
+static long darling_tcpopt_getsockopt(int fd, int name, void* value, int* length)
+{
+	assert(!"IPPROTO_TCP is not asked here");
+	return 0;
+}
 ''' + bsd_names(table + conversion) + getsockopt + r'''
 static int refused_socket(void)
 {
