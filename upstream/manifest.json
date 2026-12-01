@@ -103,7 +103,8 @@
         "src/pmset/pmset.c",
         "src/tools/scutil.c",
         "src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.c",
-        "src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h"
+        "src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h",
+        "src/tools/plutil.c"
       ]
     },
     {

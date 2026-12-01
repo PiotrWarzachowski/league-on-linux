@@ -493,8 +493,12 @@ no devices, volumes or data.
   own fallback does. HostName is "not set", as on a Mac where nobody set it,
   and the interactive and `--set` commands are unavailable without configd.
   `/usr/bin/od` is hexdump's od mode, `/bin/hostname` and `/usr/bin/du` link
-  to the copies Darling installs in `/usr/bin` and `/bin`. `plutil` is still
-  missing.
+  to the copies Darling installs in `/usr/bin` and `/bin`. `/usr/bin/plutil`
+  takes macOS 15.5's commands (`-lint`, `-p`, `-convert` to xml1, binary1,
+  json, swift, objc or raw, `-extract`, `-type`, `-insert`, `-replace`,
+  `-remove`, `-create`, `-help`) and prints their output, messages and exit
+  codes, `-p`'s Finder key order included. CoreFoundation reads the XML,
+  binary and OpenStep formats and writes XML and binary.
 - `kern.hostname`, `gethostname()`, `uname -n` and `hostname` report
   LocalHostName plus `.local`, the name `scutil --get LocalHostName` returns,
   read from `/Library/Preferences/SystemConfiguration/preferences.plist` as
