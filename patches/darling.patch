@@ -16486,7 +16486,7 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..972748f5 100644
+index a3f27fbf..f7744b90 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
 @@ -36,6 +36,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -16525,12 +16525,7 @@ index a3f27fbf..972748f5 100644
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -164,9 +183,13 @@ int main(int argc, char ** argv)
- 		return 0;
- 	}
- 
-+	writeResolverConfig();
-+
+@@ -167,6 +186,8 @@ int main(int argc, char ** argv)
  	// If prefix's init is not running, start it up
  	if (pidInit == 0)
  	{
@@ -16539,7 +16534,7 @@ index a3f27fbf..972748f5 100644
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +197,9 @@ int main(int argc, char ** argv)
+@@ -174,6 +195,9 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
@@ -16549,7 +16544,17 @@ index a3f27fbf..972748f5 100644
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -596,7 +622,7 @@ void setupShellspawnEnv(int sockfd)
+@@ -186,6 +210,9 @@ int main(int argc, char ** argv)
+ 		}
+ 	}
+ 
++	// After the container is up: darlingserver empties /var/run when it starts.
++	writeResolverConfig();
++
+ #if USE_LINUX_4_11_HACK
+ 	joinNamespace(pidInit, CLONE_NEWNS, "mnt");
+ #endif
+@@ -596,7 +623,7 @@ void setupShellspawnEnv(int sockfd)
  		"/usr/sbin:"
  		"/sbin:"
  		"/usr/local/bin");
@@ -16558,7 +16563,7 @@ index a3f27fbf..972748f5 100644
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -645,7 +671,7 @@ void setupWorkingDir(int sockfd)
+@@ -645,7 +672,7 @@ void setupWorkingDir(int sockfd)
  
  void setupIDs(int sockfd)
  {
@@ -16567,7 +16572,7 @@ index a3f27fbf..972748f5 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +964,79 @@ void createDir(const char* path)
+@@ -938,6 +965,79 @@ void createDir(const char* path)
  	}
  }
  
@@ -16647,7 +16652,7 @@ index a3f27fbf..972748f5 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1076,676 @@ int checkPrefixDir()
+@@ -977,12 +1077,676 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -17326,7 +17331,7 @@ index a3f27fbf..972748f5 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -995,10 +1758,8 @@ void setupPrefix()
+@@ -995,10 +1759,8 @@ void setupPrefix()
  		"/private/var/log",
  		"/private/var/db",
  		"/private/etc",
@@ -17339,7 +17344,7 @@ index a3f27fbf..972748f5 100644
  	};
  
  	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
-@@ -1018,68 +1779,10 @@ void setupPrefix()
+@@ -1018,68 +1780,10 @@ void setupPrefix()
  		createDir(path);
  	}
  

@@ -176,9 +176,12 @@ int main(void) {
         self.assertIn('void writeResolverConfig(void);', self.patched('darling', 'src/startup/darling.h'))
         main = function(source, 'main')
         call = main.index('writeResolverConfig();')
-        # After "shutdown" returns, before the container starts or a command runs.
+        # After the container is up (darlingserver empties /var/run when it starts,
+        # which removed a file written earlier: measured in the guest, 2026-12-01),
+        # before a command runs.
         self.assertLess(main.index('"shutdown"'), call)
-        self.assertLess(call, main.index("If prefix's init is not running"))
+        self.assertLess(main.index('Wait until shellspawn starts'), call)
+        self.assertLess(main.index('pidInit = spawnInitProcess();'), call)
         self.assertLess(call, main.index('spawnShell('))
         writer = function(source, 'writeResolverConfig')
         self.assertLess(writer.index('seteuid(g_originalUid);'), writer.index('writeFileIfChanged('))
