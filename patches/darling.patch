@@ -10193,10 +10193,35 @@ index 6617ef8..73071f7 100644
  		static char vchroot_buffer[4096];
  		uint64_t vchroot_path_length = 0;
 diff --git a/src/tools/open.m b/src/tools/open.m
-index 126bd394c..f62c2e0e8 100644
+index 126bd394..a309f156 100644
 --- a/src/tools/open.m
 +++ b/src/tools/open.m
-@@ -150,7 +150,15 @@ int main(int argc, char *argv[])
+@@ -27,11 +27,15 @@
+ #include <stdbool.h>
+ 
+ #import <Foundation/NSArray.h>
++#import <Foundation/NSFileManager.h>
+ #import <Foundation/NSString.h>
+ #import <Foundation/NSURL.h>
+ #import <AppKit/NSWorkspace.h>
+ #include <CoreServices/CoreServices.h>
+ 
++// LaunchServices (LSHostOpen.c): shows files selected in the host file manager.
++extern OSStatus _LSRevealURLsOnHost(CFArrayRef urls);
++
+ static void usage(void);
+ 
+ int main(int argc, char *argv[])
+@@ -138,7 +142,7 @@ int main(int argc, char *argv[])
+ 		}
+ 	}
+ 
+-	if (header || reveal || readStdin)
++	if (header || readStdin)
+ 	{
+ 		fprintf(stderr, "This operation is not implemented yet. Sorry.\n");
+ 		return EXIT_FAILURE;
+@@ -150,12 +154,48 @@ int main(int argc, char *argv[])
  		NSURL** urls = (NSURL**) malloc(count * sizeof(NSURL*));
  
  		for (int i = 0; i < count; i++)
@@ -10213,6 +10238,39 @@ index 126bd394c..f62c2e0e8 100644
  		
  		filenames = [NSArray arrayWithObjects: urls count: count];
  		free(urls);
+ 	}
+ 
++	// -R: show the files in the file manager instead of opening them, as
++	// Finder's reveal does. macOS refuses a path that does not exist.
++	if (reveal)
++	{
++		NSMutableArray<NSURL*>* files = [NSMutableArray array];
++
++		if (optind >= argc)
++		{
++			usage();
++			return EXIT_FAILURE;
++		}
++		for (int i = optind; i < argc; i++)
++		{
++			NSString* arg = [NSString stringWithUTF8String: argv[i]];
++			NSURL* url = [arg hasPrefix: @"file:"] ? [NSURL URLWithString: arg] : [NSURL fileURLWithPath: arg];
++			struct stat st;
++
++			if (url == nil || ![url isFileURL] || stat([[url path] fileSystemRepresentation], &st) != 0)
++			{
++				fprintf(stderr, "The file %s does not exist.\n", argv[i]);
++				return EXIT_FAILURE;
++			}
++			[files addObject: url];
++		}
++		filenames = files;
++		return _LSRevealURLsOnHost((CFArrayRef) filenames) == noErr ? EXIT_SUCCESS : EXIT_FAILURE;
++	}
++
+ 	OSStatus result = noErr;
+ 	if (useDefTextEditor)
+ 	{
 diff --git a/src/CoreAudio/AudioTrace.h b/src/CoreAudio/AudioTrace.h
 new file mode 100644
 --- /dev/null
@@ -11196,9 +11254,10 @@ index bb7f35068..957cc9d3e 100644
  		UTType.m
 diff --git a/src/frameworks/CoreServices/src/LaunchServices/LSHostOpen.h b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpen.h
 new file mode 100644
+index 00000000..cf215ec1
 --- /dev/null
 +++ b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpen.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,49 @@
 +/*
 +This file is part of Darling.
 +
@@ -11237,6 +11296,12 @@ new file mode 100644
 +/* Reports the host opener as the default application for a host-opened URL. */
 +OSStatus _LSGetHostHandlerForURL(CFURLRef url, FSRef* outAppRef, CFURLRef* outAppURL);
 +
++/*
++ * Shows the files behind these file URLs selected in the host's file manager,
++ * as Finder's reveal does. Used by NSWorkspace, open -R and osascript.
++ */
++OSStatus _LSRevealURLsOnHost(CFArrayRef urls);
++
 +#ifdef __cplusplus
 +}
 +#endif
@@ -11244,9 +11309,10 @@ new file mode 100644
 +#endif
 diff --git a/src/frameworks/CoreServices/src/LaunchServices/LSHostOpen.c b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpen.c
 new file mode 100644
+index 00000000..d55678f6
 --- /dev/null
 +++ b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpen.c
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,266 @@
 +/*
 +This file is part of Darling.
 +
@@ -11283,6 +11349,8 @@ new file mode 100644
 +#include <string.h>
 +
 +extern struct elf_calls* _elfcalls;
++/* libsystem_kernel: the host path of a guest path. */
++extern int __darling_vchroot_expand(const char* path, char* out);
 +
 +/* Where the host's root file system appears inside the prefix. */
 +#define HOST_ROOT "/Volumes/SystemRoot"
@@ -11454,11 +11522,69 @@ new file mode 100644
 +	}
 +	return noErr;
 +}
++
++#define HOST_PATH_SIZE 4096
++
++/* Host path of a guest file URL, in a HOST_PATH_SIZE buffer. */
++static Boolean copy_host_path(CFURLRef url, char* out)
++{
++	char guest[HOST_PATH_SIZE];
++
++	if (url == NULL || CFGetTypeID(url) != CFURLGetTypeID()
++		|| !CFURLGetFileSystemRepresentation(url, TRUE, (UInt8*) guest, sizeof(guest))
++		|| guest[0] != '/')
++		return FALSE;
++	if (__darling_vchroot_expand(guest, out) < 0)
++		return FALSE;
++	return out[0] == '/';
++}
++
++OSStatus _LSRevealURLsOnHost(CFArrayRef urls)
++{
++	const char* list[LS_HOST_REVEAL_MAX_PATHS];
++	const struct ls_host_api* api;
++	CFIndex count = urls ? CFArrayGetCount(urls) : 0;
++	char* paths;
++	int r;
++
++	if (count <= 0 || count > LS_HOST_REVEAL_MAX_PATHS)
++		return paramErr;
++	paths = malloc((size_t) count * HOST_PATH_SIZE);
++	if (paths == NULL)
++		return memFullErr;
++	for (CFIndex i = 0; i < count; i++)
++	{
++		list[i] = paths + i * HOST_PATH_SIZE;
++		if (!copy_host_path((CFURLRef) CFArrayGetValueAtIndex(urls, i), paths + i * HOST_PATH_SIZE))
++		{
++			free(paths);
++			return paramErr;
++		}
++	}
++
++	api = get_host_api();
++	if (api == NULL)
++	{
++		fprintf(stderr, "LaunchServices: cannot reveal files: host libsystemd is unavailable\n");
++		free(paths);
++		return kLSApplicationNotFoundErr;
++	}
++
++	r = _LSHostRevealPaths(api, list, (unsigned long) count, NULL);
++	free(paths);
++	if (r < 0)
++	{
++		fprintf(stderr, "LaunchServices: host file manager did not show the files (error %d)\n", -r);
++		return kLSServerCommunicationErr;
++	}
++	return noErr;
++}
 diff --git a/src/frameworks/CoreServices/src/LaunchServices/LSHostOpenBus.h b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpenBus.h
 new file mode 100644
+index 00000000..3d43e12a
 --- /dev/null
 +++ b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpenBus.h
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,130 @@
 +/*
 +This file is part of Darling.
 +
@@ -11545,7 +11671,11 @@ new file mode 100644
 +{
 +	LS_HOST_OPEN_VIA_PORTAL = 1,
 +	LS_HOST_OPEN_VIA_SYSTEMD = 2,
++	LS_HOST_OPEN_VIA_FILE_MANAGER = 3,
 +};
++
++/* Most paths one reveal passes to the file manager. */
++#define LS_HOST_REVEAL_MAX_PATHS 64
 +
 +/* 1 if the URL has a scheme that is handed to the host (http, https, mailto). */
 +int _LSHostOpenSchemeSupported(const char* url);
@@ -11565,6 +11695,21 @@ new file mode 100644
 + */
 +int _LSHostOpenURL(const struct ls_host_api* api, const char* url, int* method);
 +
++/*
++ * Writes the file:// URI of an absolute host path to out: RFC 3986 unreserved
++ * characters and "/" stay, other bytes are percent-encoded. 0 or -EINVAL.
++ */
++int _LSHostFileURI(const char* path, char* out, unsigned long size);
++
++/*
++ * Shows the host paths selected in the user's file manager, as Finder's
++ * reveal does, through org.freedesktop.FileManager1.ShowItems. If no file
++ * manager answers, opens the first path's folder with xdg-open in a transient
++ * systemd user service. Returns 0 and stores the method used in *method (may
++ * be NULL), or a negative errno.
++ */
++int _LSHostRevealPaths(const struct ls_host_api* api, const char* const* paths, unsigned long count, int* method);
++
 +#ifdef __cplusplus
 +}
 +#endif
@@ -11572,9 +11717,10 @@ new file mode 100644
 +#endif
 diff --git a/src/frameworks/CoreServices/src/LaunchServices/LSHostOpenBus.c b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpenBus.c
 new file mode 100644
+index 00000000..d414feb9
 --- /dev/null
 +++ b/src/frameworks/CoreServices/src/LaunchServices/LSHostOpenBus.c
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,393 @@
 +/*
 +This file is part of Darling.
 +
@@ -11599,6 +11745,7 @@ new file mode 100644
 +#include <string.h>
 +#include <strings.h>
 +#include <time.h>
++#include <stdlib.h>
 +#include <unistd.h>
 +
 +#define DEFAULT_TIMEOUT_USEC (10ULL * 1000 * 1000)
@@ -11851,6 +11998,120 @@ new file mode 100644
 +	}
 +
 +	api->sd_bus_flush_close_unref(bus);
++	return r < 0 ? r : 0;
++}
++
++int _LSHostFileURI(const char* path, char* out, unsigned long size)
++{
++	static const char hex[] = "0123456789ABCDEF";
++	unsigned long n = 7;
++
++	if (path == NULL || path[0] != '/' || size < 8 || strlen(path) > LS_HOST_OPEN_MAX_URL_LENGTH)
++		return -LS_HOST_LINUX_EINVAL;
++	memcpy(out, "file://", 7);
++	for (const unsigned char* p = (const unsigned char*) path; *p; p++)
++	{
++		unsigned char c = *p;
++		int plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
++			|| c == '-' || c == '.' || c == '_' || c == '~' || c == '/';
++
++		if (c < 0x20 || c == 0x7f)
++			return -LS_HOST_LINUX_EINVAL;
++		if (n + (plain ? 1 : 3) >= size)
++			return -LS_HOST_LINUX_EINVAL;
++		if (plain)
++			out[n++] = (char) c;
++		else
++		{
++			out[n++] = '%';
++			out[n++] = hex[c >> 4];
++			out[n++] = hex[c & 15];
++		}
++	}
++	out[n] = '\0';
++	return 0;
++}
++
++static int reveal_via_file_manager(const struct ls_host_api* api, void* bus, char** uris)
++{
++	void* m = NULL;
++	int r = api->sd_bus_message_new_method_call(bus, &m, "org.freedesktop.FileManager1",
++		"/org/freedesktop/FileManager1", "org.freedesktop.FileManager1", "ShowItems");
++	if (r < 0)
++		return r;
++
++	r = api->sd_bus_message_append_strv(m, uris);
++	if (r >= 0)
++		r = api->sd_bus_message_append(m, "s", "");
++	if (r >= 0)
++		r = call(api, bus, m);
++	api->sd_bus_message_unref(m);
++	return r;
++}
++
++int _LSHostRevealPaths(const struct ls_host_api* api, const char* const* paths, unsigned long count, int* method)
++{
++	const unsigned long uri_size = LS_HOST_OPEN_MAX_URL_LENGTH * 3 + 8;
++	char* uris[LS_HOST_REVEAL_MAX_PATHS + 1];
++	char* folder = NULL;
++	void* bus = NULL;
++	unsigned long built = 0;
++	int r = 0;
++
++	if (paths == NULL || count == 0 || count > LS_HOST_REVEAL_MAX_PATHS)
++		return -LS_HOST_LINUX_EINVAL;
++	if (!api_complete(api))
++		return -LS_HOST_LINUX_ENOSYS;
++
++	for (; built < count; built++)
++	{
++		uris[built] = malloc(uri_size);
++		if (uris[built] == NULL || (r = _LSHostFileURI(paths[built], uris[built], uri_size)) < 0)
++		{
++			if (uris[built] != NULL)
++				built++;
++			if (r == 0)
++				r = -LS_HOST_LINUX_EINVAL;
++			goto out;
++		}
++	}
++	uris[built] = NULL;
++
++	r = open_session_bus(api, &bus);
++	if (r < 0)
++		goto out;
++
++	r = reveal_via_file_manager(api, bus, uris);
++	if (r >= 0)
++	{
++		if (method)
++			*method = LS_HOST_OPEN_VIA_FILE_MANAGER;
++	}
++	/* A file manager that timed out may still show the files. */
++	else if (r != -LS_HOST_LINUX_ETIMEDOUT)
++	{
++		/* Fall back to the folder that holds the first path. */
++		char* slash;
++		folder = strdup(uris[0]);
++		slash = folder ? strrchr(folder + strlen("file://"), '/') : NULL;
++		if (slash == NULL)
++			r = -LS_HOST_LINUX_EINVAL;
++		else
++		{
++			if (slash == folder + strlen("file://"))
++				slash++;
++			*slash = '\0';
++			r = open_via_systemd(api, bus, folder);
++			if (r >= 0 && method)
++				*method = LS_HOST_OPEN_VIA_SYSTEMD;
++		}
++	}
++	api->sd_bus_flush_close_unref(bus);
++
++out:
++	free(folder);
++	for (unsigned long i = 0; i < built; i++)
++		free(uris[i]);
 +	return r < 0 ? r : 0;
 +}
 diff --git a/src/frameworks/CoreServices/src/CarbonCore/Gestalt.cpp b/src/frameworks/CoreServices/src/CarbonCore/Gestalt.cpp
@@ -42148,3 +42409,744 @@ index 4c1f14f2..ee786a02 100644
  make_fat(system_coreservices)
  
  install(TARGETS system_coreservices DESTINATION libexec/darling/usr/lib/system)
+diff --git a/src/tools/CMakeLists.txt b/src/tools/CMakeLists.txt
+index d786b619..0c064b55 100644
+--- a/src/tools/CMakeLists.txt
++++ b/src/tools/CMakeLists.txt
+@@ -22,4 +22,9 @@ if (COMPONENT_gui)
+ 	add_darling_executable(open open.m)
+ 	target_link_libraries(open CoreServices Foundation AppKit)
+ 	install(TARGETS open DESTINATION libexec/darling/usr/bin)
++
++	# The AppleScript Riot's League client uses: Finder's reveal (osa_script.h).
++	add_darling_executable(osascript osascript/osascript.c osascript/osa_script.c)
++	target_link_libraries(osascript CoreServices CoreFoundation)
++	install(TARGETS osascript DESTINATION libexec/darling/usr/bin)
+ endif()
+diff --git a/src/tools/osascript/osa_script.c b/src/tools/osascript/osa_script.c
+new file mode 100644
+index 00000000..66db75f6
+--- /dev/null
++++ b/src/tools/osascript/osa_script.c
+@@ -0,0 +1,423 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2026 Darling developers
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#include "osa_script.h"
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#define MAX_TOKENS 32
++#define MAX_DEPTH 16
++#define MAX_ACTIONS 256
++#define MAX_OWNED 1024
++
++enum token_kind { T_WORD, T_STRING, T_LPAREN, T_RPAREN };
++
++struct token
++{
++	enum token_kind kind;
++	int start, end;
++	char* text;
++};
++
++struct compiler
++{
++	const char* script;
++	struct osa_action actions[MAX_ACTIONS];
++	int count;
++	const char* stack[MAX_DEPTH];
++	int depth;
++	char* owned[MAX_OWNED];
++	int owned_count;
++	struct osa_error* error;
++};
++
++static int fail(struct compiler* c, int syntax, int number, int start, int end, const char* format, ...)
++{
++	va_list ap;
++
++	c->error->syntax = syntax;
++	c->error->number = number;
++	c->error->start = start;
++	c->error->end = end;
++	va_start(ap, format);
++	vsnprintf(c->error->message, sizeof(c->error->message), format, ap);
++	va_end(ap);
++	return -1;
++}
++
++static char* own(struct compiler* c, const char* text, size_t len)
++{
++	char* copy;
++
++	if (c->owned_count >= MAX_OWNED || (copy = malloc(len + 1)) == NULL)
++		return NULL;
++	memcpy(copy, text, len);
++	copy[len] = '\0';
++	c->owned[c->owned_count++] = copy;
++	return copy;
++}
++
++/*
++ * Blanks comments and line continuations in place, keeping every offset, and
++ * leaves strings alone. Returns 0 or -1 for an unterminated string or comment.
++ */
++static int strip(struct compiler* c, char* text)
++{
++	int join = 0;
++
++	for (int i = 0; text[i]; )
++	{
++		if (text[i] == '"')
++		{
++			int start = i++;
++			while (text[i] && text[i] != '"')
++				i += (text[i] == '\\' && text[i + 1]) ? 2 : 1;
++			if (!text[i])
++				return fail(c, 1, OSA_ERR_SYNTAX, start, i,
++					"Expected \xe2\x80\x9c\"\xe2\x80\x9d but found end of script.");
++			i++;
++		}
++		else if ((text[i] == '-' && text[i + 1] == '-') || text[i] == '#')
++		{
++			while (text[i] && text[i] != '\n' && text[i] != '\r')
++				text[i++] = ' ';
++		}
++		else if (text[i] == '(' && text[i + 1] == '*')
++		{
++			int start = i, nesting = 0;
++			do
++			{
++				if (text[i] == '(' && text[i + 1] == '*')
++				{
++					nesting++;
++					text[i++] = ' ';
++					text[i++] = ' ';
++				}
++				else if (text[i] == '*' && text[i + 1] == ')')
++				{
++					nesting--;
++					text[i++] = ' ';
++					text[i++] = ' ';
++				}
++				else
++				{
++					if (text[i] != '\n' && text[i] != '\r')
++						text[i] = ' ';
++					i++;
++				}
++			} while (nesting > 0 && text[i]);
++			if (nesting > 0)
++				return fail(c, 1, OSA_ERR_SYNTAX, start, i,
++					"Expected \xe2\x80\x9c*)\xe2\x80\x9d but found end of script.");
++		}
++		else if ((unsigned char) text[i] == 0xc2 && (unsigned char) text[i + 1] == 0xac)
++		{
++			/* ¬ continues the statement on the next line. */
++			text[i++] = ' ';
++			text[i++] = ' ';
++			join = 1;
++		}
++		else if (text[i] == '\n' || text[i] == '\r')
++		{
++			if (join)
++				text[i] = ' ';
++			join = 0;
++			i++;
++		}
++		else
++			i++;
++	}
++	return 0;
++}
++
++static int tokenize(struct compiler* c, const char* text, int start, int end, struct token* tokens, int* count)
++{
++	int n = 0;
++
++	for (int i = start; i < end; )
++	{
++		struct token* t;
++
++		if (text[i] == ' ' || text[i] == '\t')
++		{
++			i++;
++			continue;
++		}
++		if (n == MAX_TOKENS)
++			return fail(c, 1, OSA_ERR_SYNTAX, i, end, "This statement is too long.");
++		t = &tokens[n++];
++		t->start = i;
++		if (text[i] == '(' || text[i] == ')')
++		{
++			t->kind = text[i] == '(' ? T_LPAREN : T_RPAREN;
++			t->text = text[i] == '(' ? "(" : ")";
++			t->end = ++i;
++		}
++		else if (text[i] == '"')
++		{
++			char value[4096];
++			size_t len = 0;
++
++			for (i++; i < end && text[i] != '"'; i++)
++			{
++				char ch = text[i];
++				if (ch == '\\' && i + 1 < end)
++				{
++					ch = text[++i];
++					ch = ch == 'n' ? '\n' : ch == 't' ? '\t' : ch == 'r' ? '\r' : ch;
++				}
++				if (len + 1 >= sizeof(value))
++					return fail(c, 1, OSA_ERR_SYNTAX, t->start, i, "This string is too long.");
++				value[len++] = ch;
++			}
++			if (i >= end)
++				return fail(c, 1, OSA_ERR_SYNTAX, t->start, end,
++					"Expected \xe2\x80\x9c\"\xe2\x80\x9d but found end of line.");
++			t->end = ++i;
++			t->kind = T_STRING;
++			if ((t->text = own(c, value, len)) == NULL)
++				return fail(c, 1, OSA_ERR_SYNTAX, t->start, t->end, "Out of memory.");
++		}
++		else
++		{
++			while (i < end && text[i] != ' ' && text[i] != '\t' && text[i] != '"'
++					&& text[i] != '(' && text[i] != ')')
++				i++;
++			t->end = i;
++			t->kind = T_WORD;
++			if ((t->text = own(c, text + t->start, (size_t) (i - t->start))) == NULL)
++				return fail(c, 1, OSA_ERR_SYNTAX, t->start, t->end, "Out of memory.");
++		}
++	}
++	*count = n;
++	return 0;
++}
++
++static int is_word(const struct token* tokens, int n, int i, const char* word)
++{
++	return i < n && tokens[i].kind == T_WORD && strcasecmp(tokens[i].text, word) == 0;
++}
++
++static int is_string(const struct token* tokens, int n, int i)
++{
++	return i < n && tokens[i].kind == T_STRING;
++}
++
++static int unexpected(struct compiler* c, const struct token* tokens, int n, int i, int line_end)
++{
++	if (i >= n)
++		return fail(c, 1, OSA_ERR_SYNTAX, line_end, line_end,
++			"Expected expression but found end of line.");
++	return fail(c, 1, OSA_ERR_SYNTAX, tokens[i].start, tokens[i].end,
++		"Expected end of line, etc. but found \xe2\x80\x9c%s\xe2\x80\x9d.", tokens[i].text);
++}
++
++/* POSIX file "p", (POSIX file "p"), either "as alias"; or "p" as POSIX file. */
++static int parse_file(struct compiler* c, const struct token* tokens, int n, int i, int line_end, const char** path)
++{
++	int paren = i < n && tokens[i].kind == T_LPAREN;
++
++	if (is_string(tokens, n, i) && is_word(tokens, n, i + 1, "as")
++			&& is_word(tokens, n, i + 2, "POSIX") && is_word(tokens, n, i + 3, "file"))
++	{
++		*path = tokens[i].text;
++		i += 4;
++	}
++	else
++	{
++		i += paren;
++		if (!is_word(tokens, n, i, "POSIX") || !is_word(tokens, n, i + 1, "file") || !is_string(tokens, n, i + 2))
++			return unexpected(c, tokens, n, i, line_end);
++		*path = tokens[i + 2].text;
++		i += 3;
++		if (paren)
++		{
++			if (i >= n || tokens[i].kind != T_RPAREN)
++				return unexpected(c, tokens, n, i, line_end);
++			i++;
++		}
++		if (is_word(tokens, n, i, "as") && is_word(tokens, n, i + 1, "alias"))
++			i += 2;
++	}
++	return i == n ? 0 : unexpected(c, tokens, n, i, line_end);
++}
++
++static int add(struct compiler* c, enum osa_command command, const char* application,
++	const char* path, int start, int end)
++{
++	struct osa_action* a;
++
++	if (c->count == MAX_ACTIONS)
++		return fail(c, 1, OSA_ERR_SYNTAX, start, end, "This script is too long.");
++	a = &c->actions[c->count++];
++	a->command = command;
++	a->application = application;
++	a->path = path;
++	a->start = start;
++	a->end = end;
++	return 0;
++}
++
++static int parse_command(struct compiler* c, const struct token* tokens, int n, int i,
++	const char* application, int line_end)
++{
++	int start = tokens[i].start, end = tokens[n - 1].end;
++	const char* path;
++
++	if (is_word(tokens, n, i, "activate"))
++	{
++		if (i + 1 == n)
++			return add(c, OSA_ACTIVATE, application, NULL, start, end);
++		if (is_word(tokens, n, i + 1, "application") && is_string(tokens, n, i + 2) && i + 3 == n)
++			return add(c, OSA_ACTIVATE, tokens[i + 2].text, NULL, start, end);
++		return unexpected(c, tokens, n, i + 1, line_end);
++	}
++	if (is_word(tokens, n, i, "reveal") || is_word(tokens, n, i, "select"))
++	{
++		if (parse_file(c, tokens, n, i + 1, line_end, &path) < 0)
++			return -1;
++		return add(c, OSA_REVEAL, application, path, start, end);
++	}
++	return fail(c, 1, OSA_ERR_SYNTAX, tokens[i].start, tokens[i].end,
++		"osascript in Darling does not understand \xe2\x80\x9c%s\xe2\x80\x9d; it runs activate and Finder's reveal.",
++		tokens[i].text);
++}
++
++static int parse_line(struct compiler* c, const char* text, int start, int end)
++{
++	struct token tokens[MAX_TOKENS];
++	int n;
++
++	if (tokenize(c, text, start, end, tokens, &n) < 0)
++		return -1;
++	if (n == 0)
++		return 0;
++
++	if (is_word(tokens, n, 0, "tell"))
++	{
++		if (!is_word(tokens, n, 1, "application") || !is_string(tokens, n, 2))
++			return unexpected(c, tokens, n, is_word(tokens, n, 1, "application") ? 2 : 1, end);
++		if (n == 3)
++		{
++			if (c->depth == MAX_DEPTH)
++				return fail(c, 1, OSA_ERR_SYNTAX, tokens[0].start, tokens[2].end, "Too many nested tell blocks.");
++			c->stack[c->depth++] = tokens[2].text;
++			return 0;
++		}
++		if (!is_word(tokens, n, 3, "to") || n == 4)
++			return unexpected(c, tokens, n, n == 4 ? 4 : 3, end);
++		return parse_command(c, tokens, n, 4, tokens[2].text, end);
++	}
++	if (is_word(tokens, n, 0, "end"))
++	{
++		if (n > 2 || (n == 2 && !is_word(tokens, n, 1, "tell")))
++			return unexpected(c, tokens, n, n == 2 ? 1 : 2, end);
++		if (c->depth == 0)
++			return fail(c, 1, OSA_ERR_SYNTAX, tokens[0].start, tokens[n - 1].end,
++				"Expected end of script but found \xe2\x80\x9c" "end\xe2\x80\x9d.");
++		c->depth--;
++		return 0;
++	}
++	return parse_command(c, tokens, n, 0, c->depth ? c->stack[c->depth - 1] : NULL, end);
++}
++
++static int compile(struct compiler* c, char* text)
++{
++	int length = (int) strlen(text);
++
++	if (strip(c, text) < 0)
++		return -1;
++	for (int start = 0; start <= length; )
++	{
++		int end = start;
++		while (end < length && text[end] != '\n' && text[end] != '\r')
++			end++;
++		if (parse_line(c, text, start, end) < 0)
++			return -1;
++		start = end + 1;
++	}
++	if (c->depth > 0)
++		return fail(c, 1, OSA_ERR_SYNTAX, length, length,
++			"Expected \xe2\x80\x9c" "end\xe2\x80\x9d or \xe2\x80\x9c" "end tell\xe2\x80\x9d but found end of script.");
++	return 0;
++}
++
++static int check(struct compiler* c, const struct osa_action* a)
++{
++	if (a->command != OSA_REVEAL)
++		return 0;
++	if (a->application == NULL || strcasecmp(a->application, "Finder") != 0)
++	{
++		if (a->application == NULL)
++			return fail(c, 0, OSA_ERR_NOT_UNDERSTOOD, a->start, a->end,
++				"\xc2\xabscript\xc2\xbb doesn\xe2\x80\x99t understand the \xe2\x80\x9creveal\xe2\x80\x9d message.");
++		return fail(c, 0, OSA_ERR_NOT_UNDERSTOOD, a->start, a->end,
++			"%s got an error: %s doesn\xe2\x80\x99t understand the \xe2\x80\x9creveal\xe2\x80\x9d message.",
++			a->application, a->application);
++	}
++	if (a->path[0] != '/')
++		return fail(c, 0, OSA_ERR_CANT_GET, a->start, a->end,
++			"Finder got an error: Can\xe2\x80\x99t get POSIX file \"%s\".", a->path);
++	return 0;
++}
++
++int osa_run(const char* script, osa_perform perform, void* context, struct osa_error* error)
++{
++	struct compiler* c = calloc(1, sizeof(*c));
++	char* text = script ? strdup(script) : NULL;
++	int r = -1;
++
++	memset(error, 0, sizeof(*error));
++	if (c == NULL || text == NULL)
++	{
++		snprintf(error->message, sizeof(error->message), "Out of memory.");
++		error->number = OSA_ERR_SYNTAX;
++		goto out;
++	}
++	c->script = script;
++	c->error = error;
++
++	if (compile(c, text) < 0)
++		goto out;
++	for (int i = 0; i < c->count; i++)
++	{
++		if (check(c, &c->actions[i]) < 0 || perform(&c->actions[i], context, error) < 0)
++			goto out;
++	}
++	r = 0;
++
++out:
++	if (c != NULL)
++	{
++		for (int i = 0; i < c->owned_count; i++)
++			free(c->owned[i]);
++		free(c);
++	}
++	free(text);
++	return r;
++}
++
++void osa_format_error(const struct osa_error* error, char* out, unsigned long size)
++{
++	snprintf(out, size, "%d:%d: %s error: %s (%d)", error->start, error->end,
++		error->syntax ? "syntax" : "execution", error->message, error->number);
++}
+diff --git a/src/tools/osascript/osa_script.h b/src/tools/osascript/osa_script.h
+new file mode 100644
+index 00000000..e153fa76
+--- /dev/null
++++ b/src/tools/osascript/osa_script.h
+@@ -0,0 +1,84 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2026 Darling developers
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++ * The part of AppleScript osascript understands, with no Darling or
++ * CoreFoundation dependencies so it can be built and tested on Linux.
++ *
++ * Statements, one per line (¬ continues a line; --, # and (* *) comments):
++ *   tell application "Name"            ... end tell
++ *   tell application "Name" to <command>
++ *   activate
++ *   reveal <file>        Finder; select is the same
++ * where <file> is POSIX file "/path", (POSIX file "/path"), optionally
++ * "as alias", or "/path" as POSIX file.
++ *
++ * Like AppleScript, the whole script is compiled before anything runs, so a
++ * syntax error runs nothing.
++ */
++
++#ifndef OSA_SCRIPT_H_
++#define OSA_SCRIPT_H_
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* AppleScript error numbers */
++#define OSA_ERR_SYNTAX (-2741)          /* errOSASyntaxError */
++#define OSA_ERR_NOT_UNDERSTOOD (-1708)  /* errAEEventNotHandled */
++#define OSA_ERR_CANT_GET (-1728)        /* errAENoSuchObject */
++#define OSA_ERR_APP_NOT_RUNNING (-600)  /* procNotFound */
++
++enum osa_command
++{
++	OSA_ACTIVATE = 1,
++	OSA_REVEAL = 2,
++};
++
++struct osa_action
++{
++	enum osa_command command;
++	const char* application;  /* NULL outside a tell block */
++	const char* path;         /* OSA_REVEAL: the POSIX path */
++	int start, end;           /* character range in the script */
++};
++
++struct osa_error
++{
++	int start, end;
++	int number;
++	char message[512];
++	int syntax;               /* 1: syntax error, 0: execution error */
++};
++
++/* Runs one action; returns 0, or fills `error` and returns -1. */
++typedef int (*osa_perform)(const struct osa_action* action, void* context, struct osa_error* error);
++
++/* Compiles and runs `script`. Returns 0, or -1 with `error` filled. */
++int osa_run(const char* script, osa_perform perform, void* context, struct osa_error* error);
++
++/* Formats an error as osascript prints it: "<start>:<end>: <kind> error: <message> (<number>)". */
++void osa_format_error(const struct osa_error* error, char* out, unsigned long size);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/tools/osascript/osascript.c b/src/tools/osascript/osascript.c
+new file mode 100644
+index 00000000..1b0c70b1
+--- /dev/null
++++ b/src/tools/osascript/osascript.c
+@@ -0,0 +1,202 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2026 Darling developers
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++ * osascript for the part of AppleScript in osa_script.h. Finder's reveal
++ * shows the file in the host's file manager through LaunchServices.
++ */
++
++#include "osa_script.h"
++#include <CoreFoundation/CoreFoundation.h>
++#include <CoreServices/CoreServices.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define MAX_SCRIPT (1024 * 1024)
++
++/* LaunchServices (LSHostOpen.c): shows files selected in the host file manager. */
++extern OSStatus _LSRevealURLsOnHost(CFArrayRef urls);
++
++static void usage(void)
++{
++	fprintf(stderr, "usage: osascript [-l language] [-e script] [-i] [-s {ehso}] [programfile] [argument ...]\n");
++}
++
++static int perform(const struct osa_action* action, void* context, struct osa_error* error)
++{
++	struct stat st;
++	CFURLRef url;
++	CFArrayRef urls;
++	OSStatus status;
++
++	(void) context;
++	/* The host file manager comes to the front by itself. */
++	if (action->command != OSA_REVEAL)
++		return 0;
++
++	if (stat(action->path, &st) != 0)
++	{
++		error->number = OSA_ERR_CANT_GET;
++		snprintf(error->message, sizeof(error->message),
++			"Finder got an error: Can\xe2\x80\x99t get POSIX file \"%s\".", action->path);
++		goto fail;
++	}
++
++	url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*) action->path,
++		(CFIndex) strlen(action->path), S_ISDIR(st.st_mode));
++	urls = url ? CFArrayCreate(NULL, (const void**) &url, 1, &kCFTypeArrayCallBacks) : NULL;
++	status = urls ? _LSRevealURLsOnHost(urls) : memFullErr;
++	if (urls)
++		CFRelease(urls);
++	if (url)
++		CFRelease(url);
++	if (status == noErr)
++		return 0;
++
++	error->number = OSA_ERR_APP_NOT_RUNNING;
++	snprintf(error->message, sizeof(error->message), "Finder got an error: Application isn\xe2\x80\x99t running.");
++
++fail:
++	error->syntax = 0;
++	error->start = action->start;
++	error->end = action->end;
++	return -1;
++}
++
++static char* read_all(FILE* file)
++{
++	size_t size = 0, cap = 4096;
++	char* text = malloc(cap);
++
++	while (text)
++	{
++		size_t got = fread(text + size, 1, cap - size - 1, file);
++		size += got;
++		if (got == 0)
++			break;
++		if (size + 1 == cap)
++		{
++			char* bigger = cap >= MAX_SCRIPT ? NULL : realloc(text, cap * 2);
++			if (bigger == NULL)
++			{
++				free(text);
++				return NULL;
++			}
++			text = bigger;
++			cap *= 2;
++		}
++	}
++	if (text)
++		text[size] = '\0';
++	return text;
++}
++
++static int append_statement(char** script, const char* statement)
++{
++	size_t old = *script ? strlen(*script) : 0;
++	char* joined = realloc(*script, old + strlen(statement) + 2);
++
++	if (joined == NULL)
++		return -1;
++	/* Each -e is one line of the script. */
++	if (old)
++		joined[old++] = '\n';
++	strcpy(joined + old, statement);
++	*script = joined;
++	return 0;
++}
++
++int main(int argc, char** argv)
++{
++	struct osa_error error;
++	char message[1024];
++	char* script = NULL;
++	int c;
++
++	while ((c = getopt(argc, argv, "e:l:is:")) != -1)
++	{
++		switch (c)
++		{
++			case 'e':
++				if (append_statement(&script, optarg) < 0)
++				{
++					fprintf(stderr, "osascript: out of memory\n");
++					return 1;
++				}
++				break;
++			case 'l':
++				if (strcasecmp(optarg, "AppleScript") != 0)
++				{
++					fprintf(stderr, "osascript: the %s language is not available in Darling.\n", optarg);
++					return 1;
++				}
++				break;
++			case 'i':
++				fprintf(stderr, "osascript: interactive mode is not available in Darling.\n");
++				return 1;
++			case 's':
++				if (optarg[strspn(optarg, "ehso")] != '\0')
++				{
++					fprintf(stderr, "osascript: unknown output flag in \"%s\"\n", optarg);
++					return 1;
++				}
++				break;
++			default:
++				usage();
++				return 1;
++		}
++	}
++
++	/* Without -e the script is the program file (or stdin); the rest are its arguments. */
++	if (script == NULL)
++	{
++		FILE* file = stdin;
++		if (optind < argc && strcmp(argv[optind], "-") != 0)
++		{
++			file = fopen(argv[optind], "r");
++			if (file == NULL)
++			{
++				fprintf(stderr, "osascript: %s: No such file or directory\n", argv[optind]);
++				return 1;
++			}
++		}
++		script = read_all(file);
++		if (file != stdin)
++			fclose(file);
++		if (script == NULL)
++		{
++			fprintf(stderr, "osascript: could not read the script\n");
++			return 1;
++		}
++	}
++
++	if (osa_run(script, perform, NULL, &error) < 0)
++	{
++		osa_format_error(&error, message, sizeof(message));
++		fprintf(stderr, "%s\n", message);
++		free(script);
++		return 1;
++	}
++	free(script);
++	return 0;
++}

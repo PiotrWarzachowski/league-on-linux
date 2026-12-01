@@ -45,10 +45,20 @@ index 393a1eb..ad81126 100644
  		xkbfile
  )
 diff --git a/AppKit/MacWorkspace.m b/AppKit/MacWorkspace.m
-index ba52cd3..abd7971 100644
+index ba52cd3..65f5cb7 100644
 --- a/AppKit/MacWorkspace.m
 +++ b/AppKit/MacWorkspace.m
-@@ -13,6 +13,32 @@
+@@ -3,6 +3,9 @@
+ #import <AppKit/NSRaise.h>
+ #include <LaunchServices/LaunchServices.h>
+ 
++// LaunchServices (LSHostOpen.c): shows files selected in the host file manager.
++extern OSStatus _LSRevealURLsOnHost(CFArrayRef urls);
++
+ @implementation NSWorkspace (macos)
+ 
+ + allocWithZone: (NSZone *) zone {
+@@ -13,6 +16,32 @@
  
  @implementation MacWorkspace
  
@@ -81,7 +91,7 @@ index ba52cd3..abd7971 100644
  - (NSImage *) iconForFile: (NSString *) path {
      // TODO: call GetIconRefFromFileInfo()
      NSUnimplementedMethod();
-@@ -95,9 +121,22 @@
+@@ -95,17 +124,36 @@
  }
  
  - (BOOL) openURL: (NSURL *) url {
@@ -107,6 +117,39 @@ index ba52cd3..abd7971 100644
  }
  
  - (BOOL) selectFile: (NSString *) path
+         inFileViewerRootedAtPath: (NSString *) rootedAtPath
+ {
+-    // TODO: call activateFileViewerSelectingURLs
+-    NSUnimplementedMethod();
+-    return NO;
++    // Darling: the host's file manager stands in for Finder. With no file,
++    // macOS opens the root folder instead.
++    if ([path length] == 0) {
++        if ([rootedAtPath length] == 0)
++            return NO;
++        return [self openURL: [NSURL fileURLWithPath: rootedAtPath]];
++    }
++    NSArray *urls = [NSArray arrayWithObject: [NSURL fileURLWithPath: path]];
++    return _LSRevealURLsOnHost((CFArrayRef) urls) == noErr;
+ }
+ 
+ - (void) slideImage: (NSImage *) image from: (NSPoint) from to: (NSPoint) to {
+@@ -263,11 +311,10 @@
+ }
+ 
+ - (void) activateFileViewerSelectingURLs: (NSArray<NSURL *> *) fileURLs {
+-    // TODO: Get the current file viewer app by calling [[NSUserDefaults
+-    // standardUserDefaults] stringForKey: @"NSFileViewer"] Get its path via
+-    // [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier]
+-    // Call [self openFile:withApplication:]
+-    NSUnimplementedMethod();
++    // Darling: the host's file manager stands in for Finder (Electron's
++    // shell.showItemInFolder comes here).
++    if ([fileURLs count] > 0)
++        _LSRevealURLsOnHost((CFArrayRef) fileURLs);
+ }
+ 
+ - (NSURL *) URLForApplicationWithBundleIdentifier: (NSString *) bundleIdentifier
 diff --git a/AppKit/NSAccessibility.m b/AppKit/NSAccessibility.m
 index 39d1b10..bd1ca65 100644
 --- a/AppKit/NSAccessibility.m

@@ -8,7 +8,7 @@
       "revision": "60ba801decee7a00782f74f6be4c8ffb013f79ff",
       "repository": "https://github.com/darlinghq/darling.git",
       "patch": "patches/darling.patch",
-      "modified_files": 126,
+      "modified_files": 128,
       "new_files": [
         "src/CoreAudio/CoreAudio/AudioConverterShim.c",
         "src/CoreAudio/AudioTrace.h",
@@ -93,7 +93,10 @@
         "src/lsof/store.c",
         "src/lsof/usage.c",
         "src/lsof/util.c",
-        "src/lsof/version.h"
+        "src/lsof/version.h",
+        "src/tools/osascript/osa_script.c",
+        "src/tools/osascript/osa_script.h",
+        "src/tools/osascript/osascript.c"
       ]
     },
     {
