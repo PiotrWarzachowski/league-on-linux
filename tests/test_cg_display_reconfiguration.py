@@ -1,4 +1,4 @@
-"""CGDisplayRegisterReconfigurationCallback and its X11 change source in the cocotron patch.
+"""CGDisplayRegisterReconfigurationCallback, its X11 change source and the AppKit screen-parameters notification in the cocotron patch.
 
 The registry and the XRandR layout comparison are compiled on the host with
 the CoreGraphics types they need; nothing talks to an X server.
@@ -274,6 +274,59 @@ class DisplayReconfigurationCallbacks(unittest.TestCase):
         self.assertIn('BOOL _reconfigDirty;', header)
         dealloc = source[source.index('- (void) dealloc {'):]
         self.assertIn('[_reconfigBaseline release];', dealloc[:dealloc.index('\n}\n')])
+
+
+
+@unittest.skipUnless(runtime.shutil.which('patch'), 'patch required')
+class ScreenParametersNotification(unittest.TestCase):
+    """NSApplicationDidChangeScreenParametersNotification follows the CG callbacks."""
+
+    def patched(self, path):
+        return runtime.CompatibilityChecks().patched('cocotron', path)
+
+    def notify(self):
+        source = self.patched(DISPLAY)
+        body = source[source.index('- (void) _notifyDisplayReconfiguration {'):]
+        return body[:body.index('\n}\n')]
+
+    def test_posted_once_after_the_callbacks(self):
+        notify = self.notify()
+        post = notify.index('postNotificationName: NSApplicationDidChangeScreenParametersNotification')
+        self.assertIn('object: NSApp]', notify[post:])
+        # macOS order: every CoreGraphics callback first, then the AppKit notification.
+        self.assertGreater(post, notify.rindex('_CGDisplayReconfigurationNotify(ids[i], flags[i]);'))
+        self.assertEqual(notify.count('NSApplicationDidChangeScreenParametersNotification'), 1)
+        # Only a real layout change posts it, and only with an application object.
+        self.assertIn('if (n && NSApp != nil)', notify[:post])
+
+    def test_layout_is_compared_without_registered_callbacks(self):
+        notify = self.notify()
+        compare = notify.index('X11ReconfigChanges(')
+        # The comparison does not depend on CoreGraphics having callbacks.
+        self.assertNotIn('_CGDisplayReconfigurationHasCallbacks', notify[:compare])
+        self.assertGreater(notify.index('_CGDisplayReconfigurationHasCallbacks()'), compare)
+
+    def test_screen_cache_is_rebuilt_before_the_notification(self):
+        notify = self.notify()
+        # The XRandR event dropped the cache; the snapshot rebuilds it, so
+        # +[NSScreen screens], mainScreen and the frames already describe the
+        # new layout when observers run.
+        rebuild = notify.index('[self _reconfigSnapshot: [self _screensLocked]]')
+        self.assertLess(rebuild, notify.index('NSApplicationDidChangeScreenParametersNotification'))
+        screen = self.patched('AppKit/NSScreen.m')
+        self.assertIn('return [[NSDisplay currentDisplay] screens];', screen)
+
+    def test_delegate_receives_the_notification(self):
+        source = self.patched('AppKit/NSApplication.m')
+        for method, call in (('registerDelegate', 'addObserver: _delegate'),
+                             ('unregisterDelegate', 'removeObserver: _delegate')):
+            body = source[source.index('- (void) %s {' % method):]
+            body = body[:body.index('\n}\n')]
+            self.assertIn('@selector\n                   (applicationDidChangeScreenParameters:)', body)
+            block = body[body.index('(applicationDidChangeScreenParameters:)'):]
+            self.assertIn(call, block)
+            self.assertIn('name: NSApplicationDidChangeScreenParametersNotification', block)
+            self.assertIn('object: self];', block)
 
 
 if __name__ == '__main__':

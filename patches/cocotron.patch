@@ -526,7 +526,7 @@ index acb19858..ed2a77c6 100644
 +
 +@end
 diff --git a/AppKit/NSApplication.m b/AppKit/NSApplication.m
-index 8e7508e..5275db4 100644
+index 8e7508e..43a99ac 100644
 --- a/AppKit/NSApplication.m
 +++ b/AppKit/NSApplication.m
 @@ -17,6 +17,10 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
@@ -647,7 +647,35 @@ index 8e7508e..5275db4 100644
  - (NSWindow *) makeWindowsPerform: (SEL) selector inOrder: (BOOL) inOrder {
      NSUnimplementedMethod();
      return nil;
-@@ -382,7 +466,18 @@ NSApplication *NSApp = nil;
+@@ -343,6 +427,13 @@ NSApplication *NSApp = nil;
+                           name: NSApplicationWillTerminateNotification
+                         object: self];
+     }
++    if ([_delegate respondsToSelector: @selector
++                   (applicationDidChangeScreenParameters:)]) {
++        [[NSNotificationCenter defaultCenter]
++                removeObserver: _delegate
++                          name: NSApplicationDidChangeScreenParametersNotification
++                        object: self];
++    }
+ }
+ 
+ - (void) registerDelegate {
+@@ -377,12 +468,32 @@ NSApplication *NSApp = nil;
+                        name: NSApplicationWillTerminateNotification
+                      object: self];
+     }
++    /* darling-lol: the delegate method of the display change notification. */
++    if ([_delegate respondsToSelector: @selector
++                   (applicationDidChangeScreenParameters:)]) {
++        [[NSNotificationCenter defaultCenter]
++                addObserver: _delegate
++                   selector: @selector(applicationDidChangeScreenParameters:)
++                       name: NSApplicationDidChangeScreenParametersNotification
++                     object: self];
++    }
+ }
+ 
  - (void) setDelegate: delegate {
      if (delegate != _delegate) {
          [self unregisterDelegate];
@@ -667,7 +695,7 @@ index 8e7508e..5275db4 100644
          [self registerDelegate];
      }
  }
-@@ -549,7 +644,56 @@ NSApplication *NSApp = nil;
+@@ -549,7 +660,56 @@ NSApplication *NSApp = nil;
      return opened;
  }
  
@@ -724,7 +752,7 @@ index 8e7508e..5275db4 100644
      NSAutoreleasePool *pool = [NSAutoreleasePool new];
      BOOL needsUntitled = YES;
  
-@@ -558,7 +702,8 @@ NSApplication *NSApp = nil;
+@@ -558,7 +718,8 @@ NSApplication *NSApp = nil;
                            object: self];
      NS_HANDLER [self reportException: localException];
      NS_ENDHANDLER
@@ -734,7 +762,7 @@ index 8e7508e..5275db4 100644
      // Load the application icon if we have one
      NSString *iconName = [[[NSBundle mainBundle] infoDictionary]
              objectForKey: @"CFBundleIconFile"];
-@@ -614,7 +759,6 @@ NSApplication *NSApp = nil;
+@@ -614,7 +775,6 @@ NSApplication *NSApp = nil;
                            object: self];
      NS_HANDLER [self reportException: localException];
      NS_ENDHANDLER
@@ -742,7 +770,7 @@ index 8e7508e..5275db4 100644
              [pool release];
  }
  
-@@ -652,7 +796,15 @@ NSApplication *NSApp = nil;
+@@ -652,7 +812,15 @@ NSApplication *NSApp = nil;
          }
      }
  
@@ -759,7 +787,7 @@ index 8e7508e..5275db4 100644
  }
  
  - (void) _checkForAppActivation {
-@@ -666,17 +818,13 @@ NSApplication *NSApp = nil;
+@@ -666,17 +834,13 @@ NSApplication *NSApp = nil;
  }
  
  - (void) run {
@@ -780,7 +808,7 @@ index 8e7508e..5275db4 100644
  
      do {
          pool = [NSAutoreleasePool new];
-@@ -716,6 +864,16 @@ NSApplication *NSApp = nil;
+@@ -716,6 +880,16 @@ NSApplication *NSApp = nil;
  }
  
  - (void) sendEvent: (NSEvent *) event {
@@ -797,7 +825,7 @@ index 8e7508e..5275db4 100644
      if ([event type] == NSKeyDown) {
          unsigned modifierFlags = [event modifierFlags];
  
-@@ -742,6 +900,61 @@ NSApplication *NSApp = nil;
+@@ -742,6 +916,61 @@ NSApplication *NSApp = nil;
      do {
          NSAutoreleasePool *pool = [NSAutoreleasePool new];
  
@@ -859,7 +887,7 @@ index 8e7508e..5275db4 100644
          NS_DURING [NSClassFromString(@"Win32RunningCopyPipe")
                  performSelector: @selector(createRunningCopyPipe)];
  
-@@ -926,13 +1139,26 @@ NSApplication *NSApp = nil;
+@@ -926,13 +1155,26 @@ NSApplication *NSApp = nil;
  }
  
  - (void) activateIgnoringOtherApps: (BOOL) flag {
@@ -887,7 +915,7 @@ index 8e7508e..5275db4 100644
  - (NSWindow *) modalWindow {
      return [[_modalStack lastObject] modalWindow];
  }
-@@ -1682,3 +1908,26 @@ BOOL NSPerformService(NSString *itemName, NSPasteboard *pasteboard) {
+@@ -1682,3 +1924,26 @@ BOOL NSPerformService(NSString *itemName, NSPasteboard *pasteboard) {
      NSUnimplementedFunction();
      return NO;
  }
@@ -5042,7 +5070,7 @@ index 1818940..bce2bfe 100644
 +- (BOOL) waylandHandleGrabMouse: (BOOL) doGrab;
  @end
 diff --git a/AppKit/X11.backend/X11Display.m b/AppKit/X11.backend/X11Display.m
-index 5ae29bf..1305a01 100644
+index 5ae29bf..8d7880e 100644
 --- a/AppKit/X11.backend/X11Display.m
 +++ b/AppKit/X11.backend/X11Display.m
 @@ -23,8 +23,10 @@
@@ -5586,7 +5614,7 @@ index 5ae29bf..1305a01 100644
  - (void) _enableDetectableAutoRepeat {
      int major = XkbMajorVersion, minor = XkbMinorVersion;
      XkbStateRec state;
-@@ -186,13 +647,238 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
+@@ -186,13 +647,249 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
  }
  
  - (void) _invalidateRRCache {
@@ -5793,7 +5821,9 @@ index 5ae29bf..1305a01 100644
 +    return data;
 +}
 +
-+/* Main thread only, after an XRandR event invalidated the screen cache. */
++/* Main thread only, after an XRandR event invalidated the screen cache.
++ * The rebuilt cache already backs [NSScreen screens], mainScreen and the
++ * screen frames when the callbacks and the notification run. */
 +- (void) _notifyDisplayReconfiguration {
 +    NSData *old, *cur;
 +    @synchronized (self) {
@@ -5804,31 +5834,40 @@ index 5ae29bf..1305a01 100644
 +        _reconfigBaseline = [cur retain];
 +    }
 +
-+    if (old != nil && _CGDisplayReconfigurationHasCallbacks != NULL && _CGDisplayReconfigurationNotify != NULL
-+        && _CGDisplayReconfigurationHasCallbacks()) {
++    size_t n = 0;
++    if (old != nil) {
 +        size_t oldCount = [old length] / sizeof(struct x11_reconfig_display);
 +        size_t curCount = [cur length] / sizeof(struct x11_reconfig_display);
 +        size_t max = oldCount + curCount;
 +        uint32_t *ids = max ? calloc(max, sizeof *ids) : NULL;
 +        uint32_t *flags = max ? calloc(max, sizeof *flags) : NULL;
-+        size_t n = (ids && flags)
++        n = (ids && flags)
 +                ? X11ReconfigChanges([old bytes], oldCount, [cur bytes], curCount, ids, flags, max) : 0;
-+        for (size_t i = 0; i < n; i++)
-+            _CGDisplayReconfigurationNotify(ids[i], kCGDisplayBeginConfigurationFlag);
-+        for (size_t i = 0; i < n; i++)
-+            _CGDisplayReconfigurationNotify(ids[i], flags[i]);
++        if (n && _CGDisplayReconfigurationHasCallbacks != NULL && _CGDisplayReconfigurationNotify != NULL
++            && _CGDisplayReconfigurationHasCallbacks()) {
++            for (size_t i = 0; i < n; i++)
++                _CGDisplayReconfigurationNotify(ids[i], kCGDisplayBeginConfigurationFlag);
++            for (size_t i = 0; i < n; i++)
++                _CGDisplayReconfigurationNotify(ids[i], flags[i]);
++        }
 +        free(ids);
 +        free(flags);
 +    }
 +    [old release];
 +    [cur release];
++
++    /* macOS posts this once per change, after the CoreGraphics callbacks. */
++    if (n && NSApp != nil)
++        [[NSNotificationCenter defaultCenter]
++                postNotificationName: NSApplicationDidChangeScreenParametersNotification
++                              object: NSApp];
 +}
 +
 +- (NSArray *) _screensLocked {
  
      NSArray* last = [_lastScreens retain];
      if (last) {
-@@ -201,25 +887,68 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
+@@ -201,25 +898,68 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
  
      int eventBase, errorBase;
  
@@ -5907,7 +5946,7 @@ index 5ae29bf..1305a01 100644
  
                  nsscreen =
                          [[[NSScreen alloc] initWithFrame: frame
-@@ -228,18 +957,17 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
+@@ -228,18 +968,17 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
                  Atom actualType;
                  unsigned long nitems, bytesAfter;
                  int actualFormat;
@@ -5929,7 +5968,7 @@ index 5ae29bf..1305a01 100644
              } else {
                  nsscreen = [[[NSScreen alloc] initWithFrame: NSZeroRect
                                                 visibleFrame: NSZeroRect]
-@@ -247,25 +975,45 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
+@@ -247,25 +986,45 @@ static void socketCallback(CFSocketRef s, CFSocketCallBackType type,
              }
              [nsscreen setCgDirectDisplayID: (i + 1)];
  
@@ -5986,7 +6025,7 @@ index 5ae29bf..1305a01 100644
  }
  
  static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
-@@ -331,15 +1079,132 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -331,15 +1090,132 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
      }
  }
  
@@ -6125,7 +6164,7 @@ index 5ae29bf..1305a01 100644
  }
  
  - (NSDictionary *) currentModeForScreen: (int) screenIndex {
-@@ -536,12 +1401,116 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -536,12 +1412,116 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
      return &layout->layout;
  }
  
@@ -6244,7 +6283,7 @@ index 5ae29bf..1305a01 100644
  }
  
  - (NSPasteboard *) pasteboardWithName: (NSString *) name {
-@@ -675,6 +1644,15 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -675,6 +1655,15 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
                                      blue: 0.60f
                                      alpha: 1.0f];
  
@@ -6260,7 +6299,7 @@ index 5ae29bf..1305a01 100644
      NSLog(@"missing color for %@", colorName);
      return [NSColor redColor];
  }
-@@ -688,6 +1666,10 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -688,6 +1677,10 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
  }
  
  - (void) hideCursor {
@@ -6271,7 +6310,7 @@ index 5ae29bf..1305a01 100644
      if (!_blankCursor)
          _blankCursor = [[X11Cursor alloc] initBlank];
      [self setCursor: _blankCursor];
-@@ -695,6 +1677,10 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -695,6 +1688,10 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
  
  - (void) unhideCursor {
      NSCursor *current = [NSCursor currentCursor];
@@ -6282,7 +6321,7 @@ index 5ae29bf..1305a01 100644
      if (current != nil) {
          [current push];
          [current pop];
-@@ -746,13 +1732,31 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -746,13 +1743,31 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
  }
  
  - (void) setCursor: (id) cursor {
@@ -6319,7 +6358,7 @@ index 5ae29bf..1305a01 100644
      }
  }
  
-@@ -921,15 +1925,25 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -921,15 +1936,25 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
  }
  
  - (NSPoint) mouseLocation {
@@ -6354,7 +6393,7 @@ index 5ae29bf..1305a01 100644
  }
  
  - (void) setWindow: (id) window forID: (XID) i {
-@@ -948,6 +1962,19 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -948,6 +1973,19 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          // retaining the window causes it to keep popping back up endlessly even after dismissing it
          if (lastFocusedWindow && [[lastFocusedWindow platformWindow] windowHandle] == i)
              lastFocusedWindow = nil;
@@ -6374,7 +6413,7 @@ index 5ae29bf..1305a01 100644
      }
  }
  
-@@ -955,6 +1982,130 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -955,6 +1993,130 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
      return [_windowsByID objectForKey: [NSNumber numberWithUnsignedLong: i]];
  }
  
@@ -6505,7 +6544,7 @@ index 5ae29bf..1305a01 100644
  - (NSEvent *) nextEventMatchingMask: (NSEventMask) mask
                            untilDate: (NSDate *) untilDate
                               inMode: (NSRunLoopMode) mode
-@@ -962,20 +2113,104 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -962,20 +2124,104 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
  {
  #ifndef DARLING
      [[NSRunLoop currentRunLoop] addInputSource: _inputSource forMode: mode];
@@ -6615,7 +6654,7 @@ index 5ae29bf..1305a01 100644
  }
  
  - (NSEventModifierFlags) modifierFlagsForState: (unsigned int) state {
-@@ -1005,22 +2240,441 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1005,22 +2251,441 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          [result addObject: @([win windowNumber])];
      }
  
@@ -7059,7 +7098,7 @@ index 5ae29bf..1305a01 100644
          NSEventModifierFlags modifierFlags = [self modifierFlagsForState: ev->xkey.state];
          char buf[20] = {0};
          KeySym keySym;
-@@ -1030,7 +2684,11 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1030,7 +2695,11 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
              break;
  
          if (ev->type == KeyPress) {
@@ -7072,7 +7111,7 @@ index 5ae29bf..1305a01 100644
              buf[strLen] = 0;
          } else {
              // Xutf8LookupString() may not be used with KeyRelease
-@@ -1038,18 +2696,9 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1038,18 +2707,9 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
              buf[strLen] = 0;
          }
  
@@ -7091,7 +7130,7 @@ index 5ae29bf..1305a01 100644
          BOOL isARepeat = NO;
  
          if (ev->type == KeyPress) {
-@@ -1059,24 +2708,32 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1059,24 +2719,32 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
              _lastKeySym = 0;
          }
  
@@ -7139,7 +7178,7 @@ index 5ae29bf..1305a01 100644
          NSTimeInterval now = [[NSDate date] timeIntervalSinceReferenceDate];
  
          if (now - lastClickTimeStamp < [self doubleClickInterval]) {
-@@ -1086,8 +2743,8 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1086,8 +2754,8 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          }
          lastClickTimeStamp = now;
  
@@ -7150,7 +7189,7 @@ index 5ae29bf..1305a01 100644
  
          switch (ev->xbutton.button) {
          case Button1:
-@@ -1096,10 +2753,6 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1096,10 +2764,6 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          case Button3:
              type = NSRightMouseDown;
              break;
@@ -7161,7 +7200,7 @@ index 5ae29bf..1305a01 100644
          default:
              type = NSOtherMouseDown;
          }
-@@ -1113,14 +2766,22 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1113,14 +2777,22 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
                          clickCount: clickCount
                              deltaX: 0.0
                              deltaY: 0.0];
@@ -7188,7 +7227,7 @@ index 5ae29bf..1305a01 100644
          CGFloat deltaY = 0.0;
  
          switch (ev->xbutton.button) {
-@@ -1130,14 +2791,6 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1130,14 +2802,6 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          case Button3:
              type = NSRightMouseUp;
              break;
@@ -7203,7 +7242,7 @@ index 5ae29bf..1305a01 100644
          default:
              type = NSOtherMouseUp;
          }
-@@ -1151,7 +2804,9 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1151,7 +2815,9 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
                          clickCount: clickCount
                              deltaX: 0.0
                              deltaY: deltaY];
@@ -7214,7 +7253,7 @@ index 5ae29bf..1305a01 100644
          [self postEvent: event atStart: NO];
          break;
  
-@@ -1160,49 +2815,95 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1160,49 +2826,95 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
              // ev->xmotion.x, ev->xmotion.y, ev->xmotion.x_root,
              // ev->xmotion.y_root);
  
@@ -7336,7 +7375,7 @@ index 5ae29bf..1305a01 100644
                      mouseEventWithType: type
                                location: pos
                           modifierFlags:
-@@ -1211,28 +2912,58 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1211,28 +2923,58 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
                              clickCount: 1
                                  deltaX: deltaX
                                  deltaY: deltaY];
@@ -7397,7 +7436,7 @@ index 5ae29bf..1305a01 100644
          NSLog(@"FocusIn");
          if ([delegate attachedSheet]) {
              [[delegate attachedSheet] makeKeyAndOrderFront: delegate];
-@@ -1243,28 +2974,62 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1243,28 +2985,62 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
                                   checkForAppDeactivation: NO];
              lastFocusedWindow = nil;
          }
@@ -7462,7 +7501,7 @@ index 5ae29bf..1305a01 100644
          O2Rect rect = NSMakeRect(ev->xexpose.x, ev->xexpose.y,
                                   ev->xexpose.width, ev->xexpose.height);
  
-@@ -1301,11 +3066,23 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1301,11 +3077,23 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          break;
  
      case UnmapNotify:
@@ -7490,7 +7529,7 @@ index 5ae29bf..1305a01 100644
          break;
  
      case MapRequest:
-@@ -1317,10 +3094,21 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1317,10 +3105,21 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          break;
  
      case ConfigureNotify:
@@ -7512,7 +7551,7 @@ index 5ae29bf..1305a01 100644
          break;
  
      case ConfigureRequest:
-@@ -1344,6 +3132,8 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1344,6 +3143,8 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          break;
  
      case PropertyNotify:
@@ -7521,7 +7560,7 @@ index 5ae29bf..1305a01 100644
          if ([window respondsToSelector: @selector(propertyNotify:)]) {
              [window propertyNotify: &ev->xproperty];
          }
-@@ -1392,6 +3182,9 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1392,6 +3193,9 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
  
      case MappingNotify:
          NSLog(@"MappingNotify");
@@ -7531,7 +7570,7 @@ index 5ae29bf..1305a01 100644
          break;
  
      case GenericEvent:
-@@ -1399,8 +3192,11 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1399,8 +3203,11 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          break;
  
      default:
@@ -7544,7 +7583,7 @@ index 5ae29bf..1305a01 100644
              break;
          }
          NSLog(@"Unknown X11 event type %i", ev->type);
-@@ -1426,6 +3222,14 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1426,6 +3233,14 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
          else
              [self postXEvent: &e];
      }
@@ -7559,7 +7598,7 @@ index 5ae29bf..1305a01 100644
  }
  
  - (int) handleError: (XErrorEvent *) errorEvent {
-@@ -1433,6 +3237,10 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
+@@ -1433,6 +3248,10 @@ static NSDictionary *modeInfoToDictionary(const XRRModeInfo *mi, int depth) {
      NSLog(@"Request code: %d:%d", errorEvent->request_code,
            errorEvent->minor_code);
      NSLog(@"Error code: %d", errorEvent->error_code);
@@ -7570,7 +7609,7 @@ index 5ae29bf..1305a01 100644
      return 0;
  }
  
-@@ -1476,54 +3284,299 @@ void CGNativeBorderFrameWidthsForStyle(NSUInteger styleMask, CGFloat *top,
+@@ -1476,54 +3295,299 @@ void CGNativeBorderFrameWidthsForStyle(NSUInteger styleMask, CGFloat *top,
      return frame;
  }
  

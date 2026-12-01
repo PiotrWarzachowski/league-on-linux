@@ -522,6 +522,13 @@ with `kCGDisplayBeginConfigurationFlag` for each affected display and then
 with its SetMode, Moved, SetMain, Add, Remove and DesktopShapeChanged flags.
 It compares physical monitor frames, so the game's emulated fullscreen mode
 does not count as a change.
+After the callbacks, AppKit posts
+`NSApplicationDidChangeScreenParametersNotification` once on the main thread
+with `NSApp` as its object (a delegate's `applicationDidChangeScreenParameters:`
+gets it too), with `+[NSScreen screens]` already rebuilt.
+`NSWindowDidChangeScreenNotification` and
+`NSWindowDidChangeBackingPropertiesNotification` are not posted, and
+`backingScaleFactor` stays 1.0.
 
 ### Metal feature queries
 
