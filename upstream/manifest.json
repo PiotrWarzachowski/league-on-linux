@@ -265,7 +265,8 @@
         "src/IOEthernetInterface.h",
         "src/IOEthernetInterface.mm",
         "src/IOHIDSystem.h",
-        "src/IOHIDSystem.mm"
+        "src/IOHIDSystem.mm",
+        "src/PowerAssertionReport.h"
       ]
     },
     {

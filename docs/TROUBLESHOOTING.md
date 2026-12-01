@@ -1008,6 +1008,8 @@ XAUTHORITY=$(ls /var/run/sddm/* | head -1) DISPLAY=:0 EGL_PLATFORM=x11 darling s
 
 As on macOS, creating an assertion now always succeeds. When neither logind nor the desktop ScreenSaver can be reached, `iokitd` logs `cannot inhibit host … assertion granted without a host inhibitor` once, and the host may still idle-sleep or blank the screen. `systemd-inhibit --list` on the host shows the Darling entry while an assertion is held.
 
+Status queries work as on macOS. `IOPMCopyAssertionsStatus` reports the same 20 types as macOS 15.5, with `PreventUserIdleSystemSleep` or `PreventUserIdleDisplaySleep` at 1 while an assertion is held and `EnableIdleSleep` always at 1. `IOPMCopyAssertionsByProcess`, `IOPMCopyAssertionsByType`, `IOPMCopyInactiveAssertionsByProcess` and `IOPMAssertionCopyProperties` list each assertion with `AssertType`, `AssertionTrueType`, `AssertName`, `AssertLevel`, `AssertPID`, `AssertionId`, `GlobalUniqueID`, `AssertStartWhen` and `Process Name`; earlier builds answered them with `KERN_NOT_SUPPORTED`. Assertion names and details are stored without control characters and cut to 128 bytes. `PreventSystemSleep` and timed assertions are still refused at creation, so they never appear in these lists.
+
 ## Blocky video or flickering startup logo
 
 The first dynamically resolved GL call could lose floating-point arguments during ELF symbol lookup. Chromium's linear sampler request then failed and left nearest sampling. The generated resolver now preserves those registers. Install both the rebuilt native `libGL.dylib` in `RuntimeLibraries` and the OpenGL framework's library copy using the paired runtime installer; the framework alone is insufficient.

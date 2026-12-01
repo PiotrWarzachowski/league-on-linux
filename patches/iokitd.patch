@@ -806,10 +806,10 @@ index 37ce9b8..6c19332 100644
 +	IOPMrootDomain::registerSelf(registry);
  }
 diff --git a/src/stubs-powermanagement.c b/src/stubs-powermanagement.c
-index a568ecc..c2d4063 100644
+index a568ecc..130fb42 100644
 --- a/src/stubs-powermanagement.c
 +++ b/src/stubs-powermanagement.c
-@@ -131,25 +131,6 @@ kern_return_t _io_pm_last_wake_time
+@@ -131,45 +131,6 @@ kern_return_t _io_pm_last_wake_time
  }
  
  
@@ -832,10 +832,30 @@ index a568ecc..c2d4063 100644
 -    return KERN_NOT_SUPPORTED;
 -}
 -
- /* Routine io_pm_assertion_copy_details */
+-/* Routine io_pm_assertion_copy_details */
+-
+-kern_return_t _io_pm_assertion_copy_details
+-(
+-	mach_port_t server,
+-	audit_token_t token,
+-	int assertion_id,
+-	int whichData,
+-	vm_offset_t props,
+-	mach_msg_type_number_t propsCnt,
+-	vm_offset_t *assertions,
+-	mach_msg_type_number_t *assertionsCnt,
+-	int *return_val
+-)
+-{
+-    STUB();
+-    return KERN_NOT_SUPPORTED;
+-}
+-
+-
+ /* Routine io_pm_declare_system_active */
  
- kern_return_t _io_pm_assertion_copy_details
-@@ -368,22 +349,6 @@ kern_return_t _io_ps_release_pspowersource
+ kern_return_t _io_pm_declare_system_active
+@@ -368,22 +329,6 @@ kern_return_t _io_ps_release_pspowersource
  }
  
  
@@ -3231,10 +3251,19 @@ index 0000000..fed7fbe
 +#endif
 +#endif
 diff --git a/src/PowerAssertions.h b/src/PowerAssertions.h
-index 1e4a975..990b561 100644
+index 1e4a975..84803d2 100644
 --- a/src/PowerAssertions.h
 +++ b/src/PowerAssertions.h
-@@ -28,14 +28,17 @@ void initPM();
+@@ -21,6 +21,8 @@
+ #define POWERASSERTIONS_H
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+ #include <unordered_map>
++#include <vector>
++#include "PowerAssertionReport.h"
+ #include <dispatch/dispatch.h>
+ 
+ void initPM();
+@@ -28,14 +30,17 @@ void initPM();
  class PowerAssertion
  {
  public:
@@ -3255,7 +3284,7 @@ index 1e4a975..990b561 100644
  };
  
  class AppAssertions
-@@ -44,15 +47,17 @@ private:
+@@ -44,16 +49,23 @@ private:
  	AppAssertions(int pid);
  	~AppAssertions();
  public:
@@ -3267,19 +3296,25 @@ index 1e4a975..990b561 100644
  		int refcount;
  		PowerAssertion* assertion;
 +		bool enabled;
++		iokitd_pm::AssertionRecord record;
  	};
  	HeldAssertion* getAssertion(int assertionId);
 -	int createAssertion(PowerAssertion* which);
-+	IOReturn createAssertion(PowerAssertion* which, bool enabled, int* assertionId);
++	IOReturn createAssertion(PowerAssertion* which, bool enabled,
++		iokitd_pm::AssertionRecord record, int* assertionId);
 +	IOReturn setEnabled(HeldAssertion* assertion, bool enabled);
  	void killAssertion(int assertionId);
++	// Every held assertion of every process, sorted by PID, then ID. The
++	// views point into the bookkeeping: use them before it changes.
++	static void snapshot(std::vector<iokitd_pm::AssertionView>& views);
  private:
  	std::unordered_map<int, HeldAssertion> m_heldAssertions;
+ 	int m_nextAssertionNumber = 1;
 diff --git a/src/PowerAssertions.mm b/src/PowerAssertions.mm
-index fa55d2f..564b931 100644
+index fa55d2f..5285b99 100644
 --- a/src/PowerAssertions.mm
 +++ b/src/PowerAssertions.mm
-@@ -19,9 +19,12 @@
+@@ -19,10 +19,18 @@
  
  #include "PowerAssertions.h"
  #include "PowerAssertionsX11.h"
@@ -3288,11 +3323,17 @@ index fa55d2f..564b931 100644
  #include <iostream>
  #include <string>
 +#include <climits>
++#include <cstring>
 +#include <os/log.h>
++#include <libproc.h>
++#include <sys/param.h>
++#include <mach/mach.h>
  #include <CoreFoundation/CoreFoundation.h>
++#include <IOKit/pwr_mgt/IOPMLibPrivate.h>
  #include <bsm/libbsm.h>
  #import <Foundation/NSString.h>
-@@ -30,34 +33,64 @@ extern "C" {
+ 
+@@ -30,34 +38,64 @@ extern "C" {
  #include "powermanagementServer.h"
  }
  
@@ -3371,7 +3412,7 @@ index fa55d2f..564b931 100644
  		deactivate();
  }
  
-@@ -66,37 +99,31 @@ AppAssertions::AppAssertions(int pid)
+@@ -66,37 +104,31 @@ AppAssertions::AppAssertions(int pid)
  	m_processSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
  	if (!m_processSource)
  		throw std::runtime_error("dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC) failed");
@@ -3424,7 +3465,7 @@ index fa55d2f..564b931 100644
  	}
  	catch (const std::exception& e)
  	{
-@@ -108,126 +135,168 @@ AppAssertions* AppAssertions::get(int pid)
+@@ -108,126 +140,392 @@ AppAssertions* AppAssertions::get(int pid)
  AppAssertions::HeldAssertion* AppAssertions::getAssertion(int assertionId)
  {
  	auto it = m_heldAssertions.find(assertionId);
@@ -3435,8 +3476,11 @@ index fa55d2f..564b931 100644
  }
  
 -int AppAssertions::createAssertion(PowerAssertion* which)
-+IOReturn AppAssertions::createAssertion(PowerAssertion* which, bool enabled, int* assertionId)
++IOReturn AppAssertions::createAssertion(PowerAssertion* which, bool enabled,
++	iokitd_pm::AssertionRecord record, int* assertionId)
  {
++	// Daemon-wide serial in the upper half, like powerd's GlobalUniqueID.
++	static uint32_t globalSerial = 0;
 +	if (m_nextAssertionNumber == INT_MAX) return kIOReturnNoResources;
 +	if (enabled)
 +	{
@@ -3448,7 +3492,8 @@ index fa55d2f..564b931 100644
 -	m_heldAssertions.insert(std::make_pair(number, held));
 -	which->addRef();
 -	return number;
-+	try { m_heldAssertions.emplace(number, HeldAssertion{1, which, enabled}); }
++	record.globalId = ((uint64_t)++globalSerial << 32) | (uint32_t)number;
++	try { m_heldAssertions.emplace(number, HeldAssertion{1, which, enabled, std::move(record)}); }
 +	catch (...)
 +	{
 +		if (enabled) which->delRef();
@@ -3494,54 +3539,75 @@ index fa55d2f..564b931 100644
 -	int *enTrIntensity,
 -	int *return_code
 -)
++void AppAssertions::snapshot(std::vector<iokitd_pm::AssertionView>& views)
++{
++	views.clear();
++	for (const auto& app : m_instances)
++		for (const auto& item : app.second->m_heldAssertions)
++			views.push_back({app.first, item.first, item.second.enabled, &item.second.record});
++	iokitd_pm::sortViews(views);
++}
++
 +// These MIG routines return their IOReturn in return_code and KERN_SUCCESS for
 +// transport. Consequently they own (and consume) the request's OOL data even
 +// when validation fails; dispatch_mig_server must not destroy it a second time.
-+static CFDictionaryRef copyProperties(vm_offset_t props, mach_msg_type_number_t count)
++static CFPropertyListRef copyPropertyList(vm_offset_t props, mach_msg_type_number_t count)
  {
 -	if (!props)
 -		return KERN_INVALID_ARGUMENT;
--
--	CFDataRef data = CFDataCreateWithBytesNoCopy(nullptr, (const UInt8*) props, propsCnt, kCFAllocatorNull);
--	CFDictionaryRef properties = (CFDictionaryRef) CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
--
--	CFRelease(data);
--
--	vm_deallocate(mach_task_self(), props, propsCnt);
--
--	if (!properties)
--		return KERN_INVALID_ARGUMENT;
--	
--	if (CFGetTypeID(properties) != CFDictionaryGetTypeID())
-+	CFDictionaryRef result = nullptr;
++	CFPropertyListRef result = nullptr;
 +	if (props && count)
- 	{
--		std::cerr << "Unexpected properties data type\n";
--		CFRelease(properties);
--		return KERN_INVALID_ARGUMENT;
++	{
 +		CFDataRef data = CFDataCreateWithBytesNoCopy(nullptr, (const UInt8*)props, count, kCFAllocatorNull);
 +		if (data)
 +		{
-+			result = (CFDictionaryRef)CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
++			result = CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
 +			CFRelease(data);
 +		}
- 	}
--
--	CFStringRef cftype = (CFStringRef) CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
--
--	if (!cftype || CFStringGetTypeID() != CFGetTypeID(cftype))
++	}
 +	if (props) vm_deallocate(mach_task_self(), props, count);
-+	if (result && CFGetTypeID(result) != CFDictionaryGetTypeID())
- 	{
--		std::cerr << "kIOPMAssertionTypeKey is not a string\n";
--		CFRelease(properties);
--		return KERN_INVALID_ARGUMENT;
-+		CFRelease(result);
-+		result = nullptr;
- 	}
 +	return result;
 +}
 +
++static CFDictionaryRef copyProperties(vm_offset_t props, mach_msg_type_number_t count)
++{
++	CFPropertyListRef result = copyPropertyList(props, count);
++	if (result && CFGetTypeID(result) != CFDictionaryGetTypeID())
++	{
++		CFRelease(result);
++		result = nullptr;
++	}
++	return (CFDictionaryRef)result;
++}
+ 
+-	CFDataRef data = CFDataCreateWithBytesNoCopy(nullptr, (const UInt8*) props, propsCnt, kCFAllocatorNull);
+-	CFDictionaryRef properties = (CFDictionaryRef) CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
++static std::string sanitizedString(CFTypeRef value)
++{
++	if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return std::string();
++	return iokitd_pm::sanitizeString([(NSString*)value UTF8String]);
++}
+ 
+-	CFRelease(data);
++// What IOPMAssertionCopyProperties and the per-process lists report later.
++static iokitd_pm::AssertionRecord assertionRecord(CFDictionaryRef properties, const char* type, pid_t pid)
++{
++	iokitd_pm::AssertionRecord record;
++	record.type = iokitd_pm::sanitizeString(type);
++	record.trueType = iokitd_pm::canonicalType(record.type.c_str());
++	record.name = sanitizedString(CFDictionaryGetValue(properties, kIOPMAssertionNameKey));
++	record.details = sanitizedString(CFDictionaryGetValue(properties, kIOPMAssertionDetailsKey));
++	CFTypeRef restart = CFDictionaryGetValue(properties, kIOPMAssertionAllowsDeviceRestart);
++	record.allowsDeviceRestart = restart && CFGetTypeID(restart) == CFBooleanGetTypeID() &&
++		CFBooleanGetValue((CFBooleanRef)restart);
++	record.createdAt = CFAbsoluteTimeGetCurrent();
++	char processName[2 * MAXCOMLEN + 1] = {};
++	if (proc_name(pid, processName, sizeof(processName)) > 0)
++		record.processName = iokitd_pm::sanitizeString(processName);
++	return record;
++}
+ 
+-	vm_deallocate(mach_task_self(), props, propsCnt);
 +static bool assertionLevel(CFDictionaryRef properties, bool* enabled)
 +{
 +	CFTypeRef number = CFDictionaryGetValue(properties, kIOPMAssertionLevelKey);
@@ -3554,8 +3620,10 @@ index fa55d2f..564b931 100644
 +	return true;
 +}
  
--	PowerAssertion* pa = getByType((NSString*) cftype);
--	if (pa == nullptr)
+-	if (!properties)
+-		return KERN_INVALID_ARGUMENT;
+-	
+-	if (CFGetTypeID(properties) != CFDictionaryGetTypeID())
 +kern_return_t _io_pm_assertion_create(mach_port_t server, audit_token_t token,
 +	vm_offset_t props, mach_msg_type_number_t propsCnt, int* assertion_id,
 +	int* disableAppSleep, int* enTrIntensity, int* return_code)
@@ -3579,18 +3647,81 @@ index fa55d2f..564b931 100644
 +		*return_code = kIOReturnUnsupported;
 +	else if (type && CFGetTypeID(type) == CFStringGetTypeID() && assertionLevel(properties, &enabled))
  	{
--		std::cerr << "Unsupported assertion type\n";
+-		std::cerr << "Unexpected properties data type\n";
 -		CFRelease(properties);
 -		return KERN_INVALID_ARGUMENT;
-+		auto it = g_assertionKinds.find([(NSString*)type UTF8String]);
++		const char* typeName = [(NSString*)type UTF8String];
++		auto it = g_assertionKinds.find(typeName);
 +		if (it == g_assertionKinds.end()) *return_code = kIOReturnUnsupported;
 +		else
 +		{
 +			pid_t callerPid;
 +			audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
 +			AppAssertions* app = AppAssertions::get(callerPid);
-+			*return_code = app ? app->createAssertion(it->second, enabled, assertion_id) : kIOReturnNoResources;
++			*return_code = app ? app->createAssertion(it->second, enabled,
++				assertionRecord(properties, typeName, callerPid), assertion_id) : kIOReturnNoResources;
 +		}
+ 	}
++	CFRelease(properties);
++	return KERN_SUCCESS;
++}
+ 
+-	CFStringRef cftype = (CFStringRef) CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
+-
+-	if (!cftype || CFStringGetTypeID() != CFGetTypeID(cftype))
++kern_return_t _io_pm_assertion_retain_release(mach_port_t server, audit_token_t token,
++	int assertion_id, int action, int* retainCnt, int* disableAppSleep,
++	int* enableAppSleep, int* return_code)
++{
++	*retainCnt = *disableAppSleep = *enableAppSleep = 0;
++	*return_code = kIOReturnNotFound;
++	pid_t callerPid;
++	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	AppAssertions* app = AppAssertions::get(callerPid, false);
++	auto* held = app ? app->getAssertion(assertion_id) : nullptr;
++	if (!held) return KERN_SUCCESS;
++	if (action == kIOPMAssertionMIGDoRetain)
+ 	{
+-		std::cerr << "kIOPMAssertionTypeKey is not a string\n";
+-		CFRelease(properties);
+-		return KERN_INVALID_ARGUMENT;
++		if (held->refcount == INT_MAX) { *return_code = kIOReturnNoResources; return KERN_SUCCESS; }
++		*retainCnt = ++held->refcount;
+ 	}
++	else if (action == kIOPMAssertionMIGDoRelease)
++	{
++		*retainCnt = --held->refcount;
++		if (!held->refcount) app->killAssertion(assertion_id);
++	}
++	else { *return_code = kIOReturnBadArgument; return KERN_SUCCESS; }
++	*return_code = kIOReturnSuccess;
++	return KERN_SUCCESS;
++}
+ 
+-	PowerAssertion* pa = getByType((NSString*) cftype);
+-	if (pa == nullptr)
++kern_return_t _io_pm_assertion_set_properties(mach_port_t server, audit_token_t token,
++	int assertion_id, vm_offset_t props, mach_msg_type_number_t propsCnt,
++	int* disableAppSleep, int* enableAppSleep, int* enTrIntensity, int* return_code)
++{
++	*disableAppSleep = *enableAppSleep = 0;
++	*enTrIntensity = -1;
++	*return_code = kIOReturnBadArgument;
++	CFDictionaryRef properties = copyProperties(props, propsCnt);
++	if (!properties) return KERN_SUCCESS;
++	bool enabled = true;
++	if (CFDictionaryGetCount(properties) != 1 || !CFDictionaryContainsKey(properties, kIOPMAssertionLevelKey))
++		*return_code = kIOReturnUnsupported;
++	else if (assertionLevel(properties, &enabled))
+ 	{
+-		std::cerr << "Unsupported assertion type\n";
+-		CFRelease(properties);
+-		return KERN_INVALID_ARGUMENT;
++		pid_t callerPid;
++		audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++		AppAssertions* app = AppAssertions::get(callerPid, false);
++		auto* held = app ? app->getAssertion(assertion_id) : nullptr;
++		*return_code = held ? app->setEnabled(held, enabled) : kIOReturnNotFound;
  	}
 +	CFRelease(properties);
 +	return KERN_SUCCESS;
@@ -3598,7 +3729,14 @@ index fa55d2f..564b931 100644
  
 -	pid_t callerPid;
 -	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
--
++static void setString(CFMutableDictionaryRef dict, CFStringRef key, const std::string& value)
++{
++	CFStringRef string = CFStringCreateWithCString(nullptr, value.c_str(), kCFStringEncodingUTF8);
++	if (!string) return;
++	CFDictionarySetValue(dict, key, string);
++	CFRelease(string);
++}
+ 
 -	// std::cout << "Creating assertion for PID " << callerPid << std::endl;
 -	*assertion_id = AppAssertions::get(callerPid)->createAssertion(pa);
 -	*return_code = 0;
@@ -3617,71 +3755,191 @@ index fa55d2f..564b931 100644
 -	int *enableAppSleep,
 -	int *return_code
 -)
-+kern_return_t _io_pm_assertion_retain_release(mach_port_t server, audit_token_t token,
-+	int assertion_id, int action, int* retainCnt, int* disableAppSleep,
-+	int* enableAppSleep, int* return_code)
++static void setNumber(CFMutableDictionaryRef dict, CFStringRef key, CFNumberType type, const void* value)
  {
-+	*retainCnt = *disableAppSleep = *enableAppSleep = 0;
-+	*return_code = kIOReturnNotFound;
- 	pid_t callerPid;
- 	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
--
+-	pid_t callerPid;
+-	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	CFNumberRef number = CFNumberCreate(nullptr, type, value);
++	if (!number) return;
++	CFDictionarySetValue(dict, key, number);
++	CFRelease(number);
++}
++
++// The keys powerd reports for one assertion on macOS 15.5.
++static CFDictionaryRef copyAssertionProperties(const iokitd_pm::AssertionView& view)
++{
++	CFMutableDictionaryRef dict = CFDictionaryCreateMutable(nullptr, 0,
++		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++	if (!dict) return nullptr;
++	const iokitd_pm::AssertionRecord& record = *view.record;
++	int level = view.enabled ? kIOPMAssertionLevelOn : kIOPMAssertionLevelOff;
++	int64_t globalId = (int64_t)record.globalId;
++	setString(dict, kIOPMAssertionTypeKey, record.type);
++	setString(dict, kIOPMAssertionTrueTypeKey, record.trueType);
++	setString(dict, kIOPMAssertionNameKey, record.name);
++	if (!record.details.empty()) setString(dict, kIOPMAssertionDetailsKey, record.details);
++	if (!record.processName.empty()) setString(dict, CFSTR("Process Name"), record.processName);
++	setNumber(dict, kIOPMAssertionLevelKey, kCFNumberIntType, &level);
++	setNumber(dict, kIOPMAssertionPIDKey, kCFNumberIntType, &view.pid);
++	setNumber(dict, kIOPMAssertionIdKey, kCFNumberIntType, &view.id);
++	setNumber(dict, kIOPMAssertionGlobalUniqueIDKey, kCFNumberSInt64Type, &globalId);
++	if (record.allowsDeviceRestart)
++		CFDictionarySetValue(dict, kIOPMAssertionAllowsDeviceRestart, kCFBooleanTrue);
++	CFDateRef created = CFDateCreate(nullptr, record.createdAt);
++	if (created)
++	{
++		CFDictionarySetValue(dict, kIOPMAssertionCreateDateKey, created);
++		CFRelease(created);
++	}
++	return dict;
++}
+ 
 -	AppAssertions* appAssertions = AppAssertions::get(callerPid);
 -	AppAssertions::HeldAssertion* ha = appAssertions->getAssertion(assertion_id);
--
++static CFArrayRef copyAssertionArray(const std::vector<iokitd_pm::AssertionView>& views)
++{
++	CFMutableArrayRef array = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
++	if (!array) return nullptr;
++	for (const auto& view : views)
++	{
++		CFDictionaryRef dict = copyAssertionProperties(view);
++		if (!dict)
++		{
++			CFRelease(array);
++			return nullptr;
++		}
++		CFArrayAppendValue(array, dict);
++		CFRelease(dict);
++	}
++	return array;
++}
+ 
 -	if (!ha)
--	{
++// IOPMCopyAssertionsStatus: one 0/1 number per assertion type.
++static CFDictionaryRef copyStatus(const std::vector<iokitd_pm::AssertionView>& views)
++{
++	int values[iokitd_pm::kStatusTypeCount];
++	iokitd_pm::statusValues(views, values);
++	CFMutableDictionaryRef dict = CFDictionaryCreateMutable(nullptr, 0,
++		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++	if (!dict) return nullptr;
++	for (size_t i = 0; i < iokitd_pm::kStatusTypeCount; i++)
+ 	{
 -		std::cerr << "_io_pm_assertion_retain_release() cannot find assertion " << assertion_id << std::endl;
 -		return KERN_INVALID_ARGUMENT;
--	}
--
++		CFStringRef key = CFStringCreateWithCString(nullptr, iokitd_pm::kStatusTypes[i], kCFStringEncodingUTF8);
++		if (!key) continue;
++		setNumber(dict, key, kCFNumberIntType, &values[i]);
++		CFRelease(key);
+ 	}
++	return dict;
++}
+ 
 -	*return_code = 0;
-+	AppAssertions* app = AppAssertions::get(callerPid, false);
-+	auto* held = app ? app->getAssertion(assertion_id) : nullptr;
-+	if (!held) return KERN_SUCCESS;
- 	if (action == kIOPMAssertionMIGDoRetain)
+-	if (action == kIOPMAssertionMIGDoRetain)
++// IOPMCopyAssertionsByProcess and IOPMCopyInactiveAssertionsByProcess. A
++// dictionary keyed by PID cannot be serialized, so powerd sends an array of
++// {AssertPID, PerTaskAssertions} and IOKitUser rebuilds the dictionary.
++static IOReturn copyByProcess(const std::vector<iokitd_pm::AssertionView>& views, bool enabled,
++	CFTypeRef* collection)
++{
++	auto groups = iokitd_pm::groupByProcess(views, enabled);
++	if (groups.empty()) return kIOReturnSuccess; // nothing held: no data, as powerd
++	CFMutableArrayRef array = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
++	if (!array) return kIOReturnNoMemory;
++	for (const auto& group : groups)
  	{
 -		*retainCnt = ++ha->refcount;
-+		if (held->refcount == INT_MAX) { *return_code = kIOReturnNoResources; return KERN_SUCCESS; }
-+		*retainCnt = ++held->refcount;
++		CFArrayRef perTask = copyAssertionArray(group.second);
++		CFMutableDictionaryRef entry = perTask ? CFDictionaryCreateMutable(nullptr, 0,
++			&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : nullptr;
++		if (!entry)
++		{
++			if (perTask) CFRelease(perTask);
++			CFRelease(array);
++			return kIOReturnNoMemory;
++		}
++		setNumber(entry, kIOPMAssertionPIDKey, kCFNumberIntType, &group.first);
++		CFDictionarySetValue(entry, CFSTR("PerTaskAssertions"), perTask);
++		CFArrayAppendValue(array, entry);
++		CFRelease(perTask);
++		CFRelease(entry);
  	}
- 	else if (action == kIOPMAssertionMIGDoRelease)
+-	else if (action == kIOPMAssertionMIGDoRelease)
++	*collection = array;
++	return kIOReturnSuccess;
++}
++
++static IOReturn copyDetails(pid_t callerPid, int assertionId, int whichData,
++	CFTypeRef selectorData, CFTypeRef* collection)
++{
++	*collection = nullptr;
++	std::vector<iokitd_pm::AssertionView> views;
++	AppAssertions::snapshot(views);
++	switch (whichData)
++	{
++	case kIOPMAssertionMIGCopyOneAssertionProperties:
++		// Assertion IDs are per process here: look in the caller's own.
++		for (const auto& view : views)
++			if (view.pid == callerPid && view.id == assertionId)
++				return (*collection = copyAssertionProperties(view)) ? kIOReturnSuccess : kIOReturnNoMemory;
++		return kIOReturnNotFound;
++	case kIOPMAssertionMIGCopyStatus:
++		return (*collection = copyStatus(views)) ? kIOReturnSuccess : kIOReturnNoMemory;
++	case kIOPMAssertionMIGCopyAll:
++	case kIOPMAssertionMIGCopyInactive:
++		return copyByProcess(views, whichData == kIOPMAssertionMIGCopyAll, collection);
++	case kIOPMAssertionMIGCopyByType:
  	{
 -		*retainCnt = --ha->refcount;
 -		if (ha->refcount == 0)
 -			appAssertions->killAssertion(assertion_id);
-+		*retainCnt = --held->refcount;
-+		if (!held->refcount) app->killAssertion(assertion_id);
++		if (!selectorData || CFGetTypeID(selectorData) != CFStringGetTypeID()) return kIOReturnBadArgument;
++		auto selected = iokitd_pm::selectByType(views, [(NSString*)selectorData UTF8String]);
++		if (selected.empty()) return kIOReturnSuccess; // no holder: no data, as powerd
++		return (*collection = copyAssertionArray(selected)) ? kIOReturnSuccess : kIOReturnNoMemory;
  	}
 -	else
 -		return KERN_INVALID_ARGUMENT;
-+	else { *return_code = kIOReturnBadArgument; return KERN_SUCCESS; }
-+	*return_code = kIOReturnSuccess;
-+	return KERN_SUCCESS;
++	case kIOPMPowerEventsMIGCopyScheduledEvents:
++	case kIOPMPowerEventsMIGCopyRepeatEvents:
++		// iokitd schedules no power events; powerd sends no data when none are.
++		return kIOReturnSuccess;
++	default:
++		return kIOReturnBadArgument;
++	}
 +}
  
 -    return KERN_NOT_SUPPORTED;
-+kern_return_t _io_pm_assertion_set_properties(mach_port_t server, audit_token_t token,
-+	int assertion_id, vm_offset_t props, mach_msg_type_number_t propsCnt,
-+	int* disableAppSleep, int* enableAppSleep, int* enTrIntensity, int* return_code)
++kern_return_t _io_pm_assertion_copy_details(mach_port_t server, audit_token_t token,
++	int assertion_id, int whichData, vm_offset_t props, mach_msg_type_number_t propsCnt,
++	vm_offset_t* assertions, mach_msg_type_number_t* assertionsCnt, int* return_val)
 +{
-+	*disableAppSleep = *enableAppSleep = 0;
-+	*enTrIntensity = -1;
-+	*return_code = kIOReturnBadArgument;
-+	CFDictionaryRef properties = copyProperties(props, propsCnt);
-+	if (!properties) return KERN_SUCCESS;
-+	bool enabled = true;
-+	if (CFDictionaryGetCount(properties) != 1 || !CFDictionaryContainsKey(properties, kIOPMAssertionLevelKey))
-+		*return_code = kIOReturnUnsupported;
-+	else if (assertionLevel(properties, &enabled))
++	*assertions = 0;
++	*assertionsCnt = 0;
++	CFPropertyListRef selectorData = copyPropertyList(props, propsCnt);
++	pid_t callerPid;
++	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	CFTypeRef collection = nullptr;
++	*return_val = copyDetails(callerPid, assertion_id, whichData, selectorData, &collection);
++	if (selectorData) CFRelease(selectorData);
++	if (!collection) return KERN_SUCCESS;
++
++	// Binary plist in out-of-line memory that MIG deallocates after the reply.
++	CFDataRef data = CFPropertyListCreateData(nullptr, collection, kCFPropertyListBinaryFormat_v1_0, 0, nullptr);
++	CFRelease(collection);
++	CFIndex length = data ? CFDataGetLength(data) : 0;
++	vm_address_t address = 0;
++	if (length <= 0 || (uint64_t)length > UINT32_MAX ||
++		vm_allocate(mach_task_self(), &address, (vm_size_t)length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS)
++		*return_val = kIOReturnNoMemory;
++	else
 +	{
-+		pid_t callerPid;
-+		audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
-+		AppAssertions* app = AppAssertions::get(callerPid, false);
-+		auto* held = app ? app->getAssertion(assertion_id) : nullptr;
-+		*return_code = held ? app->setEnabled(held, enabled) : kIOReturnNotFound;
++		memcpy((void*)address, CFDataGetBytePtr(data), (size_t)length);
++		*assertions = (vm_offset_t)address;
++		*assertionsCnt = (mach_msg_type_number_t)length;
 +	}
-+	CFRelease(properties);
++	if (data) CFRelease(data);
 +	return KERN_SUCCESS;
  }
 diff --git a/src/PowerAssertionsX11.h b/src/PowerAssertionsX11.h
@@ -4920,3 +5178,193 @@ index 0000000..63b5175
 +{
 +	return m_owner->setParameters(properties);
 +}
+diff --git a/src/PowerAssertionReport.h b/src/PowerAssertionReport.h
+new file mode 100644
+index 0000000..c7b6dba
+--- /dev/null
++++ b/src/PowerAssertionReport.h
+@@ -0,0 +1,184 @@
++/*
++ This file is part of Darling.
++
++ Copyright (C) 2026 Darling developers
++
++ Darling is free software: you can redistribute it and/or modify
++ it under the terms of the GNU General Public License as published by
++ the Free Software Foundation, either version 3 of the License, or
++ (at your option) any later version.
++
++ Darling is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ GNU General Public License for more details.
++
++ You should have received a copy of the GNU General Public License
++ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// CoreFoundation-free part of the power assertion reports that
++// IOPMCopyAssertionsStatus, IOPMCopyAssertionsByProcess,
++// IOPMCopyAssertionsByType, IOPMCopyInactiveAssertionsByProcess and
++// IOPMAssertionCopyProperties return. PowerAssertions.mm turns these views
++// into the property lists powerd sends; this header is also compiled on the
++// host by tests/test_power_assertions.py.
++
++#ifndef POWERASSERTIONREPORT_H
++#define POWERASSERTIONREPORT_H
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace iokitd_pm
++{
++
++// Upper bound, in UTF-8 bytes, for every client-supplied string an assertion
++// keeps (name, details, process name).
++constexpr size_t kMaxAssertionStringBytes = 128;
++
++// The aggregate keys IOPMCopyAssertionsStatus returns on macOS 15.5 (24F74).
++constexpr const char* kStatusTypes[] = {
++	"ApplePushServiceTask",
++	"AwakeOnReservePower",
++	"BackgroundTask",
++	"CPUBoundAssertion",
++	"ChargeInhibit",
++	"DisableInflow",
++	"DisableLowPowerBatteryWarnings",
++	"DisplayWake",
++	"EnableIdleSleep",
++	"ExternalMedia",
++	"InteractivePushServiceTask",
++	"InternalPreventDisplaySleep",
++	"InternalPreventSleep",
++	"NetworkClientActive",
++	"PreventDiskIdle",
++	"PreventSystemSleep",
++	"PreventUserIdleDisplaySleep",
++	"PreventUserIdleSystemSleep",
++	"SystemIsActive",
++	"UserIsActive",
++};
++constexpr size_t kStatusTypeCount = sizeof(kStatusTypes) / sizeof(kStatusTypes[0]);
++
++// powerd reports these as 1 with no holder: idle sleep is allowed by default.
++inline bool statusDefaultsOn(const char* type)
++{
++	return std::strcmp(type, "EnableIdleSleep") == 0;
++}
++
++// The legacy spellings report their modern type as AssertionTrueType and are
++// listed under it by IOPMCopyAssertionsByType.
++inline const char* canonicalType(const char* type)
++{
++	if (!type) return "";
++	if (std::strcmp(type, "NoIdleSleepAssertion") == 0) return "PreventUserIdleSystemSleep";
++	if (std::strcmp(type, "NoDisplaySleepAssertion") == 0) return "PreventUserIdleDisplaySleep";
++	return type;
++}
++
++// Copy at most maxBytes of UTF-8, cut on a character boundary, with control
++// characters (C0, DEL, and invalid lead bytes) replaced by spaces.
++inline std::string sanitizeString(const char* utf8, size_t maxBytes = kMaxAssertionStringBytes)
++{
++	std::string out;
++	if (!utf8) return out;
++	const unsigned char* p = (const unsigned char*)utf8;
++	while (*p)
++	{
++		size_t length = *p < 0x80 ? 1 : (*p & 0xe0) == 0xc0 ? 2 : (*p & 0xf0) == 0xe0 ? 3 :
++			(*p & 0xf8) == 0xf0 ? 4 : 0;
++		bool valid = length != 0;
++		for (size_t i = 1; valid && i < length; i++)
++			valid = (p[i] & 0xc0) == 0x80;
++		if (!valid || (length == 1 && (*p < 0x20 || *p == 0x7f)))
++		{
++			if (out.size() + 1 > maxBytes) break;
++			out.push_back(' ');
++			p++;
++			continue;
++		}
++		if (out.size() + length > maxBytes) break;
++		out.append((const char*)p, length);
++		p += length;
++	}
++	return out;
++}
++
++// What one assertion reports besides its owner, ID and level.
++struct AssertionRecord
++{
++	std::string type;          // AssertType, as the client spelled it
++	std::string trueType;      // AssertionTrueType
++	std::string name;          // AssertName, sanitized
++	std::string details;       // Details, sanitized; omitted when empty
++	std::string processName;   // Process Name, sanitized; omitted when empty
++	bool allowsDeviceRestart = false;
++	double createdAt = 0;      // AssertStartWhen, CFAbsoluteTime
++	uint64_t globalId = 0;     // GlobalUniqueID
++};
++
++struct AssertionView
++{
++	int pid;
++	int id;
++	bool enabled;
++	const AssertionRecord* record;
++};
++
++inline void sortViews(std::vector<AssertionView>& views)
++{
++	std::sort(views.begin(), views.end(), [](const AssertionView& a, const AssertionView& b) {
++		return a.pid != b.pid ? a.pid < b.pid : a.id < b.id;
++	});
++}
++
++// values[i] is the aggregate for kStatusTypes[i]: 1 when an enabled assertion
++// of that type is held (or the type defaults on), else 0.
++inline void statusValues(const std::vector<AssertionView>& views, int values[kStatusTypeCount])
++{
++	for (size_t i = 0; i < kStatusTypeCount; i++)
++		values[i] = statusDefaultsOn(kStatusTypes[i]) ? 1 : 0;
++	for (const auto& view : views)
++	{
++		if (!view.enabled) continue;
++		for (size_t i = 0; i < kStatusTypeCount; i++)
++			if (view.record->trueType == kStatusTypes[i]) values[i] = 1;
++	}
++}
++
++// The enabled (active) or disabled (inactive) assertions per process, in the
++// order of `views` (sortViews: by PID, then ID). Processes with none are left
++// out.
++inline std::vector<std::pair<int, std::vector<AssertionView>>>
++groupByProcess(const std::vector<AssertionView>& views, bool enabled)
++{
++	std::vector<std::pair<int, std::vector<AssertionView>>> groups;
++	for (const auto& view : views)
++	{
++		if (view.enabled != enabled) continue;
++		if (groups.empty() || groups.back().first != view.pid)
++			groups.emplace_back(view.pid, std::vector<AssertionView>());
++		groups.back().second.push_back(view);
++	}
++	return groups;
++}
++
++// The enabled assertions of `type`, legacy spellings included.
++inline std::vector<AssertionView> selectByType(const std::vector<AssertionView>& views, const char* type)
++{
++	std::vector<AssertionView> result;
++	std::string wanted = canonicalType(type);
++	for (const auto& view : views)
++		if (view.enabled && view.record->trueType == wanted) result.push_back(view);
++	return result;
++}
++
++} // namespace iokitd_pm
++
++#endif
