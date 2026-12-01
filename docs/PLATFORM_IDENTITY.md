@@ -513,6 +513,15 @@ the macOS keys: `NSDeviceSize` (the screen frame in points),
 `NSDeviceResolution` (72 dpi × backing scale), `NSDeviceIsScreen`,
 `NSDeviceBitsPerSample` (8), `NSDeviceColorSpaceName`
 (`NSCalibratedRGBColorSpace`) and `NSScreenNumber`.
+`CGDisplayRegisterReconfigurationCallback` and
+`CGDisplayRemoveReconfigurationCallback` keep a thread-safe registry with
+macOS 15.5's results (`kCGErrorIllegalArgument` for a NULL callback, success
+otherwise, one entry per callback and userInfo pair). When XRandR reports a
+monitor change, the AppKit X11 backend calls them on the main thread, first
+with `kCGDisplayBeginConfigurationFlag` for each affected display and then
+with its SetMode, Moved, SetMain, Add, Remove and DesktopShapeChanged flags.
+It compares physical monitor frames, so the game's emulated fullscreen mode
+does not count as a change.
 
 ### Metal feature queries
 
