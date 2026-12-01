@@ -424,7 +424,12 @@ no devices, volumes or data.
   other virtual Ethernet (veth, tap, macvlan) `vmenet*`. Names come from one
   rtnetlink link dump per call. Linux names are never shown or accepted: a
   name no interface has fails with `ENXIO`, so a host interface Linux calls
-  `en0` is reached only by the macOS name it was given.
+  `en0` is reached only by the macOS name it was given. `system_profiler`
+  writes the Wi-Fi card type as macOS does, with PCI vendor and device IDs
+  (`spairport_wireless_card_type_wifi (0x14E4, 0x7BF)`, the MacBookPro16,1's
+  Broadcom card, in the compat profile; the host card's IDs with
+  `RCLOL_PLATFORM_PROFILE=host`); the League client logs it as the network
+  adapter.
 - `ulimit -u` (`RLIMIT_NPROC`) is bounded by `kern.maxprocperuid` (soft) and
   `kern.maxproc` (hard) as in XNU; the Linux limit is left alone.
 - `defaults` behaves like macOS `/usr/bin/defaults`: it uses CFPreferences,

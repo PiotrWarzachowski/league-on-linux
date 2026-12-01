@@ -437,7 +437,7 @@ default_route_interface() { # the up IPv4 default route with the lowest metric
 # The BSD names the guest's network stack gives these interfaces (xnu's route.c):
 # en0 is the default-route interface when it is a physical NIC, else the first
 # one; the other physical NICs follow as en1, en2, ... in ifindex order.
-interfaces() { # $1 = wired|wireless; prints macOS BSD names
+interfaces() { # $1 = wired|wireless; prints "<macOS BSD name> <Linux name>"
  nics=$(hardware_nics)
  default=$(default_route_interface)
  primary=
@@ -448,8 +448,24 @@ interfaces() { # $1 = wired|wireless; prints macOS BSD names
   if [ "$name" = "$primary" ]; then bsd=en0; else bsd=en$next; next=$((next + 1)); fi
   path="$host/sys/class/net/$name"
   if [ -d "$path/wireless" ] || [ -e "$path/phy80211" ]; then kind=wireless; else kind=wired; fi
-  [ "$kind" = "$1" ] && echo "$bsd"
+  [ "$kind" = "$1" ] && echo "$bsd $name"
  done
+}
+
+# The card type macOS prints with the Wi-Fi card's PCI vendor and device IDs:
+# the MacBookPro16,1's Broadcom card in the compat profile, the host card with
+# RCLOL_PLATFORM_PROFILE=host.
+wifi_card_ids() { # $1 = Linux interface name
+ card_profile=${RCLOL_PLATFORM_PROFILE:-$(sed -n 's/^profile=//p' "${RCLOL_SYSTEM_PROP:-/private/etc/darling-system.prop}" 2>/dev/null | tail -n 1)}
+ if [ "$card_profile" = host ]; then
+  vendor=$(cat "$host/sys/class/net/$1/device/vendor" 2>/dev/null)
+  device=$(cat "$host/sys/class/net/$1/device/device" 2>/dev/null)
+  if [ -n "$vendor" ] && [ -n "$device" ]; then
+   printf '(0x%X, 0x%X)' "$((vendor))" "$((device))"
+   return
+  fi
+ fi
+ printf '(0x14E4, 0x7BF)'
 }
 
 if [ "$xml" = 1 ]; then
@@ -467,7 +483,7 @@ if [ "$xml" = 1 ]; then
    SPSoftwareDataType) software | overview_xml os_overview;;
    SPDisplaysDataType) display_report xml;;
    SPEthernetDataType)
-    interfaces wired | while read -r name; do
+    interfaces wired | while read -r name _; do
      echo '   <dict>'
      echo '    <key>_name</key><string>ethernet</string>'
      echo "    <key>spethernet_BSD_Name</key><string>$name</string>"
@@ -477,10 +493,10 @@ if [ "$xml" = 1 ]; then
     echo '   <dict>'
     echo '    <key>spairport_airport_interfaces</key>'
     echo '    <array>'
-    interfaces wireless | while read -r name; do
+    interfaces wireless | while read -r name linux; do
      echo '     <dict>'
      echo "      <key>_name</key><string>$name</string>"
-     echo '      <key>spairport_wireless_card_type</key><string>Wi-Fi</string>'
+     echo "      <key>spairport_wireless_card_type</key><string>spairport_wireless_card_type_wifi $(wifi_card_ids "$linux")</string>"
      echo '     </dict>'
     done
     echo '    </array>'
@@ -503,13 +519,13 @@ for type in $types; do
    display_report text;;
   SPEthernetDataType)
    printf 'Ethernet Cards:\n\n'
-   interfaces wired | while read -r name; do
+   interfaces wired | while read -r name _; do
     printf '    ethernet:\n\n      Type: Ethernet Controller\n      BSD name: %s\n\n' "$name"
    done;;
   SPAirPortDataType)
    printf 'Wi-Fi:\n\n      Interfaces:\n'
-   interfaces wireless | while read -r name; do
-    printf '        %s:\n          Card Type: Wi-Fi\n\n' "$name"
+   interfaces wireless | while read -r name linux; do
+    printf '        %s:\n          Card Type: Wi-Fi  %s\n\n' "$name" "$(wifi_card_ids "$linux")"
    done;;
  esac
 done

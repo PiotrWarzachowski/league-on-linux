@@ -123,6 +123,18 @@ class SystemProfilerTests(unittest.TestCase):
         self.assertIn('BSD name: en1', text)
         self.assertIn('        en0:\n', text)
         self.assertNotIn('wlo1', text)
+        # The card type macOS writes, with the MacBookPro16,1's Broadcom IDs (compat)
+        # or the host card's PCI IDs (host).
+        self.assertEqual(airport[0]['spairport_wireless_card_type'],
+                         'spairport_wireless_card_type_wifi (0x14E4, 0x7BF)')
+        self.assertIn('          Card Type: Wi-Fi  (0x14E4, 0x7BF)\n', text)
+        device = Path(env['RCLOL_SYSTEM_ROOT']) / 'sys/class/net/wlo1/device'
+        (device / 'vendor').write_text('0x8086\n')
+        (device / 'device').write_text('0x2725\n')
+        host_env = {**env, 'RCLOL_PLATFORM_PROFILE': 'host'}
+        airport = self.xml_items('SPAirPortDataType', host_env)['spairport_airport_interfaces']
+        self.assertEqual(airport[0]['spairport_wireless_card_type'],
+                         'spairport_wireless_card_type_wifi (0x8086, 0x2725)')
         # Without a default route the first physical NIC is en0.
         env = {'RCLOL_SYSTEM_ROOT': str(self.network_root(default=None))}
         self.assertEqual(self.xml_items('SPEthernetDataType', env)['spethernet_BSD_Name'], 'en0')
