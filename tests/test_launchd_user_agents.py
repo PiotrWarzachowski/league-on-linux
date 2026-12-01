@@ -150,6 +150,46 @@ int main(void) {
 '''
 
 
+SEARCH_HARNESS = r'''
+#define DARLING 1
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+static uid_t fake_uid = 501;
+#define getuid() fake_uid
+'''
+
+# NSStartSearchPathEnumeration(NSLibraryDirectory, ...) yields these.
+SEARCH_MAIN = r'''
+static void folder(const char *library, const char *session_type, const char *expected) {
+	char nspath[4096];
+	struct { const char *session_type; } lus = { session_type };
+	snprintf(nspath, sizeof(nspath), "%s", library);
+	{
+@LOOP@
+	}
+	if (strcmp(nspath, expected) != 0) { fprintf(stderr, "%s -> %s\n", library, nspath); assert(0); }
+}
+
+int main(void) {
+	/* A user's -D user: the user's own agents, as on macOS. */
+	folder("~/Library", NULL, "~/Library/LaunchAgents");
+	/* Local, network and system folders keep the legacy daemon rule. */
+	folder("/Library", NULL, "/Library/LaunchDaemons");
+	folder("/System/Library", NULL, "/System/Library/LaunchDaemons");
+	/* -S <session> names agents everywhere, as before. */
+	folder("/Library", "Aqua", "/Library/LaunchAgents");
+	folder("~/Library", "Aqua", "~/Library/LaunchAgents");
+	/* launchd's root bootstrap never had a user domain. */
+	fake_uid = 0;
+	folder("/Library", NULL, "/Library/LaunchDaemons");
+	return 0;
+}
+'''
+
+
 @unittest.skipUnless(shutil.which('cc') and shutil.which('patch'), 'C compiler and patch required')
 class LaunchctlTargetTests(unittest.TestCase):
     patched = compat.CompatibilityChecks.patched
@@ -171,6 +211,21 @@ class LaunchctlTargetTests(unittest.TestCase):
         session = function(source.replace('static int\ndarling_agent_session(', 'static int darling_agent_session('),
                            'darling_agent_session')
         self.run_c(SESSION_HARNESS + login + session + SESSION_MAIN)
+
+    def test_user_domain_names_launch_agents_without_a_session_type(self):
+        # `launchctl load -D user` from a user's shell: the manager is
+        # "System", so no session type is known before the jobs are read.
+        # It searched ~/Library/LaunchDaemons, found nothing and printed
+        # "Load failed: 5: Input/output error"; a direct `load <plist>`
+        # worked because it never builds a folder name.
+        source = self.patched('darling', LAUNCHCTL)
+        helper = function(source.replace('static bool\ndarling_user_domain_path(',
+                                         'static bool darling_user_domain_path('),
+                          'darling_user_domain_path')
+        command = between(source, '\nload_and_unload_cmd(int argc, char *const argv[])\n{', '\nvoid\nsubmit_job_pass')
+        loop = between(command, 'while ((es = NSGetNextSearchPathEnumeration(es, nspath))) {',
+                       '\t\tbool should_glob')
+        self.run_c(SEARCH_HARNESS + helper + SEARCH_MAIN.replace('@LOOP@', loop))
 
 
 class LaunchctlSubcommandTests(unittest.TestCase):
@@ -237,6 +292,7 @@ class LaunchctlSubcommandTests(unittest.TestCase):
 
     def test_user_domain_search_path_for_a_user(self):
         self.assertIn('if (lus.session_type == NULL && getuid() == 0) {', self.code)
+        self.assertIn('if (lus.session_type || darling_user_domain_path(nspath)) {', self.code)
 
 
 @unittest.skipUnless(shutil.which('patch'), 'patch required')

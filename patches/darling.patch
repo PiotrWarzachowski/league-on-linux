@@ -16752,10 +16752,10 @@ index 00000000..b26f6db3
 +	}
 +}
 diff --git a/src/launchd/support/launchctl.c b/src/launchd/support/launchctl.c
-index 24c2ee29..10f4fc83 100644
+index 24c2ee29..2f5a14f5 100644
 --- a/src/launchd/support/launchctl.c
 +++ b/src/launchd/support/launchctl.c
-@@ -226,6 +226,21 @@ static int managername_cmd(int argc __attribute__((unused)), char * const argv[]
+@@ -226,6 +226,22 @@ static int managername_cmd(int argc __attribute__((unused)), char * const argv[]
  static int asuser_cmd(int argc, char * const argv[]);
  static int exit_cmd(int argc, char *const argv[]) __attribute__((noreturn));
  static int help_cmd(int argc, char *const argv[]);
@@ -16768,6 +16768,7 @@ index 24c2ee29..10f4fc83 100644
 +static int darling_kickstart_cmd(int argc, char *const argv[]);
 +static void darling_agent_user(launch_data_t job);
 +static int darling_agent_session(launch_data_t job);
++static bool darling_user_domain_path(const char *path);
 +/* bootstrap/bootout of service paths reuse load/unload without their legacy
 + * messages and count what failed. */
 +static bool _launchctl_modern;
@@ -16777,7 +16778,7 @@ index 24c2ee29..10f4fc83 100644
  
  static const struct {
  	const char *name;
-@@ -264,6 +279,14 @@ static const struct {
+@@ -264,6 +280,14 @@ static const struct {
  	{ "exit",			exit_cmd,				"Exit the interactive invocation of launchctl" },
  	{ "quit",			exit_cmd,				"Quit the interactive invocation of launchctl" },
  	{ "help",			help_cmd,				"This help output" },
@@ -16792,7 +16793,7 @@ index 24c2ee29..10f4fc83 100644
  };
  
  static bool _launchctl_istty;
-@@ -432,6 +455,11 @@ void
+@@ -432,6 +456,11 @@ void
  launchctl_log(int level, const char *fmt, ...)
  {
  	va_list ap;
@@ -16804,7 +16805,7 @@ index 24c2ee29..10f4fc83 100644
  	va_start(ap, fmt);
  
  	if (_launchctl_is_managed) {
-@@ -696,6 +724,36 @@ unloadjob(launch_data_t job)
+@@ -696,6 +725,36 @@ unloadjob(launch_data_t job)
  	}
  
  	if (_vproc_send_signal_by_label(launch_data_get_string(tmps), VPROC_MAGIC_UNLOAD_SIGNAL) != NULL) {
@@ -16841,7 +16842,7 @@ index 24c2ee29..10f4fc83 100644
  		launchctl_log(LOG_ERR, "%s: Error unloading: %s", getprogname(), launch_data_get_string(tmps));
  	}
  }
-@@ -1139,6 +1197,12 @@ readfile(const char *what, struct load_unload_state *lus)
+@@ -1139,6 +1198,12 @@ readfile(const char *what, struct load_unload_state *lus)
  		launch_data_dict_insert(thejob, tmpa, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE);
  	}
  
@@ -16854,7 +16855,7 @@ index 24c2ee29..10f4fc83 100644
  	if ((tmpa = launch_data_dict_lookup(thejob, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE))) {
  		const char *allowed_session;
  		bool skipjob = true;
-@@ -1206,6 +1270,11 @@ readfile(const char *what, struct load_unload_state *lus)
+@@ -1206,6 +1271,11 @@ readfile(const char *what, struct load_unload_state *lus)
  		launch_data_dict_insert(thejob, lduuid, LAUNCH_JOBKEY_SECURITYSESSIONUUID);
  	}
  
@@ -16866,7 +16867,7 @@ index 24c2ee29..10f4fc83 100644
  	launch_data_array_append(lus->pass1, thejob);
  
  	if (_launchctl_verbose) {
-@@ -2532,6 +2601,14 @@ bootstrap_cmd(int argc, char *const argv[])
+@@ -2532,6 +2602,14 @@ bootstrap_cmd(int argc, char *const argv[])
  	bool sflag = false;
  	int ch;
  
@@ -16881,7 +16882,7 @@ index 24c2ee29..10f4fc83 100644
  	while ((ch = getopt(argc, argv, "sS:")) != -1) {
  		switch (ch) {
  		case 's':
-@@ -2687,7 +2764,14 @@ load_and_unload_cmd(int argc, char *const argv[])
+@@ -2687,7 +2765,14 @@ load_and_unload_cmd(int argc, char *const argv[])
  	argc -= optind;
  	argv += optind;
  
@@ -16896,7 +16897,22 @@ index 24c2ee29..10f4fc83 100644
  		es &= ~NSUserDomainMask;
  	}
  
-@@ -2778,12 +2862,18 @@ load_and_unload_cmd(int argc, char *const argv[])
+@@ -2730,7 +2815,14 @@ load_and_unload_cmd(int argc, char *const argv[])
+ 	es = NSStartSearchPathEnumeration(NSLibraryDirectory, es);
+ 
+ 	while ((es = NSGetNextSearchPathEnumeration(es, nspath))) {
++#ifdef DARLING
++		/* Darling: without -S the session type is only learned per job, so
++		 * the user domain (~/Library) must still name LaunchAgents: a user
++		 * keeps no LaunchDaemons, and -D user searched ~/Library/LaunchDaemons. */
++		if (lus.session_type || darling_user_domain_path(nspath)) {
++#else
+ 		if (lus.session_type) {
++#endif
+ 			strcat(nspath, "/LaunchAgents");
+ 		} else {
+ 			strcat(nspath, "/LaunchDaemons");
+@@ -2778,12 +2870,18 @@ load_and_unload_cmd(int argc, char *const argv[])
  		readpath(argv[i], &lus);
  	}
  
@@ -16917,7 +16933,7 @@ index 24c2ee29..10f4fc83 100644
  	}
  
  	if (lus.load) {
-@@ -2823,8 +2913,12 @@ submit_job_pass(launch_data_t jobs)
+@@ -2823,8 +2921,12 @@ submit_job_pass(launch_data_t jobs)
  	if (resp) {
  		switch (launch_data_get_type(resp)) {
  		case LAUNCH_DATA_ERRNO:
@@ -16931,7 +16947,7 @@ index 24c2ee29..10f4fc83 100644
  			break;
  		case LAUNCH_DATA_ARRAY:
  			for (i = 0; i < launch_data_array_get_count(jobs); i++) {
-@@ -2833,6 +2927,11 @@ submit_job_pass(launch_data_t jobs)
+@@ -2833,6 +2935,11 @@ submit_job_pass(launch_data_t jobs)
  				const char *lab4job = launch_data_get_string(launch_data_dict_lookup(jatind, LAUNCH_JOBKEY_LABEL));
  				if (LAUNCH_DATA_ERRNO == launch_data_get_type(obatind)) {
  					e = launch_data_get_errno(obatind);
@@ -16943,7 +16959,7 @@ index 24c2ee29..10f4fc83 100644
  					switch (e) {
  					case EEXIST:
  						launchctl_log(LOG_ERR, "%s: %s", lab4job, "Already loaded");
-@@ -2856,6 +2955,9 @@ submit_job_pass(launch_data_t jobs)
+@@ -2856,6 +2963,9 @@ submit_job_pass(launch_data_t jobs)
  		}
  		launch_data_free(resp);
  	} else {
@@ -16953,7 +16969,7 @@ index 24c2ee29..10f4fc83 100644
  		launchctl_log(LOG_ERR, "launch_msg(): %s", strerror(errno));
  	}
  
-@@ -2874,6 +2976,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2874,6 +2984,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
  
  	if (0 == strcmp(argv[0], "remove"))
  		lmsgcmd = LAUNCH_KEY_REMOVEJOB;
@@ -16961,7 +16977,7 @@ index 24c2ee29..10f4fc83 100644
  
  	if (argc != 2) {
  		launchctl_log(LOG_ERR, "usage: %s %s <job label>", getprogname(), argv[0]);
-@@ -2892,7 +2995,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2892,7 +3003,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
  	} else if (launch_data_get_type(resp) == LAUNCH_DATA_ERRNO) {
  		if ((e = launch_data_get_errno(resp))) {
  			launchctl_log(LOG_ERR, "%s %s error: %s", getprogname(), argv[0], strerror(e));
@@ -16970,7 +16986,7 @@ index 24c2ee29..10f4fc83 100644
  		}
  	} else {
  		launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
-@@ -3054,6 +3157,13 @@ list_cmd(int argc, char *const argv[])
+@@ -3054,6 +3165,13 @@ list_cmd(int argc, char *const argv[])
  				r = 0;
  			}
  			launch_data_free(resp);
@@ -16984,7 +17000,7 @@ index 24c2ee29..10f4fc83 100644
  		} else {
  			launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
  			r = 1;
-@@ -3477,6 +3587,9 @@ submit_cmd(int argc, char *const argv[])
+@@ -3477,6 +3595,9 @@ submit_cmd(int argc, char *const argv[])
  
  	launch_data_dict_insert(job, largv, LAUNCH_JOBKEY_PROGRAMARGUMENTS);
  
@@ -16994,7 +17010,7 @@ index 24c2ee29..10f4fc83 100644
  	launch_data_dict_insert(msg, job, LAUNCH_KEY_SUBMITJOB);
  
  	resp = launch_msg(msg);
-@@ -3816,6 +3929,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
+@@ -3816,6 +3937,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
  		return 1;
  	}
  
@@ -17010,7 +17026,7 @@ index 24c2ee29..10f4fc83 100644
  	launchctl_log(LOG_NOTICE, "%lli", manager_uid);
  	return 0;
  }
-@@ -3830,6 +3952,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
+@@ -3830,6 +3960,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
  		return 1;
  	}
  
@@ -17033,7 +17049,7 @@ index 24c2ee29..10f4fc83 100644
  	launchctl_log(LOG_NOTICE, "%s", manager_name);
  	free(manager_name);
  
-@@ -4559,3 +4697,707 @@ do_file_init(void)
+@@ -4559,3 +4705,715 @@ do_file_init(void)
  		_launchctl_startup_debugging = true;
  	}
  }
@@ -17210,6 +17226,14 @@ index 24c2ee29..10f4fc83 100644
 +		launch_data_dict_remove(job, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE);
 +	}
 +	return r;
++}
++
++/* NSUserDomainMask's Library folder, "~/Library", as the search path
++ * enumeration returns it; only a user (not launchd's root bootstrap) has one. */
++static bool
++darling_user_domain_path(const char *path)
++{
++	return getuid() != 0 && path[0] == '~';
 +}
 +
 +/* Runs legacy load or unload over paths without its messages; returns 0 when
