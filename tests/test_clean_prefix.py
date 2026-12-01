@@ -124,6 +124,7 @@ class CleanPrefixTests(unittest.TestCase):
         (guest / 'Library/Application Support/CEF/cache.dat').write_text('cef\n')
         (guest / 'Library/Keychains/Darling').mkdir(parents=True, exist_ok=True)
         (guest / 'Library/Keychains/Darling/items-v1.plist').write_text('keychain\n')
+        (guest / 'Library/Keychains/login.keychain-db').write_text('login keychain\n')
         (guest / 'Library/Cookies').mkdir(parents=True, exist_ok=True)
         (guest / 'Library/Cookies/Cookies.binarycookies').write_text('cookies\n')
         (guest / 'Library/HTTPStorages').mkdir(parents=True, exist_ok=True)
@@ -237,6 +238,7 @@ class CleanPrefixTests(unittest.TestCase):
             'Users/tester/Library/Application Support/riot-client-ux',
             'Users/tester/Library/Application Support/CEF',
             'Users/tester/Library/Keychains/Darling/items-v1.plist',
+            'Users/tester/Library/Keychains/login.keychain-db',
             'Users/tester/Library/Cookies',
             'Users/tester/Library/HTTPStorages',
             'Users/tester/Library/WebKit',

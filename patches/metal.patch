@@ -1211,7 +1211,7 @@ index 2a57796..0cbedf2 100644
 -
  @end
 diff --git a/src/Metal/MTLDevice.mm b/src/Metal/MTLDevice.mm
-index f58184a..477759c 100644
+index f58184a..d33391b 100644
 --- a/src/Metal/MTLDevice.mm
 +++ b/src/Metal/MTLDevice.mm
 @@ -2,14 +2,34 @@
@@ -1373,7 +1373,7 @@ index f58184a..477759c 100644
  
  	[super dealloc];
  }
-@@ -153,12 +262,109 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
+@@ -153,12 +262,123 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
  	[_threadExitCondition unlock];
  }
  
@@ -1411,8 +1411,22 @@ index f58184a..477759c 100644
 +- (BOOL)isHeadless { return NO; }
 +- (NSString*)name { return _name; }
 +- (uint64_t)registryID { return _registryID; }
-+- (BOOL)supportsFamily: (NSUInteger)family { return YES; }
-+- (BOOL)supportsFeatureSet: (NSUInteger)featureSet { return YES; }
++/* darling-lol: answer as the presented Intel Mac with an AMD GPU does, for the
++ * families Indium implements (see MTLDeviceInfo::supportsFamily). YES for the
++ * Apple families steers ANGLE and Dawn to Apple-silicon (TBDR) features. */
++static bool claimsAllGpuFamilies()
++{
++	static const bool all = MTLDeviceInfo::claimsAllFamilies(getenv("DARLING_METAL_ALL_GPU_FAMILIES"));
++	return all;
++}
++- (BOOL)supportsFamily: (NSUInteger)family
++{
++	return claimsAllGpuFamilies() || MTLDeviceInfo::supportsFamily(family);
++}
++- (BOOL)supportsFeatureSet: (NSUInteger)featureSet
++{
++	return claimsAllGpuFamilies() || MTLDeviceInfo::supportsFeatureSet(featureSet);
++}
 +- (BOOL)supportsTextureSampleCount: (NSUInteger)sampleCount { return sampleCount <= 4; }
 +/* darling-lol: further feature queries of the current Riot Client's ANGLE.
 + * Float filtering and BC sampling are what the Vulkan device reports for the
@@ -1484,7 +1498,7 @@ index f58184a..477759c 100644
  	if (!pso) {
  		if (error) {
  			// TODO: better error and/or match what the official Metal method does
-@@ -166,6 +372,7 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
+@@ -166,6 +386,7 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
  		}
  		return nil;
  	}
@@ -1492,7 +1506,7 @@ index f58184a..477759c 100644
  	return [[MTLComputePipelineStateInternal alloc] initWithState: pso device: self label: descriptor.label];
  }
  
-@@ -183,7 +390,14 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
+@@ -183,7 +404,14 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
                                                          reflection: (MTLAutoreleasedComputePipelineReflection*)reflection 
                                                               error: (NSError**)error
  {
@@ -1508,7 +1522,7 @@ index f58184a..477759c 100644
  	if (!pso) {
  		if (error) {
  			// TODO: better error and/or match what the official Metal method does
-@@ -191,13 +405,45 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
+@@ -191,13 +419,45 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
  		}
  		return nil;
  	}
@@ -1555,7 +1569,7 @@ index f58184a..477759c 100644
  	if (!pso) {
  		if (error) {
  			// TODO: better error and/or match what the official Metal method does
-@@ -205,7 +451,118 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
+@@ -205,7 +465,118 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
  		}
  		return nil;
  	}
@@ -1675,7 +1689,7 @@ index f58184a..477759c 100644
  }
  
  - (id<MTLCommandQueue>)newCommandQueue
-@@ -275,9 +632,33 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
+@@ -275,9 +646,33 @@ void MTLRemoveDeviceObserver(id<NSObject> observer) {
  - (id<MTLLibrary>)newLibraryWithData: (dispatch_data_t)data
                                 error: (NSError**)error
  {
@@ -3779,10 +3793,10 @@ new file mode 100644
 +#endif
 diff --git a/private-include/Metal/MTLDeviceInfo.h b/private-include/Metal/MTLDeviceInfo.h
 new file mode 100644
-index 0000000..cc3c993
+index 0000000..cb3cc22
 --- /dev/null
 +++ b/private-include/Metal/MTLDeviceInfo.h
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,340 @@
 +// SPDX-FileCopyrightText: 2026 Darling Developers
 +// SPDX-License-Identifier: MPL-2.0
 +
@@ -4075,6 +4089,49 @@ index 0000000..cc3c993
 +		total = heaps[i].size > UINT64_MAX - total ? UINT64_MAX : total + heaps[i].size;
 +	}
 +	return total;
++}
++
++// GPU families (MTLGPUFamily values) the device reports, as an Intel Mac with an AMD
++// GPU on macOS 15.5 answers them, limited to what Indium implements: Mac1/Mac2 and
++// Common1-3. The Apple families (Apple-silicon tile shading, imageblocks, memoryless
++// attachments) are NO on every Intel Mac. Metal3 is YES on a real Navi/Vega Mac but
++// is not claimed: Indium has no mesh shaders, IO command queues or ray tracing.
++// MacCatalyst1/2 are NO on macOS 15.5. Riot's game asks Common2, then Apple4,
++// Metal3 and Mac2, and needs only one of them.
++static inline bool supportsFamily(unsigned long family) {
++	switch (family) {
++		case 2001: // MTLGPUFamilyMac1
++		case 2002: // MTLGPUFamilyMac2
++		case 3001: // MTLGPUFamilyCommon1
++		case 3002: // MTLGPUFamilyCommon2
++		case 3003: // MTLGPUFamilyCommon3
++			return true;
++		default:
++			return false;
++	}
++}
++
++// Feature sets (MTLFeatureSet values) the same Mac reports: the macOS GPU family 1
++// and 2 sets and ReadWriteTextureTier2 (readWriteTextureSupport reports Tier2).
++// iOS and tvOS feature sets are NO on Intel Macs.
++static inline bool supportsFeatureSet(unsigned long featureSet) {
++	switch (featureSet) {
++		case 10000: // MTLFeatureSet_macOS_GPUFamily1_v1
++		case 10001: // MTLFeatureSet_macOS_GPUFamily1_v2
++		case 10002: // MTLFeatureSet_macOS_ReadWriteTextureTier2
++		case 10003: // MTLFeatureSet_macOS_GPUFamily1_v3
++		case 10004: // MTLFeatureSet_macOS_GPUFamily1_v4
++		case 10005: // MTLFeatureSet_macOS_GPUFamily2_v1
++			return true;
++		default:
++			return false;
++	}
++}
++
++// DARLING_METAL_ALL_GPU_FAMILIES=1 restores the earlier answer (YES for every family
++// and feature set) for diagnosis.
++static inline bool claimsAllFamilies(const char* value) {
++	return value && value[0] == '1' && value[1] == '\0';
 +}
 +
 +} // namespace MTLDeviceInfo

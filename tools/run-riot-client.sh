@@ -502,8 +502,9 @@ fi
 # can copy app.asar entries to temporary files for async reads and report a
 # failed copy as "not found". Use a writable guest directory by default.
 # Riot's CheckInstalls agent writes its launchd plist here without creating the
-# folder. Provide the user-owned directory with the permissions macOS uses.
-mkdir -p -m 755 "$prefix_dir$guest_path/Library/LaunchAgents" 2>/dev/null ||
+# folder. Provide the user-owned directory with the permissions macOS uses
+# (drwx------, like ~/Library and its other folders on macOS 15.5).
+mkdir -p -m 700 "$prefix_dir$guest_path/Library/LaunchAgents" 2>/dev/null ||
  echo 'run-riot-client: could not create the LaunchAgents folder' >&2
 # Discord Rich Presence: the client's Discord SDK looks for discord-ipc-N in the guest's
 # $XDG_RUNTIME_DIR, else TMPDIR: the account's /var/folders/<bucket>/<name>/T, as on macOS.

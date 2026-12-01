@@ -501,6 +501,8 @@ backed_up_targets = [
     guest / 'Library/Application Support/riot-client-ux',
     guest / 'Library/Application Support/CEF',
     guest / 'Library/Keychains/Darling/items-v1.plist',
+    # The login keychain Security creates on first use; client keys stored there go with the rest.
+    guest / 'Library/Keychains/login.keychain-db',
     guest / 'Library/Cookies',
     guest / 'Library/HTTPStorages',
     guest / 'Library/WebKit',

@@ -3451,10 +3451,20 @@ index cc10f1d..add0633 100644
  	int code = 0;
  	std::vector<uint32_t> oldGroups;
 diff --git a/src/darlingserver.cpp b/src/darlingserver.cpp
-index f79f057..314ce81 100644
+index f79f057..2d00f8b 100644
 --- a/src/darlingserver.cpp
 +++ b/src/darlingserver.cpp
-@@ -133,6 +133,8 @@ void setupUserHome(const char* prefix, uid_t originalUID)
+@@ -118,6 +118,9 @@ const char* xdgDirectory(const char* name)
+ 	return dir;
+ }
+ 
++// darling-lol: the guest path of the user's home, for launchd's environment
++static std::string guestHome;
++
+ void setupUserHome(const char* prefix, uid_t originalUID)
+ {
+ 	char buf[4096], buf2[4096];
+@@ -133,6 +136,8 @@ void setupUserHome(const char* prefix, uid_t originalUID)
  	// mkdir /Users/Shared
  	strcat(buf, "/Shared");
  	mkdir(buf, 0777);
@@ -3463,8 +3473,11 @@ index f79f057..314ce81 100644
  
  	const char* home = getenv("HOME");
  
-@@ -159,7 +161,12 @@ void setupUserHome(const char* prefix, uid_t originalUID)
+@@ -157,9 +162,15 @@ void setupUserHome(const char* prefix, uid_t originalUID)
+ 	}
+ 
  	snprintf(buf, sizeof(buf), "%s/Users/%s", prefix, login);
++	guestHome = std::string("/Users/") + login;
  
  	// mkdir /Users/$LOGIN
 -	mkdir(buf, 0755);
@@ -3477,7 +3490,23 @@ index f79f057..314ce81 100644
  
  	snprintf(buf2, sizeof(buf2), "/Volumes/SystemRoot%s", home);
  
-@@ -497,6 +504,113 @@ static void handle_sigusr1(int signum) {
+@@ -268,6 +279,15 @@ void spawnLaunchd(const char* prefix)
+ 
+ 	setenv("__mldr_DYLD_ROOT_PATH", LIBEXEC_PATH, 1);
+ 	setenv("__mldr_sockpath", tmp.c_str(), 1);
++
++	/* darling-lol: launchd and every job it starts inherit this environment.
++	 * The host's HOME (/home/<user>) does not exist in the guest and its PATH
++	 * names Linux directories; give them the guest home, the macOS launchd
++	 * PATH and the account's shell instead. */
++	if (!guestHome.empty())
++		setenv("HOME", guestHome.c_str(), 1);
++	setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1);
++	setenv("SHELL", "/bin/zsh", 1);
+ 	execl(DarlingServer::Config::defaultMldrPath.data(), "mldr!" LIBEXEC_PATH "/usr/libexec/darling/vchroot", "vchroot", prefix, initPath, NULL);
+ 
+ 	fprintf(stderr, "Failed to exec launchd: %s\n", strerror(errno));
+@@ -497,6 +517,113 @@ static void handle_sigusr1(int signum) {
  };
  #endif
  
@@ -3591,7 +3620,7 @@ index f79f057..314ce81 100644
  int main(int argc, char** argv) {
  	const char* prefix = NULL;
  	uid_t originalUID = -1;
-@@ -515,6 +629,30 @@ int main(int argc, char** argv) {
+@@ -515,6 +642,30 @@ int main(int argc, char** argv) {
  	char putOld[4096];
  	char *p;
  
@@ -3622,7 +3651,7 @@ index f79f057..314ce81 100644
  	if (argc < 6) {
  		fprintf(stderr, "darlingserver is not meant to be started manually\n");
  		exit(1);
-@@ -577,8 +715,15 @@ int main(int argc, char** argv) {
+@@ -577,8 +728,15 @@ int main(int argc, char** argv) {
  
  		// now set our increased rlimit
  		if (setrlimit(RLIMIT_NOFILE, &increased_limit) != 0) {
@@ -3640,7 +3669,7 @@ index f79f057..314ce81 100644
  		}
  
  #endif
-@@ -745,6 +890,15 @@ int main(int argc, char** argv) {
+@@ -745,6 +903,15 @@ int main(int argc, char** argv) {
  #endif
  
  	// create the server

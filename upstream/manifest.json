@@ -8,7 +8,7 @@
       "revision": "60ba801decee7a00782f74f6be4c8ffb013f79ff",
       "repository": "https://github.com/darlinghq/darling.git",
       "patch": "patches/darling.patch",
-      "modified_files": 128,
+      "modified_files": 129,
       "new_files": [
         "src/CoreAudio/CoreAudio/AudioConverterShim.c",
         "src/CoreAudio/AudioTrace.h",
@@ -398,13 +398,13 @@
       "revision": "3cfffcf2c5b5900169c964facdf42cc05c23005c",
       "repository": "https://github.com/darlinghq/darling-security.git",
       "patch": "patches/security.patch",
-      "modified_files": 19,
+      "modified_files": 21,
       "new_files": [
         "OSX/libsecurity_codesigning/lib/rclol_signing_trace.h",
         "OSX/sec/Security/DarlingKeychain.h",
         "OSX/sec/Security/DarlingKeychain.m",
-        "OSX/sec/Security/DarlingP256.c",
-        "OSX/sec/Security/DarlingP256.h"
+        "OSX/sec/Security/DarlingP256.h",
+        "OSX/sec/Security/DarlingP256.c"
       ]
     },
     {

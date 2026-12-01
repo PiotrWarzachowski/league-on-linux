@@ -351,6 +351,12 @@ does (measured on the reference Mac, 2026-11-26):
   into every application's own preferences.
 - The launcher passes the environment launchd gives an application (see
   `RCLOL_FILTER_HOST_ENV` in `docs/SETUP.md`).
+- launchd itself, and every job it starts, has the guest home as `HOME`
+  (`/Users/<login>`, not the host's `/home/<user>`), `PATH`
+  `/usr/bin:/bin:/usr/sbin:/sbin` and `SHELL` `/bin/zsh`.
+- A `#!` script's `argv[0]` is the interpreter as the shebang names it
+  (`/bin/sh`), as XNU sets it; `ps` used to show the prefix's host path
+  (`/home/<user>/.darling/bin/bash`).
 - `kern.argmax` (and `sysconf(_SC_ARG_MAX)`) is macOS's fixed 1 MiB, not a
   quarter of the Linux stack limit; `kern.osreleasetype` is `User`;
   `kern.posix1version` is 200112. `kern.ipc.somaxconn` (128),
@@ -394,6 +400,87 @@ no devices, volumes or data.
   by default; bodies over 4096 bytes go to `fsCachedData/`. The first
   `NSURLSession` creates `HTTPStorages/<bundle id>/httpstorages.sqlite` with
   the `alt_services` table, which stays empty.
+
+### Idle time and screen description
+
+`CGEventSourceSecondsSinceLastEventType` reports the host desktop's user idle
+time, so Electron's `powerMonitor.getSystemIdleTime()` and the Riot Client's
+Away presence work as on macOS. CoreGraphics asks GNOME's
+`org.gnome.Mutter.IdleMonitor` first, then
+`org.freedesktop.ScreenSaver.GetSessionIdleTime`, then the X server's
+MIT-SCREEN-SAVER extension; it loads the host's libsystemd and libxcb at run
+time and never links them. Every event type, including `kCGAnyInputEventType`,
+gets the same overall idle time, and with no source the value is 0. On a
+Wayland desktop without either D-Bus service the answer comes from Xwayland,
+which only sees input to X11 windows. `-[NSScreen deviceDescription]` returns
+the macOS keys: `NSDeviceSize` (the screen frame in points),
+`NSDeviceResolution` (72 dpi × backing scale), `NSDeviceIsScreen`,
+`NSDeviceBitsPerSample` (8), `NSDeviceColorSpaceName`
+(`NSCalibratedRGBColorSpace`) and `NSScreenNumber`.
+
+### Metal feature queries
+
+Metal feature queries follow the presented Intel MacBookPro16,1 with an AMD
+GPU, limited to what Indium implements. `-[MTLDevice supportsFamily:]` answers
+YES for `MTLGPUFamilyMac1`/`Mac2` and `Common1`–`Common3`, and NO for the
+Apple families (Apple-silicon tile shading, imageblocks and memoryless
+attachments, which no Intel Mac reports), MacCatalyst, Metal3 and Metal4. A
+real Navi or Vega Mac on macOS 13 or later reports Metal3, but Indium has no
+mesh shaders, IO command queues or ray tracing, so it is not claimed.
+`supportsFeatureSet:` answers YES for the macOS GPUFamily1 v1–v4,
+ReadWriteTextureTier2 and GPUFamily2 v1 sets only. The game creates its Metal
+renderer when any of Common2, Apple4, Metal3 or Mac2 is supported; Common2
+satisfies it. `DARLING_METAL_ALL_GPU_FAMILIES=1` restores the earlier answer
+(YES for everything) for diagnosis. Two values differ from that Mac on purpose:
+`hasUnifiedMemory` is YES because Indium does not fully implement the
+Managed/Private storage paths a discrete-GPU answer selects
+(`DARLING_METAL_HOST_UNIFIED_MEMORY=1` reports the host value), and `location`
+is `MTLDeviceLocationSlot`, the discrete-GPU value.
+
+### Keychains
+
+macOS creates `~/Library/Keychains/login.keychain-db` at the first login and
+unlocks it at every login, so `security default-keychain` and
+`security login-keychain` print it and `security list-keychains` shows it
+ahead of `/Library/Keychains/System.keychain`. A Darling guest has no login
+session, so `patches/security.patch` does the same work on first use. The
+first call to the default, login or search-list APIs from a `/Users` account
+creates `~/Library/Keychains` (0700) and an empty-password `login.keychain-db`;
+it becomes the login and default keychain, joins the search list and never
+auto-locks, and later processes unlock it again with the empty password. A
+default keychain the user chose is kept, and a login keychain whose password
+the user changed stays locked. Permanent file-keychain items (for example
+`SecKeyCreateRandomKey` with `kSecAttrIsPermanent`) persist there. Data
+Protection queries (`kSecUseDataProtectionKeychain`) for generic passwords and
+software P-256 keys still go to the project store at
+`~/Library/Keychains/Darling/items-v1.plist`. The Secure Enclave stays
+unavailable (`errSecNotAvailable`), as on an Intel Mac without a T2. Not
+mirrored: `metadata.keychain-db`, the per-device UUID folder of the Data
+Protection keychain, and `/Library/Keychains/System.keychain`, which is listed
+but absent.
+
+### Riot Client's CheckInstalls LaunchAgent
+
+Riot Client registers a per-user LaunchAgent,
+`com.riot.riotclient.checkinstalls`, whenever it records an install path. It
+writes `~/Library/LaunchAgents/com.riot.riotclient.checkinstalls.plist`
+(Label, ProgramArguments `--agent --agent-check-installs`, WatchPaths for
+`/Applications` and each install) without checking the write, then runs
+`launchctl list` and, for a loaded agent, `stop` and `unload`, followed by
+`load` and `start`. launchd runs the job once on first registration, and that
+run creates `/Users/Shared/Riot Games/com.riot.riotclient.checkinstalls-lock`.
+The launcher creates `~/Library/LaunchAgents` (700, as on macOS) before the
+client starts; an older prefix registered while the folder was missing keeps no
+plist until the client registers again (a reinstall or install path change).
+Darling runs one launchd as root for the whole prefix, so its unload request
+rejected the user's own agent and the old WatchPaths stayed loaded. launchctl
+now removes the job through the launchd socket, which the user may already do
+with `launchctl remove`, and `launchctl remove` exits 0 as on macOS. WatchPaths
+are served by UserEventAgent's file-system event provider. `launchctl
+managername` still prints "System" where macOS prints "Aqua"; the client does
+not depend on it. `/System/Library/CoreServices/.SystemVersionPlatform.plist`
+is a relative link to `SystemVersion.plist`, as on macOS, and `lsregister -h`
+exits 255.
 
 ## Guest account
 

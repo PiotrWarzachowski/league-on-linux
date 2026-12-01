@@ -1424,3 +1424,167 @@ index 0000000..5d587e1
 +    pthread_mutex_unlock(&p256Lock);
 +    return result;
 +}
+diff --git a/OSX/libsecurity_keychain/lib/StorageManager.cpp b/OSX/libsecurity_keychain/lib/StorageManager.cpp
+index e173e85..ad51db4 100644
+--- a/OSX/libsecurity_keychain/lib/StorageManager.cpp
++++ b/OSX/libsecurity_keychain/lib/StorageManager.cpp
+@@ -37,6 +37,11 @@
+ #include <sys/param.h>
+ #include <syslog.h>
+ #include <pwd.h>
++#if defined(DARLING)
++#include <errno.h>
++#include <limits.h>
++#include <sys/stat.h>
++#endif
+ #include <algorithm>
+ #include <string>
+ #include <stdio.h>
+@@ -135,9 +140,91 @@ StorageManager::StorageManager() :
+ 	mCommonList(kSecPreferencesDomainCommon),
+ 	mDomain(kSecPreferencesDomainUser),
+ 	mMutex(Mutex::recursive)
++#if defined(DARLING)
++	, mDarlingLoginPrepared(false)
++#endif
+ {
+ }
+ 
++#if defined(DARLING)
++//
++// darling-lol: on macOS, loginwindow creates ~/Library/Keychains/login.keychain-db
++// at the first login and unlocks it with the account password at every login
++// (SecKeychainLogin), so the user domain always has a login and default keychain.
++// A Darling guest has no login session: SecKeychainCopyDefault returned
++// errSecNoDefaultKeychain, the search list held only the System keychain, and
++// permanent file-keychain items (SecItemAdd, SecKeyCreateRandomKey with
++// kSecAttrIsPermanent) had nowhere to go. Do the same work on first use, once
++// per process: create the login keychain for an ordinary /Users account with
++// the guest account's empty password, which makes it the login and default
++// keychain and adds it to the search list, and unlock it if it is locked. A
++// login keychain whose password the user changed stays locked, and an existing
++// default keychain preference is left alone.
++//
++void StorageManager::darlingPrepareLoginKeychain()
++{
++	if (mDarlingLoginPrepared)
++		return;
++	mDarlingLoginPrepared = true;
++	if (gServerMode || mDomain != kSecPreferencesDomainUser)
++		return;
++
++	uid_t uid = geteuid();
++	if (uid == 0)
++		return;
++	struct passwd pwd, *account = NULL;
++	char buffer[4096];
++	if (getpwuid_r(uid, &pwd, buffer, sizeof(buffer), &account) != 0 || account == NULL ||
++		strncmp(pwd.pw_dir, "/Users/", 7) != 0 || strchr(pwd.pw_dir + 7, '/') != NULL)
++		return;
++	struct stat home;
++	if (stat(pwd.pw_dir, &home) != 0 || !S_ISDIR(home.st_mode) || home.st_uid != uid)
++		return;
++
++	try
++	{
++		if (defaultPreferenceDomain() != kSecPreferencesDomainUser)
++			return;
++		mSavedList.revert(false);
++		DLDbIdentifier loginId(mSavedList.loginDLDbIdentifier());
++		if (!loginId || !pathInHomeLibraryKeychains(loginId.dbName()))
++			return;
++		// The same lookup as loginKeychain(): an existing login.keychain or
++		// login.keychain-db is used as it is.
++		Keychain login = keychain(loginId);
++		if (!login->exists())
++		{
++			// Keep a user-chosen default keychain; macOS also creates the login
++			// keychain then, but only an absent default leaves the APIs failing.
++			if (mSavedList.defaultDLDbIdentifier())
++				return;
++			std::string folder = std::string(pwd.pw_dir) + "/Library/Keychains";
++			if (mkdir(folder.c_str(), 0700) != 0 && errno != EEXIST)
++				return;
++			secnotice("KCLogin", "darling-lol: creating the login keychain");
++			// As StorageManager::login(): a new login keychain is a .keychain-db file.
++			login = makeKeychain(loginId, false, true);
++			login->create(0, "");
++			loginKeychain(login);
++			login->setSettings(INT_MAX, false);
++		}
++		else if (login->status() & kSecUnlockStateStatus)
++		{
++			return;
++		}
++		login->unlock(CssmData(const_cast<char *>(""), 0));
++	}
++	catch (const CommonError &e)
++	{
++		secnotice("KCLogin", "darling-lol: login keychain not prepared: %d", (int)e.osStatus());
++	}
++	catch (...)
++	{
++		secnotice("KCLogin", "darling-lol: login keychain not prepared");
++	}
++}
++#endif
++
+ 
+ Mutex*
+ StorageManager::getStorageManagerMutex()
+@@ -566,6 +653,9 @@ Keychain
+ StorageManager::defaultKeychain()
+ {
+ 	StLock<Mutex>_(mMutex);
++#if defined(DARLING)
++	darlingPrepareLoginKeychain();
++#endif
+ 
+ 	Keychain theKeychain;
+     CFTypeRef ref;
+@@ -650,6 +740,9 @@ Keychain
+ StorageManager::loginKeychain()
+ {
+ 	StLock<Mutex>_(mMutex);
++#if defined(DARLING)
++	darlingPrepareLoginKeychain();
++#endif
+ 
+ 	Keychain theKeychain;
+ 	{
+@@ -1062,6 +1155,9 @@ StorageManager::getSearchList(KeychainList &keychainList)
+ 		return;
+ 	}
+ 
++#if defined(DARLING)
++	darlingPrepareLoginKeychain();
++#endif
+     mSavedList.revert(false);
+ 	mCommonList.revert(false);
+ 
+@@ -1162,6 +1258,9 @@ StorageManager::getSearchList(SecPreferencesDomain domain, KeychainList &keychai
+ 	}
+ 	else if (domain == mDomain)
+ 	{
++#if defined(DARLING)
++		darlingPrepareLoginKeychain();
++#endif
+ 		mSavedList.revert(false);
+ 		convertList(keychainList, mSavedList.searchList());
+ 	}
+diff --git a/OSX/libsecurity_keychain/lib/StorageManager.h b/OSX/libsecurity_keychain/lib/StorageManager.h
+index 520823f..5501a13 100644
+--- a/OSX/libsecurity_keychain/lib/StorageManager.h
++++ b/OSX/libsecurity_keychain/lib/StorageManager.h
+@@ -224,6 +224,11 @@ private:
+ 	SecPreferencesDomain mDomain; // current domain (in mSavedList and cache fields)
+ 	Mutex mMutex;
+ 	RecursiveMutex mKeychainMapMutex;
++#if defined(DARLING)
++	// darling-lol: the guest has no login session; see darlingPrepareLoginKeychain().
++	void darlingPrepareLoginKeychain();
++	bool mDarlingLoginPrepared;
++#endif
+ };
+ 
+ } // end namespace KeychainCore

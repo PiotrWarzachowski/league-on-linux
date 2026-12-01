@@ -67,5 +67,34 @@ int main(void) {
 ''')
 
 
+
+class LaunchdInheritedEnvironmentTests(unittest.TestCase):
+    """darlingserver starts launchd with the guest home, macOS PATH and the account shell.
+
+    `launchctl getenv HOME` printed the host's /home/<user>, which does not exist in the
+    guest, and PATH named Linux directories; every launchd job inherited both."""
+    patched = compat.CompatibilityChecks.patched
+
+    def setUp(self):
+        source = self.patched('darlingserver', 'src/darlingserver.cpp')
+        self.spawn = source[source.index('void spawnLaunchd('):]
+        self.spawn = self.spawn[:self.spawn.index('\n}\n')]
+        self.home = source[source.index('void setupUserHome('):source.index('void spawnLaunchd(')]
+
+    def test_guest_values_are_set_before_launchd_starts(self):
+        execl = self.spawn.index('execl(')
+        for line in ('setenv("HOME", guestHome.c_str(), 1);',
+                     'setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1);',
+                     'setenv("SHELL", "/bin/zsh", 1);'):
+            self.assertIn(line, self.spawn)
+            self.assertLess(self.spawn.index(line), execl)
+        self.assertIn('guestHome = std::string("/Users/") + login;', self.home)
+
+    def test_shared_and_home_modes_match_macos(self):
+        self.assertIn('chmod(buf, 01777);', self.home)
+        self.assertIn('mkdir(buf, 0750) != 0', self.home)
+        self.assertIn('(homeStat.st_mode & 07777) == 0755', self.home)
+
+
 if __name__ == '__main__':
     unittest.main()

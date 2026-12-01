@@ -2675,18 +2675,19 @@ index 50c3d59..7cedcf4 100644
  
  - (NSInteger) runModalForDirectory: (NSString *) directory
 diff --git a/AppKit/NSScreen.m b/AppKit/NSScreen.m
-index 5ca5877..465a8c6 100644
+index 5ca5877..ac998d7 100644
 --- a/AppKit/NSScreen.m
 +++ b/AppKit/NSScreen.m
-@@ -22,6 +22,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
+@@ -22,6 +22,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
  #import <AppKit/NSDisplay.h>
  #import <AppKit/NSScreen.h>
  #import <AppKit/NSWindow.h>
 +#import <AppKit/NSColorSpace.h>
++#import <AppKit/NSGraphics.h>
  
  NSNotificationName const NSScreenColorSpaceDidChangeNotification = @"NSScreenColorSpaceDidChangeNotification";
  
-@@ -68,6 +69,19 @@ NSNotificationName const NSScreenColorSpaceDidChangeNotification = @"NSScreenCol
+@@ -68,6 +70,19 @@ NSNotificationName const NSScreenColorSpaceDidChangeNotification = @"NSScreenCol
      return 1.0;
  }
  
@@ -2706,7 +2707,7 @@ index 5ca5877..465a8c6 100644
  - (id) description {
      return [NSString stringWithFormat: @"< %@ - frame %@, visible %@ >",
                                         [super description],
-@@ -75,8 +89,83 @@ NSNotificationName const NSScreenColorSpaceDidChangeNotification = @"NSScreenCol
+@@ -75,8 +90,95 @@ NSNotificationName const NSScreenColorSpaceDidChangeNotification = @"NSScreenCol
                                         NSStringFromRect(_visibleFrame)];
  }
  
@@ -2751,10 +2752,22 @@ index 5ca5877..465a8c6 100644
 -    return @{};
 +    /* darling-lol M57: Chromium reads [screen deviceDescription]
 +     * [@"NSScreenNumber"] to get the CGDirectDisplayID and rejects a zero id
-+     * (DisplayLinkMac::GetForDisplay). Provide the screen number. */
-+    if (_directDisplayID != 0)
-+        return @{ @"NSScreenNumber": [NSNumber numberWithUnsignedInt: _directDisplayID] };
-+    return @{ @"NSScreenNumber": [NSNumber numberWithUnsignedInt: 1] };
++     * (DisplayLinkMac::GetForDisplay). Provide the screen number.
++     * The rest matches macOS: the size in points (the frame size), 72 dpi
++     * times the backing scale, a calibrated RGB screen with 8 bits per
++     * sample. The League game reads NSDeviceSize for the display size. */
++    CGFloat scale = [self backingScaleFactor];
++    if (scale <= 0)
++        scale = 1.0;
++    unsigned int number = _directDisplayID != 0 ? _directDisplayID : 1;
++    return @{
++        NSDeviceSize : [NSValue valueWithSize: _frame.size],
++        NSDeviceResolution : [NSValue valueWithSize: NSMakeSize(72.0 * scale, 72.0 * scale)],
++        NSDeviceIsScreen : @"YES",
++        NSDeviceBitsPerSample : [NSNumber numberWithInteger: 8],
++        NSDeviceColorSpaceName : NSCalibratedRGBColorSpace,
++        @"NSScreenNumber" : [NSNumber numberWithUnsignedInt: number],
++    };
 +}
 +
 +/* darling-lol: display properties the current Riot Client's Electron reads
@@ -11192,10 +11205,24 @@ index a9457e7..fa12695 100644
 +        *dy = 0;
 +}
 diff --git a/CoreGraphics/CGEventSource.m b/CoreGraphics/CGEventSource.m
-index 537c67a..0bffcd3 100644
+index 537c67a..4f6485d 100644
 --- a/CoreGraphics/CGEventSource.m
 +++ b/CoreGraphics/CGEventSource.m
-@@ -76,3 +76,22 @@ CGEventFlags CGEventSourceFlagsState(CGEventSourceStateID stateID) {
+@@ -18,6 +18,13 @@
+ */
+ #include "CGEventObjC.h"
+ #include <CoreGraphics/CGEventSource.h>
++#include <elfcalls.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ static CGEventFlags g_sourceStates[3];
+ 
+@@ -76,3 +83,415 @@ CGEventFlags CGEventSourceFlagsState(CGEventSourceStateID stateID) {
  void CGEventSourceSetLocalEventsSuppressionInterval(CGEventSourceRef source, CFTimeInterval seconds) {
      printf("STUB %s\n", __PRETTY_FUNCTION__);
  }
@@ -11209,9 +11236,402 @@ index 537c67a..0bffcd3 100644
 +    return false;
 +}
 +
++/* darling-lol: system idle time. Electron's powerMonitor.getSystemIdleTime()
++ * reads CGEventSourceSecondsSinceLastEventType() and the Riot Client sets its
++ * "Away" presence from it, so a constant 0 left the presence at "Online".
++ * The host desktop knows when the user last touched the keyboard or mouse;
++ * ask it, in this order:
++ *   1. GNOME: org.gnome.Mutter.IdleMonitor GetIdletime (X11 and Wayland);
++ *   2. KDE and others: org.freedesktop.ScreenSaver GetSessionIdleTime;
++ *   3. X11 MIT-SCREEN-SAVER QueryInfo through the host's libxcb.
++ * Host libraries are loaded at run time through the ELF loader, so nothing
++ * becomes a link-time dependency and a missing library only skips a source.
++ * Under Wayland without (1) or (2) the X11 answer comes from Xwayland, which
++ * only sees input sent to X11 windows. With no source the answer stays 0. */
++/* darling-lol idle: begin */
++#define CG_IDLE_RETRY_SECONDS 30.0
++#define CG_IDLE_BUS_TIMEOUT_USEC 250000ULL
++
++struct cg_idle_bus_error {
++    const char *name;
++    const char *message;
++    int need_free;
++};
++
++struct cg_idle_iovec {
++    void *base;
++    size_t len;
++};
++
++struct cg_idle_xcb_extension {
++    const char *name;
++    int global_id;
++};
++
++struct cg_idle_xcb_protocol_request {
++    size_t count;
++    struct cg_idle_xcb_extension *ext;
++    uint8_t opcode;
++    uint8_t isvoid;
++};
++
++struct cg_idle_screen_iterator {
++    void *data;
++    int rem;
++    int index;
++};
++
++/* Host functions; any group may be missing. Signatures follow sd-bus and
++ * libxcb, with opaque pointers for their handles. */
++struct cg_idle_host {
++    int (*sd_bus_new)(void **bus);
++    int (*sd_bus_set_address)(void *bus, const char *address);
++    int (*sd_bus_set_bus_client)(void *bus, int client);
++    int (*sd_bus_start)(void *bus);
++    void *(*sd_bus_flush_close_unref)(void *bus);
++    int (*sd_bus_message_new_method_call)(void *bus, void **m, const char *destination,
++        const char *path, const char *interface, const char *member);
++    int (*sd_bus_call)(void *bus, void *m, uint64_t usec, struct cg_idle_bus_error *error, void **reply);
++    int (*sd_bus_message_read_basic)(void *m, char type, void *p);
++    void *(*sd_bus_message_unref)(void *m);
++    void (*sd_bus_error_free)(struct cg_idle_bus_error *error);
++    unsigned int (*host_getuid)(void);
++
++    void *(*xcb_connect)(const char *display, int *screen);
++    int (*xcb_connection_has_error)(void *c);
++    void (*xcb_disconnect)(void *c);
++    const void *(*xcb_get_setup)(void *c);
++    struct cg_idle_screen_iterator (*xcb_setup_roots_iterator)(const void *setup);
++    void (*xcb_screen_next)(struct cg_idle_screen_iterator *it);
++    const void *(*xcb_get_extension_data)(void *c, struct cg_idle_xcb_extension *ext);
++    unsigned int (*xcb_send_request)(void *c, int flags, struct cg_idle_iovec *vector,
++        const struct cg_idle_xcb_protocol_request *request);
++    void *(*xcb_wait_for_reply)(void *c, unsigned int request, void **error);
++    void (*host_free)(void *p);
++
++    char *(*getenv)(const char *name);
++    double (*now)(void);
++    int (*getpid)(void);
++};
++
++struct cg_idle_state {
++    void *bus;
++    int bus_pid;
++    double bus_retry_at;
++    double mutter_retry_at;
++    double saver_retry_at;
++    void *xcb;
++    int xcb_pid;
++    uint32_t xcb_root;
++    double xcb_retry_at;
++};
++
++static struct cg_idle_xcb_extension cg_idle_screensaver_extension = { "MIT-SCREEN-SAVER", 0 };
++
++static int cg_idle_has_bus(const struct cg_idle_host *h) {
++    return h->sd_bus_new && h->sd_bus_set_address && h->sd_bus_set_bus_client && h->sd_bus_start
++        && h->sd_bus_flush_close_unref && h->sd_bus_message_new_method_call && h->sd_bus_call
++        && h->sd_bus_message_read_basic && h->sd_bus_message_unref && h->sd_bus_error_free
++        && h->host_getuid;
++}
++
++static int cg_idle_has_xcb(const struct cg_idle_host *h) {
++    return h->xcb_connect && h->xcb_connection_has_error && h->xcb_disconnect && h->xcb_get_setup
++        && h->xcb_setup_roots_iterator && h->xcb_screen_next && h->xcb_get_extension_data
++        && h->xcb_send_request && h->xcb_wait_for_reply && h->host_free;
++}
++
++static void *cg_idle_open_bus(const struct cg_idle_host *h) {
++    char address[512];
++    const char *env = h->getenv ? h->getenv("DBUS_SESSION_BUS_ADDRESS") : NULL;
++    void *bus = NULL;
++
++    if (env != NULL && env[0] != '\0') {
++        if (strlen(env) >= sizeof(address))
++            return NULL;
++        strcpy(address, env);
++    } else if (snprintf(address, sizeof(address), "unix:path=/run/user/%u/bus", h->host_getuid())
++               >= (int) sizeof(address)) {
++        return NULL;
++    }
++    if (h->sd_bus_new(&bus) < 0 || bus == NULL)
++        return NULL;
++    if (h->sd_bus_set_address(bus, address) < 0 || h->sd_bus_set_bus_client(bus, 1) < 0
++        || h->sd_bus_start(bus) < 0) {
++        h->sd_bus_flush_close_unref(bus);
++        return NULL;
++    }
++    return bus;
++}
++
++/* 0 with *ms set; 1 when the service answered with an error (the connection
++ * is fine); -1 when the connection failed. */
++static int cg_idle_bus_read(const struct cg_idle_host *h, void *bus, const char *destination,
++    const char *path, const char *interface, const char *member, char type, uint64_t *ms)
++{
++    struct cg_idle_bus_error error = { NULL, NULL, 0 };
++    void *m = NULL, *reply = NULL;
++    int r = h->sd_bus_message_new_method_call(bus, &m, destination, path, interface, member);
++    if (r < 0 || m == NULL)
++        return -1;
++    r = h->sd_bus_call(bus, m, CG_IDLE_BUS_TIMEOUT_USEC, &error, &reply);
++    h->sd_bus_message_unref(m);
++    if (r < 0 || reply == NULL) {
++        int remote = error.name != NULL;
++        h->sd_bus_error_free(&error);
++        if (reply != NULL)
++            h->sd_bus_message_unref(reply);
++        return remote ? 1 : -1;
++    }
++    h->sd_bus_error_free(&error);
++    if (type == 't') {
++        uint64_t value = 0;
++        r = h->sd_bus_message_read_basic(reply, 't', &value);
++        *ms = value;
++    } else {
++        uint32_t value = 0;
++        r = h->sd_bus_message_read_basic(reply, 'u', &value);
++        *ms = value;
++    }
++    h->sd_bus_message_unref(reply);
++    return r > 0 ? 0 : 1;
++}
++
++static void cg_idle_drop_bus(const struct cg_idle_host *h, struct cg_idle_state *s, double now) {
++    h->sd_bus_flush_close_unref(s->bus);
++    s->bus = NULL;
++    s->bus_retry_at = now + CG_IDLE_RETRY_SECONDS;
++}
++
++static int cg_idle_query_bus(const struct cg_idle_host *h, struct cg_idle_state *s, double now, uint64_t *ms) {
++    int r;
++
++    if (s->bus == NULL) {
++        if (now < s->bus_retry_at)
++            return -1;
++        s->bus = cg_idle_open_bus(h);
++        if (s->bus == NULL) {
++            s->bus_retry_at = now + CG_IDLE_RETRY_SECONDS;
++            return -1;
++        }
++        s->bus_pid = h->getpid();
++    }
++    if (now >= s->mutter_retry_at) {
++        r = cg_idle_bus_read(h, s->bus, "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
++            "org.gnome.Mutter.IdleMonitor", "GetIdletime", 't', ms);
++        if (r == 0)
++            return 0;
++        if (r < 0) {
++            cg_idle_drop_bus(h, s, now);
++            return -1;
++        }
++        s->mutter_retry_at = now + CG_IDLE_RETRY_SECONDS;
++    }
++    if (now >= s->saver_retry_at) {
++        r = cg_idle_bus_read(h, s->bus, "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
++            "org.freedesktop.ScreenSaver", "GetSessionIdleTime", 'u', ms);
++        if (r == 0)
++            return 0;
++        if (r < 0) {
++            cg_idle_drop_bus(h, s, now);
++            return -1;
++        }
++        s->saver_retry_at = now + CG_IDLE_RETRY_SECONDS;
++    }
++    return -1;
++}
++
++static void *cg_idle_connect_display(const struct cg_idle_host *h, const char *name, int *screen) {
++    void *c = h->xcb_connect(name, screen);
++    if (c != NULL && h->xcb_connection_has_error(c) == 0)
++        return c;
++    if (c != NULL)
++        h->xcb_disconnect(c);
++    return NULL;
++}
++
++static void cg_idle_drop_xcb(const struct cg_idle_host *h, struct cg_idle_state *s, double now) {
++    h->xcb_disconnect(s->xcb);
++    s->xcb = NULL;
++    s->xcb_retry_at = now + CG_IDLE_RETRY_SECONDS;
++}
++
++static int cg_idle_query_xcb(const struct cg_idle_host *h, struct cg_idle_state *s, double now, uint64_t *ms) {
++    if (s->xcb == NULL) {
++        int screen = 0, i;
++        const char *display = h->getenv ? h->getenv("DISPLAY") : NULL;
++        void *c;
++
++        if (now < s->xcb_retry_at)
++            return -1;
++        /* The same order as the X11 backend: the host default, then the
++         * guest's DISPLAY, then :0. */
++        c = cg_idle_connect_display(h, NULL, &screen);
++        if (c == NULL && display != NULL && display[0] != '\0')
++            c = cg_idle_connect_display(h, display, &screen);
++        if (c == NULL)
++            c = cg_idle_connect_display(h, ":0", &screen);
++        if (c == NULL) {
++            s->xcb_retry_at = now + CG_IDLE_RETRY_SECONDS;
++            return -1;
++        }
++        s->xcb = c;
++        s->xcb_pid = h->getpid();
++        const void *setup = h->xcb_get_setup(c);
++        struct cg_idle_screen_iterator it;
++        if (setup == NULL) {
++            cg_idle_drop_xcb(h, s, now);
++            return -1;
++        }
++        it = h->xcb_setup_roots_iterator(setup);
++        for (i = 0; i < screen && it.rem > 0; i++)
++            h->xcb_screen_next(&it);
++        if (it.rem <= 0 || it.data == NULL) {
++            cg_idle_drop_xcb(h, s, now);
++            return -1;
++        }
++        /* xcb_screen_t starts with the root window id. */
++        s->xcb_root = *(const uint32_t *) it.data;
++        /* xcb_query_extension_reply_t: present at byte 8. Sending a request
++         * for a missing extension would close the connection. */
++        const uint8_t *extension = h->xcb_get_extension_data(c, &cg_idle_screensaver_extension);
++        if (extension == NULL || extension[8] == 0) {
++            cg_idle_drop_xcb(h, s, now);
++            return -1;
++        }
++    }
++
++    /* xcb_screensaver_query_info: minor opcode 1, one drawable. */
++    struct {
++        uint8_t major_opcode;
++        uint8_t minor_opcode;
++        uint16_t length;
++        uint32_t drawable;
++    } request = { 0, 1, 2, s->xcb_root };
++    struct cg_idle_iovec parts[4];
++    struct cg_idle_xcb_protocol_request protocol = { 2, &cg_idle_screensaver_extension, 1, 0 };
++    void *error = NULL;
++    uint8_t *reply;
++    unsigned int sequence;
++
++    memset(parts, 0, sizeof(parts));
++    parts[2].base = &request;
++    parts[2].len = sizeof(request);
++    /* xcb writes the two entries before the vector it is given. */
++    sequence = h->xcb_send_request(s->xcb, 1 /* XCB_REQUEST_CHECKED */, parts + 2, &protocol);
++    if (sequence == 0) {
++        cg_idle_drop_xcb(h, s, now);
++        return -1;
++    }
++    reply = h->xcb_wait_for_reply(s->xcb, sequence, &error);
++    if (error != NULL)
++        h->host_free(error);
++    if (reply == NULL) {
++        if (h->xcb_connection_has_error(s->xcb) != 0)
++            cg_idle_drop_xcb(h, s, now);
++        return -1;
++    }
++    /* xcb_screensaver_query_info_reply_t: ms_since_user_input at byte 16. */
++    uint32_t idle;
++    memcpy(&idle, reply + 16, sizeof(idle));
++    h->host_free(reply);
++    *ms = idle;
++    return 0;
++}
++
++/* Returns 0 and the host's idle time in milliseconds, or -1. */
++static int cg_idle_query(const struct cg_idle_host *h, struct cg_idle_state *s, uint64_t *ms) {
++    double now = h->now();
++    int pid = h->getpid();
++
++    /* A forked child shares the parent's sockets: forget them, unclosed. */
++    if (s->bus != NULL && s->bus_pid != pid)
++        s->bus = NULL;
++    if (s->xcb != NULL && s->xcb_pid != pid)
++        s->xcb = NULL;
++
++    if (cg_idle_has_bus(h) && cg_idle_query_bus(h, s, now, ms) == 0)
++        return 0;
++    if (cg_idle_has_xcb(h) && cg_idle_query_xcb(h, s, now, ms) == 0)
++        return 0;
++    return -1;
++}
++/* darling-lol idle: end */
++
++extern struct elf_calls *_elfcalls;
++
++static struct cg_idle_host g_idleHost;
++static struct cg_idle_state g_idleState;
++static pthread_once_t g_idleOnce = PTHREAD_ONCE_INIT;
++static pthread_mutex_t g_idleLock = PTHREAD_MUTEX_INITIALIZER;
++
++static double cg_idle_now(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (double) ts.tv_sec + (double) ts.tv_nsec / 1e9;
++}
++
++static void cg_idle_load_host(void) {
++    void *systemd, *xcb, *libc;
++    struct cg_idle_host h;
++
++    memset(&h, 0, sizeof(h));
++    h.getenv = getenv;
++    h.now = cg_idle_now;
++    h.getpid = getpid;
++    if (_elfcalls == NULL) {
++        g_idleHost = h;
++        return;
++    }
++    libc = _elfcalls->dlopen("libc.so.6");
++    if (libc != NULL) {
++        /* Host IDs and host-allocated memory, not the prefix's view. */
++        *(void **) &h.host_getuid = _elfcalls->dlsym(libc, "getuid");
++        *(void **) &h.host_free = _elfcalls->dlsym(libc, "free");
++    }
++    systemd = _elfcalls->dlopen("libsystemd.so.0");
++    if (systemd != NULL) {
++#define CG_IDLE_BIND(lib, field) *(void **) &h.field = _elfcalls->dlsym(lib, #field)
++        CG_IDLE_BIND(systemd, sd_bus_new);
++        CG_IDLE_BIND(systemd, sd_bus_set_address);
++        CG_IDLE_BIND(systemd, sd_bus_set_bus_client);
++        CG_IDLE_BIND(systemd, sd_bus_start);
++        CG_IDLE_BIND(systemd, sd_bus_flush_close_unref);
++        CG_IDLE_BIND(systemd, sd_bus_message_new_method_call);
++        CG_IDLE_BIND(systemd, sd_bus_call);
++        CG_IDLE_BIND(systemd, sd_bus_message_read_basic);
++        CG_IDLE_BIND(systemd, sd_bus_message_unref);
++        CG_IDLE_BIND(systemd, sd_bus_error_free);
++    }
++    xcb = _elfcalls->dlopen("libxcb.so.1");
++    if (xcb != NULL) {
++        CG_IDLE_BIND(xcb, xcb_connect);
++        CG_IDLE_BIND(xcb, xcb_connection_has_error);
++        CG_IDLE_BIND(xcb, xcb_disconnect);
++        CG_IDLE_BIND(xcb, xcb_get_setup);
++        CG_IDLE_BIND(xcb, xcb_setup_roots_iterator);
++        CG_IDLE_BIND(xcb, xcb_screen_next);
++        CG_IDLE_BIND(xcb, xcb_get_extension_data);
++        CG_IDLE_BIND(xcb, xcb_send_request);
++        CG_IDLE_BIND(xcb, xcb_wait_for_reply);
++#undef CG_IDLE_BIND
++    }
++    g_idleHost = h;
++}
++
 +CFTimeInterval CGEventSourceSecondsSinceLastEventType(CGEventSourceStateID stateID, CGEventType eventType) {
++    /* The host reports one idle time for all input, which is what
++     * kCGAnyInputEventType asks for; per-type queries get the same answer,
++     * and so does every source state. */
++    uint64_t ms = 0;
++    int r;
++
 +    (void)stateID; (void)eventType;
-+    return 0.0;
++    pthread_once(&g_idleOnce, cg_idle_load_host);
++    pthread_mutex_lock(&g_idleLock);
++    r = cg_idle_query(&g_idleHost, &g_idleState, &ms);
++    pthread_mutex_unlock(&g_idleLock);
++    return r == 0 ? (CFTimeInterval) ms / 1000.0 : 0.0;
 +}
 +
 +uint32_t CGEventSourceCounterForEventType(CGEventSourceStateID stateID, CGEventType eventType) {
@@ -11544,11 +11964,16 @@ index e03fbf8..a0206b0 100644
 +    return levels[key];
  }
 diff --git a/CoreGraphics/CMakeLists.txt b/CoreGraphics/CMakeLists.txt
-index e702dfb..d832aa4 100644
+index e702dfb..4368809 100644
 --- a/CoreGraphics/CMakeLists.txt
 +++ b/CoreGraphics/CMakeLists.txt
-@@ -66,6 +66,8 @@ include_directories(
+@@ -64,8 +64,13 @@ include_directories(
+ 	${CMAKE_CURRENT_SOURCE_DIR}/../CoreText
+ 
  	${PC_CAIRO_INCLUDE_DIRS}
++
++	# darling-lol: CGEventSource.m loads host idle-time sources through the ELF loader.
++	${CMAKE_SOURCE_DIR}/src/startup/mldr/elfcalls
  )
  
 +set_source_files_properties(CGDisplayStream.m PROPERTIES COMPILE_FLAGS "-fblocks")

@@ -255,7 +255,8 @@ so without it every registration failed with "Discord failed to register launch
 command".
 
 The launcher always creates `~/Library/LaunchAgents` in the guest home, owned
-by the user with mode 755, as on macOS. Riot Client's CheckInstalls agent writes
+by the user with mode 700, as on macOS (where `~/Library` and its folders are
+`drwx------`). Riot Client's CheckInstalls agent writes
 `com.riot.riotclient.checkinstalls.plist` there without creating the folder;
 without it the plist cannot be written and `launchctl` cannot load the job.
 

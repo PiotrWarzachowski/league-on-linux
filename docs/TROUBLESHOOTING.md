@@ -1190,6 +1190,15 @@ It does not guarantee a particular GPU or a match with the OpenGL presenting
 GPU, and it does not make unsupported Metal features available. Include the `physical`, `selected` and `presenting` lines from
 `metal-device.log` when reporting the failure.
 
+Metal answers `supportsFamily:` as an Intel Mac with an AMD GPU (Mac, Common1–3;
+no Apple-silicon families). If a client window or the game renders worse after
+an update that brought this change, compare one launch with the earlier answer
+(every family supported) and report the difference:
+
+```sh
+DARLING_METAL_ALL_GPU_FAMILIES=1 sh scripts/run.sh
+```
+
 ## Hybrid graphics laptops (AMD/Intel iGPU + NVIDIA)
 
 Metal renders with Vulkan, and each finished frame is handed to an OpenGL (EGL) context that presents it. The hand-off uses opaque file descriptors, which only work when Vulkan and OpenGL run on the same GPU. Indium takes the first Vulkan device the loader lists, and on a hybrid laptop both that device and the EGL context are normally the integrated GPU, so the discrete GPU stays idle. A report in [issue #3](https://github.com/lucannez64/darling-lol/issues/3) (Ryzen 9 5900HS, RTX 3060 Laptop) measured 60-70 FPS in ARAM on the integrated GPU; on the NVIDIA GPU the game showed a black screen, since fixed (see [NVIDIA](#nvidia)).

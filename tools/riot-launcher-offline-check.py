@@ -150,7 +150,7 @@ with open({str(log)!r}, "a") as output:
         # Riot's CheckInstalls agent writes its plist here without creating the folder.
         launch_agents = prefix / "Users/offline-check/Library/LaunchAgents"
         assert launch_agents.is_dir(), "LaunchAgents folder missing"
-        assert launch_agents.stat().st_mode & 0o777 == 0o755, "LaunchAgents mode is not 755"
+        assert launch_agents.stat().st_mode & 0o777 == 0o700, "LaunchAgents mode is not 700"
         assert launch_agents.stat().st_uid == os.getuid(), "LaunchAgents is not owned by the user"
         # Without XDG_RUNTIME_DIR the guest searches its TMPDIR, the account's
         # /var/folders/<bucket>/<name>/T as on macOS (700, like dirhelper makes it).
@@ -164,11 +164,11 @@ with open({str(log)!r}, "a") as output:
         # TMPDIR fallback and in /private/tmp, which held them before TMPDIR moved.
         (prefix / "private/tmp").mkdir(parents=True)
         (prefix / "private/tmp/discord-ipc-0").symlink_to("/Volumes/SystemRoot/tmp/discord-ipc-0")
-        # LaunchAgents must also be created with Discord off, even under a restrictive umask.
+        # LaunchAgents must also be created with Discord off, and stay 700 under a permissive umask.
         launch_agents.rmdir()
-        subprocess.run(["sh", str(launcher)], env={**env, "RCLOL_DISCORD_RPC": "0"}, check=True, capture_output=True, text=True, umask=0o077)
+        subprocess.run(["sh", str(launcher)], env={**env, "RCLOL_DISCORD_RPC": "0"}, check=True, capture_output=True, text=True, umask=0o000)
         assert launch_agents.is_dir(), "LaunchAgents folder missing with Discord disabled"
-        assert launch_agents.stat().st_mode & 0o777 == 0o755, "LaunchAgents mode depends on the umask"
+        assert launch_agents.stat().st_mode & 0o777 == 0o700, "LaunchAgents mode depends on the umask"
         assert launch_agents.stat().st_uid == os.getuid(), "LaunchAgents is not owned by the user"
         assert not any(os.path.lexists(prefix / directory / f"discord-ipc-{n}")
                        for directory in ("run/user/offline-check", "private/tmp", guest_tmp.relative_to(prefix))

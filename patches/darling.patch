@@ -3864,10 +3864,10 @@ index 3d76e8103..a1d5c9afa 100644
 +/* darling-lol: linked by the current Riot Client. */
 +const CFStringRef kCMSampleBufferAttachmentKey_ResetDecoderBeforeDecoding = CFSTR("ResetDecoderBeforeDecoding");
 diff --git a/src/frameworks/CoreServices/CMakeLists.txt b/src/frameworks/CoreServices/CMakeLists.txt
-index 3fac3be55..aae2c7435 100644
+index 3fac3be5..14c20ddd 100644
 --- a/src/frameworks/CoreServices/CMakeLists.txt
 +++ b/src/frameworks/CoreServices/CMakeLists.txt
-@@ -82,6 +82,7 @@ reexport(CoreServices Metadata ${Metadata_BUILD})
+@@ -82,9 +82,12 @@ reexport(CoreServices Metadata ${Metadata_BUILD})
  reexport(CoreServices SearchKit ${SearchKit_BUILD})
  reexport(CoreServices SharedFileList ${SharedFileList_BUILD})
  reexport(CoreServices OSServices ${OSServices_BUILD})
@@ -3875,6 +3875,13 @@ index 3fac3be55..aae2c7435 100644
  
  set_property(TARGET CoreServices APPEND_STRING PROPERTY
    LINK_FLAGS " -Wl,-reexported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/reexport.exp")
+ 
+ install(FILES SystemVersion.plist DESTINATION "libexec/darling/System/Library/CoreServices")
+-install(FILES SystemVersionCompat.plist DESTINATION "libexec/darling/System/Library/CoreServices")
+\ No newline at end of file
++install(FILES SystemVersionCompat.plist DESTINATION "libexec/darling/System/Library/CoreServices")
++# macOS ships .SystemVersionPlatform.plist as a relative link to SystemVersion.plist.
++InstallSymlink(SystemVersion.plist ${CMAKE_INSTALL_PREFIX}/libexec/darling/System/Library/CoreServices/.SystemVersionPlatform.plist)
 diff --git a/src/frameworks/CoreServices/src/CarbonCore/UnicodeUtilities.cpp b/src/frameworks/CoreServices/src/CarbonCore/UnicodeUtilities.cpp
 index 094a9483d..84810f6ab 100644
 --- a/src/frameworks/CoreServices/src/CarbonCore/UnicodeUtilities.cpp
@@ -15475,10 +15482,10 @@ index 38eec3a1..932b7109 100644
  
 diff --git a/src/frameworks/CoreServices/src/LaunchServices/launchservicesd/lsregister.m b/src/frameworks/CoreServices/src/LaunchServices/launchservicesd/lsregister.m
 new file mode 100644
-index 00000000..5007a03c
+index 00000000..b26f6db3
 --- /dev/null
 +++ b/src/frameworks/CoreServices/src/LaunchServices/launchservicesd/lsregister.m
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,165 @@
 +/*
 + This file is part of Darling.
 +
@@ -15574,8 +15581,9 @@ index 00000000..5007a03c
 +			const char* arg = argv[i];
 +			if (strcmp(arg, "-h") == 0 || strcmp(arg, "-help") == 0 || strcmp(arg, "--help") == 0)
 +			{
-+				usage(stdout);
-+				return 0;
++				// macOS prints its usage on stderr and exits 255 for these too.
++				usage(stderr);
++				return 255;
 +			}
 +			else if (strcmp(arg, "-R") == 0 || strcmp(arg, "-r") == 0)
 +				recursive = YES;
@@ -15644,10 +15652,46 @@ index 00000000..5007a03c
 +	}
 +}
 diff --git a/src/launchd/support/launchctl.c b/src/launchd/support/launchctl.c
-index 24c2ee29..72018cbd 100644
+index 24c2ee29..e9505f21 100644
 --- a/src/launchd/support/launchctl.c
 +++ b/src/launchd/support/launchctl.c
-@@ -2779,11 +2779,14 @@ load_and_unload_cmd(int argc, char *const argv[])
+@@ -696,6 +696,35 @@ unloadjob(launch_data_t job)
+ 	}
+ 
+ 	if (_vproc_send_signal_by_label(launch_data_get_string(tmps), VPROC_MAGIC_UNLOAD_SIGNAL) != NULL) {
++#ifdef DARLING
++		/* Darling runs one launchd as root for the whole prefix, so its
++		 * unload request rejects a user's own agent (the caller's EUID is not
++		 * launchd's), the job stays loaded and the next load reports
++		 * "Already loaded" with the old plist. macOS unloads it. The launchd
++		 * socket already lets the same user remove the job, so do that, and
++		 * report a job that is not loaded the way macOS does. */
++		launch_data_t msg, resp;
++		int e = -1;
++
++		msg = launch_data_alloc(LAUNCH_DATA_DICTIONARY);
++		launch_data_dict_insert(msg, launch_data_new_string(launch_data_get_string(tmps)), LAUNCH_KEY_REMOVEJOB);
++		resp = launch_msg(msg);
++		launch_data_free(msg);
++		if (resp) {
++			if (launch_data_get_type(resp) == LAUNCH_DATA_ERRNO) {
++				e = launch_data_get_errno(resp);
++			}
++			launch_data_free(resp);
++		}
++		if (e == 0) {
++			return;
++		}
++		if (e == ESRCH && !_launchctl_is_managed) {
++			launchctl_log(LOG_ERR, "Unload failed: 5: Input/output error");
++			launchctl_log(LOG_ERR, "Try running `launchctl bootout` as root for richer errors.");
++			return;
++		}
++#endif
+ 		launchctl_log(LOG_ERR, "%s: Error unloading: %s", getprogname(), launch_data_get_string(tmps));
+ 	}
+ }
+@@ -2779,11 +2808,14 @@ load_and_unload_cmd(int argc, char *const argv[])
  	}
  
  	if (launch_data_array_get_count(lus.pass1) == 0) {
@@ -15664,7 +15708,7 @@ index 24c2ee29..72018cbd 100644
  	}
  
  	if (lus.load) {
-@@ -2874,6 +2877,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2874,6 +2906,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
  
  	if (0 == strcmp(argv[0], "remove"))
  		lmsgcmd = LAUNCH_KEY_REMOVEJOB;
@@ -15672,7 +15716,7 @@ index 24c2ee29..72018cbd 100644
  
  	if (argc != 2) {
  		launchctl_log(LOG_ERR, "usage: %s %s <job label>", getprogname(), argv[0]);
-@@ -2892,7 +2896,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2892,7 +2925,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
  	} else if (launch_data_get_type(resp) == LAUNCH_DATA_ERRNO) {
  		if ((e = launch_data_get_errno(resp))) {
  			launchctl_log(LOG_ERR, "%s %s error: %s", getprogname(), argv[0], strerror(e));
@@ -15681,7 +15725,7 @@ index 24c2ee29..72018cbd 100644
  		}
  	} else {
  		launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
-@@ -3054,6 +3058,13 @@ list_cmd(int argc, char *const argv[])
+@@ -3054,6 +3087,13 @@ list_cmd(int argc, char *const argv[])
  				r = 0;
  			}
  			launch_data_free(resp);
@@ -43175,3 +43219,20 @@ index 00000000..1b0c70b1
 +	free(script);
 +	return 0;
 +}
+diff --git a/src/launchd/src/ipc.c b/src/launchd/src/ipc.c
+index 7d902bdf..7f3116b3 100644
+--- a/src/launchd/src/ipc.c
++++ b/src/launchd/src/ipc.c
+@@ -418,6 +418,12 @@ ipc_readmsg2(launch_data_t data, const char *cmd, void *context)
+ 				if ((j = job_find(NULL, launch_data_get_string(data))) != NULL) {
+ 					errno = 0;
+ 					job_remove(j);
++#ifdef DARLING
++					/* job_remove() leaves errno from its cleanup calls (ENOENT),
++					 * so `launchctl remove` of a loaded job exited 2 although the
++					 * job was removed. macOS exits 0. */
++					errno = 0;
++#endif
+ 				}
+ 				resp = launch_data_new_errno(errno);
+ 			} else if (!strcmp(cmd, LAUNCH_KEY_SUBMITJOB)) {
