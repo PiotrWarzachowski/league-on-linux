@@ -4107,10 +4107,10 @@ index cab525b91..4b3dd6541 100644
      return [NSMethodSignature signatureWithObjCTypes: "v@:"];
  }
 diff --git a/src/frameworks/Carbon/HIToolbox/CMakeLists.txt b/src/frameworks/Carbon/HIToolbox/CMakeLists.txt
-index 3f0820484..7d310f61c 100644
+index 3f082048..2d896cf2 100644
 --- a/src/frameworks/Carbon/HIToolbox/CMakeLists.txt
 +++ b/src/frameworks/Carbon/HIToolbox/CMakeLists.txt
-@@ -19,6 +19,7 @@ add_framework(HIToolbox
+@@ -19,12 +19,14 @@ add_framework(HIToolbox
  
  	SOURCES
  		src/Keyboards.cpp
@@ -4118,6 +4118,13 @@ index 3f0820484..7d310f61c 100644
  		src/Events.cpp
  		src/CarbonEventsCore.c
  		src/CarbonEvents.c
+ 		src/MacApplication.cpp
+ 		src/MacWindows.cpp
+ 		src/TextInputSources.mm
++		src/KeyboardLayouts.c
+ 		src/IBCarbonRuntime.c
+ 		src/HITheme.c
+ 		src/constants.c
 diff --git a/src/frameworks/Carbon/HIToolbox/include/HIToolbox/Events.h b/src/frameworks/Carbon/HIToolbox/include/HIToolbox/Events.h
 index 8c37ce2a6..71ed125a5 100644
 --- a/src/frameworks/Carbon/HIToolbox/include/HIToolbox/Events.h
@@ -4131,55 +4138,472 @@ index 8c37ce2a6..71ed125a5 100644
  enum {
    kVK_ANSI_A                    = 0x00,
 diff --git a/src/frameworks/Carbon/HIToolbox/include/HIToolbox/TextInputSources.h b/src/frameworks/Carbon/HIToolbox/include/HIToolbox/TextInputSources.h
-index 8d457c216..4b42c9af8 100644
+index 8d457c21..53261da3 100644
 --- a/src/frameworks/Carbon/HIToolbox/include/HIToolbox/TextInputSources.h
 +++ b/src/frameworks/Carbon/HIToolbox/include/HIToolbox/TextInputSources.h
-@@ -1,6 +1,7 @@
+@@ -1,30 +1,60 @@
  #ifndef _Carbon_TextInputSources_H_
  #define _Carbon_TextInputSources_H_
  #include <CoreFoundation/CFString.h>
 +#include <CoreFoundation/CFArray.h>
++#include <CoreFoundation/CFDictionary.h>
++#include <CoreServices/MacTypes.h>
  
  #ifdef __cplusplus
  extern "C" {
-@@ -25,6 +26,7 @@ extern TISInputSourceRef TISCopyCurrentKeyboardInputSource(void);
- extern void* TISGetInputSourceProperty(TISInputSourceRef inputSourceRef, CFStringRef key);
+ #endif
  
+ extern const CFStringRef kTISNotifySelectedKeyboardInputSourceChanged;
++extern const CFStringRef kTISNotifyEnabledKeyboardInputSourcesChanged;
+ 
++extern const CFStringRef kTISPropertyInputSourceCategory;
++extern const CFStringRef kTISPropertyInputSourceType;
++extern const CFStringRef kTISPropertyInputSourceIsASCIICapable;
++extern const CFStringRef kTISPropertyInputSourceIsEnableCapable;
++extern const CFStringRef kTISPropertyInputSourceIsSelectCapable;
++extern const CFStringRef kTISPropertyInputSourceIsEnabled;
++extern const CFStringRef kTISPropertyInputSourceIsSelected;
+ extern const CFStringRef kTISPropertyInputSourceID;
++extern const CFStringRef kTISPropertyBundleID;
++extern const CFStringRef kTISPropertyInputModeID;
++extern const CFStringRef kTISPropertyLocalizedName;
++extern const CFStringRef kTISPropertyInputSourceLanguages;
+ extern const CFStringRef kTISPropertyUnicodeKeyLayoutData;
++
+ extern const CFStringRef kTISCategoryKeyboardInputSource;
+-extern const CFStringRef kTISPropertyInputSourceCategory;
+-extern const CFStringRef kTISPropertyInputSourceType;
++extern const CFStringRef kTISCategoryPaletteInputSource;
++extern const CFStringRef kTISCategoryInkInputSource;
++
+ extern const CFStringRef kTISTypeKeyboardLayout;
+-extern const CFStringRef kTISPropertyInputSourceLanguages;
+-extern const CFStringRef kTISPropertyLocalizedName;
++extern const CFStringRef kTISTypeKeyboardInputMethodWithoutModes;
++extern const CFStringRef kTISTypeKeyboardInputMethodModeEnabled;
++extern const CFStringRef kTISTypeKeyboardInputMode;
++extern const CFStringRef kTISTypeCharacterPalette;
++extern const CFStringRef kTISTypeKeyboardViewer;
++extern const CFStringRef kTISTypeInk;
+ 
+ typedef struct __TISInputSource* TISInputSourceRef;
+ 
+-extern TISInputSourceRef TISCopyCurrentKeyboardLayoutInputSource(void);
+-extern TISInputSourceRef TISCopyCurrentKeyboardInputSource(void);
++extern void* TISGetInputSourceProperty(TISInputSourceRef inputSource, CFStringRef propertyKey);
+ 
+-extern void* TISGetInputSourceProperty(TISInputSourceRef inputSourceRef, CFStringRef key);
++extern CFArrayRef TISCreateInputSourceList(CFDictionaryRef properties, Boolean includeAllInstalled);
+ 
++extern TISInputSourceRef TISCopyCurrentKeyboardInputSource(void);
++extern TISInputSourceRef TISCopyCurrentKeyboardLayoutInputSource(void);
++extern TISInputSourceRef TISCopyCurrentASCIICapableKeyboardInputSource(void);
  extern TISInputSourceRef TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void);
++extern TISInputSourceRef TISCopyInputSourceForLanguage(CFStringRef language);
 +extern CFArrayRef TISCreateASCIICapableInputSourceList(void);
++
++extern OSStatus TISSelectInputSource(TISInputSourceRef inputSource);
++extern OSStatus TISDeselectInputSource(TISInputSourceRef inputSource);
++extern OSStatus TISEnableInputSource(TISInputSourceRef inputSource);
++extern OSStatus TISDisableInputSource(TISInputSourceRef inputSource);
  
  #ifdef __cplusplus
  }
 diff --git a/src/frameworks/Carbon/HIToolbox/src/Events.cpp b/src/frameworks/Carbon/HIToolbox/src/Events.cpp
-index a37fc641f..98e29c97a 100644
+index a37fc641..206e4a6b 100644
 --- a/src/frameworks/Carbon/HIToolbox/src/Events.cpp
 +++ b/src/frameworks/Carbon/HIToolbox/src/Events.cpp
-@@ -4,3 +4,10 @@ UInt8 LMGetKbdType(void)
+@@ -1,6 +1,16 @@
+ #include <HIToolbox/Events.h>
++#include "KeyboardLayouts.h"
+ 
+ UInt8 LMGetKbdType(void)
  {
- 	return 0;
- }
+-	return 0;
++	// A Linux host keyboard is a third-party keyboard to macOS: ANSI, or ISO
++	// for the layouts whose Macs ship with an ISO keyboard.
++	return DarlingKeyboardType(DarlingCurrentKeyboardLayout());
++}
 +
 +UInt8 LMGetKbdLast(void)
 +{
 +	// Darling exposes one logical keyboard through its current XKB layout.
 +	// Its last-used keyboard type is therefore the current keyboard type.
 +	return LMGetKbdType();
-+}
+ }
 diff --git a/src/frameworks/Carbon/HIToolbox/src/TextInputSources.mm b/src/frameworks/Carbon/HIToolbox/src/TextInputSources.mm
-index 347cb530c..f73278a35 100644
+index 347cb530..8a294ddc 100644
 --- a/src/frameworks/Carbon/HIToolbox/src/TextInputSources.mm
 +++ b/src/frameworks/Carbon/HIToolbox/src/TextInputSources.mm
-@@ -85,3 +85,10 @@ TISInputSourceRef TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)
+@@ -1,87 +1,327 @@
+ #include <HIToolbox/TextInputSources.h>
+-#include <CoreFoundation/CFDictionary.h>
+-#include <CoreFoundation/CFData.h>
++#include <CoreFoundation/CoreFoundation.h>
+ #include <os/lock.h>
++#include <stdlib.h>
+ #import <AppKit/NSDisplay.h>
++#include "KeyboardLayouts.h"
++
++/* Darling presents one keyboard input source: the keyboard layout of the
++ * host keyboard, as the macOS 15.5 layout com.apple.HIToolbox names (or the
++ * live XKB group maps to), with the uchr data the X11 backend builds from
++ * the XKB keymap. It is enabled, selected and ASCII-capable. */
++
++enum { kTISParamErr = -50 };
  
-     return NULL;
+ static os_unfair_lock g_keyboardLock = OS_UNFAIR_LOCK_INIT;
++/* The cached current source and what it was built from: the XKB group and
++ * the layout com.apple.HIToolbox named (NULL when it named none). */
+ static int g_lastKeyboardLayoutId = -1;
+-static TISInputSourceRef g_lastKeyboardLayout = NULL;
++static const struct DarlingKeyboardLayout* g_lastPreferredLayout = NULL;
++static CFDictionaryRef g_lastKeyboardLayout = NULL;
+ 
+ const CFStringRef kTISPropertyInputSourceLanguages = CFSTR("TISPropertyInputSourceLanguages");
+-const CFStringRef kTISPropertyLocalizedName = CFSTR("TISPropertyLocalizedName");
++const CFStringRef kTISPropertyLocalizedName = CFSTR("TSMInputSourcePropertyLocalizedName");
++
++/* The layout AppleCurrentKeyboardLayoutInputSourceID names in the user's
++ * com.apple.HIToolbox domain, or NULL. */
++static const struct DarlingKeyboardLayout* preferredLayout(void)
++{
++	const struct DarlingKeyboardLayout* layout = NULL;
++	CFPropertyListRef value = CFPreferencesCopyAppValue(CFSTR("AppleCurrentKeyboardLayoutInputSourceID"),
++		CFSTR("com.apple.HIToolbox"));
+ 
+-static int verbose = 0;
++	if (value != NULL && CFGetTypeID(value) == CFStringGetTypeID())
++	{
++		char sourceID[128];
+ 
+-__attribute__((constructor))
+-static void initme(void) {
+-    verbose = getenv("STUB_VERBOSE") != NULL;
++		if (CFStringGetCString((CFStringRef) value, sourceID, sizeof(sourceID), kCFStringEncodingUTF8))
++			layout = DarlingKeyboardLayoutForInputSourceID(sourceID);
++	}
++	if (value != NULL)
++		CFRelease(value);
++	return layout;
  }
+ 
+-TISInputSourceRef TISCopyCurrentKeyboardInputSource(void)
++/* The layout the display's current XKB group maps to. */
++static const struct DarlingKeyboardLayout* displayLayout(NSDisplay* display)
+ {
+-	return TISCopyCurrentKeyboardLayoutInputSource();
++	NSString* name = nil;
++	NSString* fullName = nil;
++
++	[display keyboardLayoutName: &name fullName: &fullName];
++	return DarlingKeyboardLayoutForXKB([name UTF8String], [fullName UTF8String]);
++}
++
++static CFStringRef createString(const char* text)
++{
++	return CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
++}
++
++/* A +1 input source for the layout, enabled and selected, with uchr data
++ * when there is any. */
++static CFDictionaryRef createSource(const struct DarlingKeyboardLayout* layout, CFDataRef uchr)
++{
++	CFStringRef sourceID = CFStringCreateWithFormat(NULL, NULL, CFSTR(DARLING_KEYLAYOUT_PREFIX "%s"), layout->suffix);
++	CFStringRef localizedName = createString(layout->localizedName);
++
++	CFStringRef* languageStrings = (CFStringRef*) malloc(sizeof(CFStringRef) * layout->languageCount);
++	for (size_t i = 0; i < layout->languageCount; i++)
++		languageStrings[i] = createString(layout->languages[i]);
++	CFArrayRef languages = CFArrayCreate(NULL, (const void**) languageStrings, (CFIndex) layout->languageCount,
++		&kCFTypeArrayCallBacks);
++	for (size_t i = 0; i < layout->languageCount; i++)
++		CFRelease(languageStrings[i]);
++	free(languageStrings);
++
++	const void* keys[] = {
++		kTISPropertyInputSourceID,
++		kTISPropertyInputSourceType,
++		kTISPropertyInputSourceCategory,
++		kTISPropertyInputSourceIsASCIICapable,
++		kTISPropertyInputSourceIsEnableCapable,
++		kTISPropertyInputSourceIsSelectCapable,
++		kTISPropertyInputSourceIsEnabled,
++		kTISPropertyInputSourceIsSelected,
++		kTISPropertyBundleID,
++		kTISPropertyLocalizedName,
++		kTISPropertyInputSourceLanguages,
++		kTISPropertyUnicodeKeyLayoutData,
++	};
++	const void* values[] = {
++		sourceID,
++		kTISTypeKeyboardLayout,
++		kTISCategoryKeyboardInputSource,
++		kCFBooleanTrue,
++		kCFBooleanTrue,
++		kCFBooleanTrue,
++		kCFBooleanTrue,
++		kCFBooleanTrue,
++		CFSTR("com.apple.keyboardlayout.all"),
++		localizedName,
++		languages,
++		uchr,
++	};
++	const CFIndex count = (CFIndex) (sizeof(keys) / sizeof(keys[0])) - (uchr == NULL ? 1 : 0);
++	CFDictionaryRef dict = CFDictionaryCreate(NULL, keys, values, count, &kCFTypeDictionaryKeyCallBacks,
++		&kCFTypeDictionaryValueCallBacks);
++
++	CFRelease(sourceID);
++	CFRelease(localizedName);
++	CFRelease(languages);
++	return dict;
+ }
+ 
+ TISInputSourceRef TISCopyCurrentKeyboardLayoutInputSource(void)
+ {
+ 	NSDisplay* display = [NSClassFromString(@"NSDisplay") currentDisplay];
+-	if (!display)
+-		return NULL;
+-	const int curLayoutId = [display keyboardLayoutId];
++	const int curLayoutId = display ? [display keyboardLayoutId] : -1;
++	const struct DarlingKeyboardLayout* preferred = preferredLayout();
+ 
+-	if (g_lastKeyboardLayoutId != -1 && g_lastKeyboardLayout != NULL)
++	if (curLayoutId != -1)
+ 	{
+ 		os_unfair_lock_lock(&g_keyboardLock);
+-		if (curLayoutId == g_lastKeyboardLayoutId)
++		if (g_lastKeyboardLayout != NULL && curLayoutId == g_lastKeyboardLayoutId
++			&& preferred == g_lastPreferredLayout)
+ 		{
+-			TISInputSourceRef rv = (TISInputSourceRef) CFRetain((CFDictionaryRef) g_lastKeyboardLayout);
++			TISInputSourceRef rv = (TISInputSourceRef) CFRetain(g_lastKeyboardLayout);
+ 			os_unfair_lock_unlock(&g_keyboardLock);
+ 			return rv;
+ 		}
+ 		os_unfair_lock_unlock(&g_keyboardLock);
+ 	}
+ 
+-	uint32_t length;
+-	UCKeyboardLayout* layout = [display keyboardLayout: &length];
+-	if (!layout)
++	const struct DarlingKeyboardLayout* layout = preferred;
++	if (layout == NULL)
++		layout = display ? displayLayout(display) : DarlingDefaultKeyboardLayout();
++
++	CFDataRef data = NULL;
++	if (display)
++	{
++		uint32_t length = 0;
++		UCKeyboardLayout* uchr = [display keyboardLayout: &length];
++
++		if (uchr != NULL)
++		{
++			data = CFDataCreate(NULL, (UInt8*) uchr, length);
++			free(uchr);
++		}
++	}
++
++	CFDictionaryRef dict = createSource(layout, data);
++	if (data != NULL)
++		CFRelease(data);
++
++	/* Without an XKB group there is nothing to tell a later change by, so
++	 * such a source is never cached. */
++	if (curLayoutId != -1)
++	{
++		os_unfair_lock_lock(&g_keyboardLock);
++		if (g_lastKeyboardLayout != NULL)
++			CFRelease(g_lastKeyboardLayout);
++		g_lastKeyboardLayout = (CFDictionaryRef) CFRetain(dict);
++		g_lastKeyboardLayoutId = curLayoutId;
++		g_lastPreferredLayout = preferred;
++		os_unfair_lock_unlock(&g_keyboardLock);
++	}
++
++	return (TISInputSourceRef) dict;
++}
++
++TISInputSourceRef TISCopyCurrentKeyboardInputSource(void)
++{
++	/* No input method: the keyboard input source is the keyboard layout. */
++	return TISCopyCurrentKeyboardLayoutInputSource();
++}
++
++TISInputSourceRef TISCopyCurrentASCIICapableKeyboardInputSource(void)
++{
++	/* Every layout Darling presents is ASCII-capable. */
++	return TISCopyCurrentKeyboardLayoutInputSource();
++}
++
++TISInputSourceRef TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)
++{
++	return TISCopyCurrentKeyboardLayoutInputSource();
++}
++
++void* TISGetInputSourceProperty(TISInputSourceRef inputSource, CFStringRef propertyKey)
++{
++	if (inputSource == NULL || propertyKey == NULL)
++		return NULL;
++	return (void*) CFDictionaryGetValue((CFDictionaryRef) inputSource, propertyKey);
++}
++
++static const struct DarlingKeyboardLayout* layoutOfSource(TISInputSourceRef source)
++{
++	CFStringRef sourceID = (CFStringRef) TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
++	char text[128];
++
++	if (sourceID == NULL || !CFStringGetCString(sourceID, text, sizeof(text), kCFStringEncodingUTF8))
++		return NULL;
++	return DarlingKeyboardLayoutForInputSourceID(text);
++}
++
++const struct DarlingKeyboardLayout* DarlingCurrentKeyboardLayout(void)
++{
++	TISInputSourceRef source = TISCopyCurrentKeyboardLayoutInputSource();
++	const struct DarlingKeyboardLayout* layout = source ? layoutOfSource(source) : NULL;
++
++	if (source != NULL)
++		CFRelease(source);
++	return layout ? layout : DarlingDefaultKeyboardLayout();
++}
++
++/* True when the source has every property of the filter, with an equal value. */
++static bool sourceMatches(TISInputSourceRef source, CFDictionaryRef properties)
++{
++	if (properties == NULL)
++		return true;
++
++	const CFIndex count = CFDictionaryGetCount(properties);
++	if (count == 0)
++		return true;
++
++	const void** keys = (const void**) malloc(sizeof(void*) * count * 2);
++	const void** values = keys + count;
++	bool matches = true;
++
++	CFDictionaryGetKeysAndValues(properties, keys, values);
++	for (CFIndex i = 0; i < count && matches; i++)
++	{
++		const void* value = CFDictionaryGetValue((CFDictionaryRef) source, keys[i]);
++		matches = value != NULL && CFEqual(value, values[i]);
++	}
++	free(keys);
++	return matches;
++}
++
++CFArrayRef TISCreateInputSourceList(CFDictionaryRef properties, Boolean includeAllInstalled)
++{
++	/* The current layout is the only installed source Darling presents, so
++	 * includeAllInstalled lists the same one. As on macOS, a filter that
++	 * matches nothing gives NULL. */
++	(void) includeAllInstalled;
++
++	TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
++	if (current == NULL)
+ 		return NULL;
+ 
+-	CFDataRef data = CFDataCreate(NULL, (UInt8*) layout, length);
+-	free(layout);
++	CFArrayRef list = NULL;
++	if (sourceMatches(current, properties))
++		list = CFArrayCreate(NULL, (const void**) &current, 1, &kCFTypeArrayCallBacks);
++	CFRelease(current);
++	return list;
++}
 +
 +CFArrayRef TISCreateASCIICapableInputSourceList(void)
 +{
-+    /* Until ASCII-capable layouts can be enumerated, return an owned empty
-+     * list. A NULL list would crash callers that unconditionally CFRelease. */
-+    return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
++	/* The enabled ASCII-capable keyboard sources: the current layout. Never
++	 * NULL; callers CFRelease the list unconditionally. */
++	TISInputSourceRef current = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
++	CFArrayRef list = CFArrayCreate(NULL, (const void**) &current, current ? 1 : 0, &kCFTypeArrayCallBacks);
++
++	if (current != NULL)
++		CFRelease(current);
++	return list;
 +}
+ 
+-	NSString *name, *fullName;
+-	[display keyboardLayoutName: &name fullName:&fullName];
++TISInputSourceRef TISCopyInputSourceForLanguage(CFStringRef language)
++{
++	char text[64];
+ 
+-	const void* keys[] = { kTISPropertyUnicodeKeyLayoutData, kTISPropertyLocalizedName, kTISPropertyInputSourceLanguages };
+-	const void* values[] = { data, fullName, @[name] };
+-	CFDictionaryRef dict = CFDictionaryCreate(NULL, keys, values, 3, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
++	if (language == NULL || !CFStringGetCString(language, text, sizeof(text), kCFStringEncodingUTF8))
++		return NULL;
+ 
+-	CFRelease(data);
++	TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
++	if (current == NULL)
++		return NULL;
++	if (DarlingKeyboardLayoutTypesLanguage(layoutOfSource(current), text))
++		return current;
++	CFRelease(current);
++	return NULL;
++}
+ 
+-	os_unfair_lock_lock(&g_keyboardLock);
++/* True when inputSource is the current keyboard layout source. */
++static bool isCurrentSource(TISInputSourceRef inputSource)
++{
++	if (inputSource == NULL)
++		return false;
+ 
+-	if (g_lastKeyboardLayout)
+-		CFRelease(g_lastKeyboardLayout);
++	TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
++	if (current == NULL)
++		return false;
+ 
+-	g_lastKeyboardLayout = (TISInputSourceRef) CFRetain(dict);
+-	g_lastKeyboardLayoutId = curLayoutId;
++	const void* wanted = TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceID);
++	const void* have = TISGetInputSourceProperty(current, kTISPropertyInputSourceID);
++	const bool same = wanted != NULL && have != NULL && CFEqual(wanted, have);
+ 
+-	os_unfair_lock_unlock(&g_keyboardLock);
++	CFRelease(current);
++	return same;
++}
+ 
+-	return (TISInputSourceRef) dict;
++OSStatus TISSelectInputSource(TISInputSourceRef inputSource)
++{
++	/* The current layout is already selected; no other source can be. */
++	return isCurrentSource(inputSource) ? noErr : kTISParamErr;
+ }
+ 
+-void* TISGetInputSourceProperty(TISInputSourceRef inputSourceRef, CFStringRef key)
++OSStatus TISDeselectInputSource(TISInputSourceRef inputSource)
+ {
+-	return (void*) CFDictionaryGetValue((CFDictionaryRef)inputSourceRef, key);
++	/* A keyboard layout cannot be deselected: macOS 15.5 answers paramErr
++	 * for the current one. */
++	(void) inputSource;
++	return kTISParamErr;
+ }
+ 
+-TISInputSourceRef TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)
++OSStatus TISEnableInputSource(TISInputSourceRef inputSource)
+ {
+-    if (verbose) {
+-        puts("STUB: TISCopyCurrentASCIICapableKeyboardLayoutInputSource");
+-    }
++	/* The current layout is already enabled; no other source can be. */
++	return isCurrentSource(inputSource) ? noErr : kTISParamErr;
++}
+ 
+-    return NULL;
++OSStatus TISDisableInputSource(TISInputSourceRef inputSource)
++{
++	/* The current layout is the only enabled keyboard layout and stays so. */
++	(void) inputSource;
++	return kTISParamErr;
+ }
 diff --git a/src/frameworks/CoreLocation/include/CoreLocation/CLLocation.h b/src/frameworks/CoreLocation/include/CoreLocation/CLLocation.h
 index 090de1df2..fe1f95f3b 100644
 --- a/src/frameworks/CoreLocation/include/CoreLocation/CLLocation.h
@@ -46825,3 +47249,361 @@ index 00000000..15c59319
 +	usage(prog);
 +	return EX_USAGE;
 +}
+diff --git a/src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.c b/src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.c
+new file mode 100644
+index 00000000..b00dbbea
+--- /dev/null
++++ b/src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.c
+@@ -0,0 +1,230 @@
++/* The macOS 15.5 keyboard layouts Darling presents for the host keyboard.
++ *
++ * The XKB -> macOS mapping is the one tools/provision-user-locale.py in
++ * darling-lol writes to com.apple.HIToolbox (XKB_LAYOUTS / MAC_LAYOUTS):
++ * us -> U.S., us(dvorak) -> Dvorak, us(colemak) -> Colemak, gb -> British,
++ * de -> German, fr -> French, pl -> Polish Pro; any other layout or variant
++ * presents U.S. The names and language lists are what TIS reports for these
++ * layouts on macOS 15.5 (24F74) in an English process. */
++#include "KeyboardLayouts.h"
++
++#include <string.h>
++#include <strings.h>
++
++/* US */
++static const char* const kUSLanguages[] = {
++	"en", "af", "asa", "bem", "bez", "ca", "ceb", "cgg", "co", "da", "dav",
++	"de", "es", "eu", "fil", "fr", "fur", "ga", "gd", "gl", "gsw", "guz", "gv",
++	"hi_Latn", "ia", "id", "ie", "io", "it", "jbo", "jmc", "jv", "kaj", "kde",
++	"kea", "kl", "kln", "ksb", "kw", "lb", "lij", "lmo", "luo", "luy", "mfe",
++	"mg", "mgh", "ms", "nb", "nd", "nds", "nl", "nn", "no", "nr", "nyn", "oc",
++	"om", "pqm", "pt", "rej", "rm", "rn", "rof", "rw", "rwk", "saq", "sbp",
++	"sc", "seh", "sg", "sn", "so", "sq", "ss", "st", "su", "su_Latn", "sv",
++	"sw", "teo", "tn", "tok", "trv", "ts", "vec", "vmw", "vun", "wa", "xh",
++	"xog", "za", "zu"
++};
++
++/* British, Dvorak, Colemak */
++static const char* const kBritishLanguages[] = {
++	"en", "af", "asa", "bem", "bez", "ca", "ceb", "cgg", "co", "da", "dav",
++	"de", "es", "eu", "fil", "fr", "fur", "ga", "gd", "gl", "gsw", "guz", "gv",
++	"hi_Latn", "ia", "id", "ie", "io", "it", "jbo", "jmc", "jv", "kaj", "kde",
++	"kea", "kl", "kln", "ksb", "kw", "lb", "lij", "lmo", "luo", "luy", "mfe",
++	"mg", "mgh", "ms", "nb", "nd", "nds", "nn", "no", "nr", "nyn", "oc", "om",
++	"pqm", "pt", "rej", "rm", "rn", "rof", "rw", "rwk", "saq", "sbp", "sc",
++	"seh", "sg", "sn", "so", "sq", "ss", "st", "su", "su_Latn", "sv", "sw",
++	"teo", "tn", "tok", "trv", "ts", "vec", "vmw", "vun", "wa", "xh", "xog",
++	"za", "zu"
++};
++
++/* German */
++static const char* const kGermanLanguages[] = {
++	"de", "af", "asa", "bem", "bez", "ca", "ceb", "cgg", "co", "da", "dav",
++	"en", "es", "eu", "fil", "fr", "fur", "ga", "gd", "gl", "gsw", "guz", "gv",
++	"hi_Latn", "ia", "id", "ie", "io", "it", "jbo", "jmc", "jv", "kaj", "kde",
++	"kea", "kl", "kln", "ksb", "kw", "lb", "lij", "lmo", "luo", "luy", "mfe",
++	"mg", "mgh", "ms", "nb", "nd", "nds", "nn", "no", "nr", "nyn", "oc", "om",
++	"pqm", "pt", "rej", "rm", "rn", "rof", "rw", "rwk", "saq", "sbp", "sc",
++	"seh", "sg", "sn", "so", "sq", "ss", "st", "su", "su_Latn", "sv", "sw",
++	"teo", "tn", "tok", "trv", "ts", "vec", "vmw", "vun", "wa", "xh", "xog",
++	"za", "zu"
++};
++
++/* French */
++static const char* const kFrenchLanguages[] = {
++	"fr", "af", "asa", "bem", "bez", "ca", "ceb", "cgg", "co", "da", "dav",
++	"de", "en", "es", "eu", "fil", "fur", "ga", "gd", "gl", "gsw", "guz", "gv",
++	"hi_Latn", "ia", "id", "ie", "io", "it", "jbo", "jmc", "jv", "kaj", "kde",
++	"kea", "kl", "kln", "ksb", "kw", "lb", "lij", "lmo", "luo", "luy", "mfe",
++	"mg", "mgh", "ms", "nb", "nd", "nds", "nn", "no", "nr", "nyn", "oc", "om",
++	"pqm", "pt", "rej", "rm", "rn", "rof", "rw", "rwk", "saq", "sbp", "sc",
++	"seh", "sg", "sn", "so", "sq", "ss", "st", "su", "su_Latn", "sv", "sw",
++	"teo", "tn", "tok", "trv", "ts", "vec", "vmw", "vun", "wa", "xh", "xog",
++	"za", "zu"
++};
++
++/* PolishPro */
++static const char* const kPolishProLanguages[] = {
++	"pl", "asa", "bem", "bez", "ceb", "cgg", "dav", "de", "en", "gsw", "guz",
++	"hi_Latn", "ia", "id", "io", "jbo", "jmc", "kaj", "kde", "kln", "ksb",
++	"kw", "lmo", "luo", "luy", "mfe", "mgh", "ms", "nd", "nr", "nyn", "om",
++	"pqm", "rn", "rof", "rw", "rwk", "saq", "sbp", "sn", "so", "ss", "st",
++	"sw", "teo", "tok", "trv", "ts", "vmw", "vun", "xh", "xog", "za", "zu"
++};
++#define COUNT(array) (sizeof(array) / sizeof((array)[0]))
++
++static const struct DarlingKeyboardLayout kLayouts[] = {
++	{ "US", 0, "U.S.", kUSLanguages, COUNT(kUSLanguages), 0 },
++	{ "British", 2, "British", kBritishLanguages, COUNT(kBritishLanguages), 1 },
++	{ "German", 3, "German", kGermanLanguages, COUNT(kGermanLanguages), 1 },
++	{ "French", 1, "French", kFrenchLanguages, COUNT(kFrenchLanguages), 1 },
++	/* com.apple.HIToolbox names it "Polish Pro"; TIS says "Polish". */
++	{ "PolishPro", 30788, "Polish", kPolishProLanguages, COUNT(kPolishProLanguages), 1 },
++	{ "Dvorak", 16300, "Dvorak", kBritishLanguages, COUNT(kBritishLanguages), 0 },
++	{ "Colemak", 12825, "Colemak", kBritishLanguages, COUNT(kBritishLanguages), 0 },
++};
++
++/* XKB layout, the group name xkeyboard-config gives its variant, and the
++ * macOS layout. The group name stands in for the variant, which the X11
++ * backend does not report. */
++static const struct {
++	const char* layout;
++	const char* groupName;
++	const char* suffix;
++} kXKBGroups[] = {
++	{ "us", "English (US)", "US" },
++	{ "us", "English (Macintosh)", "US" },
++	{ "us", "English (Dvorak)", "Dvorak" },
++	{ "us", "English (Colemak)", "Colemak" },
++	{ "gb", "English (UK)", "British" },
++	{ "gb", "English (UK, extended, Windows)", "British" },
++	{ "gb", "English (UK, extended, with Win keys)", "British" },
++	{ "gb", "English (UK, Macintosh)", "British" },
++	{ "de", "German", "German" },
++	{ "de", "German (no dead keys)", "German" },
++	{ "de", "German (Macintosh)", "German" },
++	{ "de", "German (Macintosh, no dead keys)", "German" },
++	{ "fr", "French", "French" },
++	{ "fr", "French (Macintosh)", "French" },
++	{ "pl", "Polish", "PolishPro" },
++};
++
++/* The base variant of each mapped XKB layout, used when the group name is
++ * unknown ("?" or empty). */
++static const struct {
++	const char* layout;
++	const char* suffix;
++} kXKBBaseLayouts[] = {
++	{ "us", "US" },
++	{ "gb", "British" },
++	{ "de", "German" },
++	{ "fr", "French" },
++	{ "pl", "PolishPro" },
++};
++
++static const struct DarlingKeyboardLayout* layoutWithSuffix(const char* suffix)
++{
++	for (size_t i = 0; i < COUNT(kLayouts); i++)
++	{
++		if (strcmp(kLayouts[i].suffix, suffix) == 0)
++			return &kLayouts[i];
++	}
++	return NULL;
++}
++
++const struct DarlingKeyboardLayout* DarlingDefaultKeyboardLayout(void)
++{
++	return &kLayouts[0];
++}
++
++const struct DarlingKeyboardLayout* DarlingKeyboardLayoutForInputSourceID(const char* inputSourceID)
++{
++	const size_t prefix = sizeof(DARLING_KEYLAYOUT_PREFIX) - 1;
++
++	if (inputSourceID == NULL || strncmp(inputSourceID, DARLING_KEYLAYOUT_PREFIX, prefix) != 0)
++		return NULL;
++	return layoutWithSuffix(inputSourceID + prefix);
++}
++
++const struct DarlingKeyboardLayout* DarlingKeyboardLayoutForXKB(const char* layout, const char* groupName)
++{
++	if (layout == NULL)
++		return DarlingDefaultKeyboardLayout();
++
++	if (groupName == NULL || groupName[0] == '\0' || strcmp(groupName, "?") == 0)
++	{
++		for (size_t i = 0; i < COUNT(kXKBBaseLayouts); i++)
++		{
++			if (strcmp(kXKBBaseLayouts[i].layout, layout) == 0)
++				return layoutWithSuffix(kXKBBaseLayouts[i].suffix);
++		}
++		return DarlingDefaultKeyboardLayout();
++	}
++
++	for (size_t i = 0; i < COUNT(kXKBGroups); i++)
++	{
++		if (strcmp(kXKBGroups[i].layout, layout) == 0 && strcmp(kXKBGroups[i].groupName, groupName) == 0)
++			return layoutWithSuffix(kXKBGroups[i].suffix);
++	}
++	return DarlingDefaultKeyboardLayout();
++}
++
++int DarlingKeyboardLayoutTypesLanguage(const struct DarlingKeyboardLayout* layout, const char* language)
++{
++	char full[64];
++	size_t length, base;
++
++	if (layout == NULL || language == NULL)
++		return 0;
++	length = strlen(language);
++	if (length == 0 || length >= sizeof(full))
++		return 0;
++
++	/* BCP 47 "en-US" and ICU "en_US" name the same language. */
++	for (size_t i = 0; i <= length; i++)
++		full[i] = language[i] == '-' ? '_' : language[i];
++	base = strcspn(full, "_");
++
++	for (size_t i = 0; i < layout->languageCount; i++)
++	{
++		const char* entry = layout->languages[i];
++
++		/* macOS matches "EN" and "pl-PL", but "hi" does not match "hi_Latn". */
++		if (strcasecmp(entry, full) == 0)
++			return 1;
++		if (strlen(entry) == base && strncasecmp(entry, full, base) == 0)
++			return 1;
++	}
++	return 0;
++}
++
++unsigned char DarlingKeyboardType(const struct DarlingKeyboardLayout* layout)
++{
++	/* Gestalt.h: the physical keyboard is a non-Apple one. */
++	enum { gestaltThirdPartyANSIKbd = 40, gestaltThirdPartyISOKbd = 41 };
++
++	return (layout != NULL && layout->iso) ? gestaltThirdPartyISOKbd : gestaltThirdPartyANSIKbd;
++}
++
++unsigned int DarlingPhysicalLayoutType(int keyboardType)
++{
++	/* The ISO and JIS types Gestalt.h lists; every other known type is ANSI. */
++	static const int iso[] = { 7, 8, 9, 11, 13, 16, 20, 29, 38, 41, 199, 203, 205 };
++	static const int jis[] = { 17, 21, 30, 39, 42, 200, 206, 207 };
++
++#define FOURCC(a, b, c, d) (((unsigned int)(a) << 24) | ((unsigned int)(b) << 16) | ((unsigned int)(c) << 8) | (unsigned int)(d))
++	if (keyboardType == 0)
++		return FOURCC('?', '?', '?', '?');
++	for (size_t i = 0; i < COUNT(iso); i++)
++	{
++		if (iso[i] == keyboardType)
++			return FOURCC('I', 'S', 'O', ' ');
++	}
++	for (size_t i = 0; i < COUNT(jis); i++)
++	{
++		if (jis[i] == keyboardType)
++			return FOURCC('J', 'I', 'S', ' ');
++	}
++	return FOURCC('A', 'N', 'S', 'I');
++#undef FOURCC
++}
+diff --git a/src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h b/src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h
+new file mode 100644
+index 00000000..f47de00c
+--- /dev/null
++++ b/src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h
+@@ -0,0 +1,64 @@
++/* The macOS 15.5 keyboard layouts Darling presents for the host keyboard.
++ * Plain C with no framework dependency, so the mapping compiles on a host. */
++#ifndef HITOOLBOX_KEYBOARD_LAYOUTS_H
++#define HITOOLBOX_KEYBOARD_LAYOUTS_H
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Internal to HIToolbox: macOS exports none of these. */
++#pragma GCC visibility push(hidden)
++
++struct DarlingKeyboardLayout {
++	/* Input source ID suffix: "com.apple.keylayout." + suffix. */
++	const char* suffix;
++	/* "KeyboardLayout ID" in com.apple.HIToolbox. */
++	int layoutID;
++	/* kTISPropertyLocalizedName in an English process. */
++	const char* localizedName;
++	/* kTISPropertyInputSourceLanguages, primary language first. */
++	const char* const* languages;
++	size_t languageCount;
++	/* Macs sold for this layout have an ISO keyboard. */
++	int iso;
++};
++
++#define DARLING_KEYLAYOUT_PREFIX "com.apple.keylayout."
++
++/* The U.S. layout: what any unlisted XKB layout or variant presents. */
++const struct DarlingKeyboardLayout* DarlingDefaultKeyboardLayout(void);
++
++/* The layout with this input source ID, or NULL when it is not one Darling
++ * presents. */
++const struct DarlingKeyboardLayout* DarlingKeyboardLayoutForInputSourceID(const char* inputSourceID);
++
++/* The layout for an XKB group: its layout name ("pl") and its group name
++ * ("Polish"), which tells the variant apart. Never NULL. */
++const struct DarlingKeyboardLayout* DarlingKeyboardLayoutForXKB(const char* layout, const char* groupName);
++
++/* True when language ("en", "en-US", "en_GB", "hi_Latn") is one the layout
++ * types, as TISCopyInputSourceForLanguage matches it. */
++int DarlingKeyboardLayoutTypesLanguage(const struct DarlingKeyboardLayout* layout, const char* language);
++
++/* LMGetKbdType: gestaltThirdPartyANSIKbd (40), or gestaltThirdPartyISOKbd (41)
++ * for a layout whose Macs have an ISO keyboard. */
++unsigned char DarlingKeyboardType(const struct DarlingKeyboardLayout* layout);
++
++/* KBGetLayoutType for a Gestalt keyboard type: 'ANSI', 'ISO ', 'JIS ' or
++ * '????' (kKeyboardUnknown) for 0. */
++unsigned int DarlingPhysicalLayoutType(int keyboardType);
++
++/* The layout of the current keyboard input source (TextInputSources.mm).
++ * Never NULL. Not part of the host-built mapping. */
++const struct DarlingKeyboardLayout* DarlingCurrentKeyboardLayout(void);
++
++#pragma GCC visibility pop
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src/frameworks/Carbon/HIToolbox/src/Keyboards.cpp b/src/frameworks/Carbon/HIToolbox/src/Keyboards.cpp
+index d726d349..2333fbcd 100644
+--- a/src/frameworks/Carbon/HIToolbox/src/Keyboards.cpp
++++ b/src/frameworks/Carbon/HIToolbox/src/Keyboards.cpp
+@@ -1,7 +1,8 @@
+ #include <HIToolbox/Keyboards.h>
++#include "KeyboardLayouts.h"
+ 
+ PhysicalKeyboardLayoutType KBGetLayoutType(SInt16 iKeyboardType)
+ {
+-	// We behave like ANSI
+-	return kKeyboardANSI;
++	// The Gestalt keyboard types LMGetKbdType returns map as on macOS.
++	return DarlingPhysicalLayoutType(iKeyboardType);
+ }
+diff --git a/src/frameworks/Carbon/HIToolbox/src/constants.c b/src/frameworks/Carbon/HIToolbox/src/constants.c
+index 0e2907f5..2a37e74d 100644
+--- a/src/frameworks/Carbon/HIToolbox/src/constants.c
++++ b/src/frameworks/Carbon/HIToolbox/src/constants.c
+@@ -2,16 +2,32 @@
+ #include <HIToolbox/TextInputSources.h>
+ 
+ /* HIToolbox.framework */
++/* The string values are the ones macOS 15.5 HIToolbox exports. */
+ const CFStringRef kTISNotifySelectedKeyboardInputSourceChanged = CFSTR("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged");
++const CFStringRef kTISNotifyEnabledKeyboardInputSourcesChanged = CFSTR("com.apple.Carbon.TISNotifyEnabledKeyboardInputSourcesChanged");
+ 
+ const CFStringRef kTISPropertyInputSourceID = CFSTR("TISPropertyInputSourceID");
+ const CFStringRef kTISPropertyInputSourceIsFromSystem = CFSTR("TISPropertyInputSourceIsFromSystem");
+ const CFStringRef kTISPropertyInputSourceIsASCIICapable = CFSTR("TISPropertyInputSourceIsASCIICapable");
++const CFStringRef kTISPropertyInputSourceIsEnableCapable = CFSTR("TISPropertyInputSourceIsEnableCapable");
++const CFStringRef kTISPropertyInputSourceIsSelectCapable = CFSTR("TISPropertyInputSourceIsSelectCapable");
++const CFStringRef kTISPropertyInputSourceIsEnabled = CFSTR("TSMInputSourcePropertyIsEnabled");
++const CFStringRef kTISPropertyInputSourceIsSelected = CFSTR("TSMInputSourcePropertyIsSelected");
++const CFStringRef kTISPropertyBundleID = CFSTR("TSMInputSourcePropertyBundleID");
++const CFStringRef kTISPropertyInputModeID = CFSTR("TSMInputSourcePropertyInputMode");
+ 
+ const CFStringRef kTISPropertyUnicodeKeyLayoutData = CFSTR("TISPropertyUnicodeKeyLayoutData");
+ const CFStringRef kTISCategoryKeyboardInputSource = CFSTR("TISCategoryKeyboardInputSource");
++const CFStringRef kTISCategoryPaletteInputSource = CFSTR("TISCategoryPaletteInputSource");
++const CFStringRef kTISCategoryInkInputSource = CFSTR("TISCategoryInkInputSource");
+ const CFStringRef kTISPropertyInputSourceCategory = CFSTR("TISPropertyInputSourceCategory");
+ const CFStringRef kTISPropertyInputSourceType = CFSTR("TISPropertyInputSourceType");
+ const CFStringRef kTISTypeKeyboardLayout = CFSTR("TISTypeKeyboardLayout");
++const CFStringRef kTISTypeKeyboardInputMethodWithoutModes = CFSTR("TISTypeKeyboardInputMethodWithoutModes");
++const CFStringRef kTISTypeKeyboardInputMethodModeEnabled = CFSTR("TISTypeKeyboardInputMethodModeEnabled");
++const CFStringRef kTISTypeKeyboardInputMode = CFSTR("TISTypeKeyboardInputMode");
++const CFStringRef kTISTypeCharacterPalette = CFSTR("TISTypeCharacterPalette");
++const CFStringRef kTISTypeKeyboardViewer = CFSTR("TISTypeKeyboardViewer");
++const CFStringRef kTISTypeInk = CFSTR("TISTypeInk");
+ 
+ const float kHIToolboxVersionNumber = 1163.0;
