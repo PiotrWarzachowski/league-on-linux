@@ -11518,7 +11518,7 @@ new file mode 100644
 +}
 +#endif
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 5c924b34..da2740b2 100644
+index 5c924b34..fe8db487 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -119,6 +119,13 @@ SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_
@@ -11564,12 +11564,14 @@ index 5c924b34..da2740b2 100644
  	add_subdirectory(external/nghttp2)
  	add_subdirectory(external/passwordserver_sasl)
  	add_subdirectory(external/curl)
-@@ -262,6 +275,8 @@ if (COMPONENT_cli)
+@@ -262,6 +275,10 @@ if (COMPONENT_cli)
  	add_subdirectory(external/adv_cmds)
  	add_subdirectory(external/network_cmds)
  	add_subdirectory(external/system_cmds)
 +	add_subdirectory(lsof)
 +	add_subdirectory(diskdev_cmds)
++	add_subdirectory(caffeinate)
++	add_subdirectory(pmset)
  	add_subdirectory(external/mail_cmds)
  	add_subdirectory(external/doc_cmds)
  	add_subdirectory(external/basic_cmds)
@@ -16138,7 +16140,7 @@ index 00000000..b26f6db3
 +	}
 +}
 diff --git a/src/launchd/support/launchctl.c b/src/launchd/support/launchctl.c
-index 24c2ee29..e9505f21 100644
+index 24c2ee29..a4e858c1 100644
 --- a/src/launchd/support/launchctl.c
 +++ b/src/launchd/support/launchctl.c
 @@ -696,6 +696,35 @@ unloadjob(launch_data_t job)
@@ -16225,6 +16227,45 @@ index 24c2ee29..e9505f21 100644
  		} else {
  			launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
  			r = 1;
+@@ -3816,6 +3856,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
+ 		return 1;
+ 	}
+ 
++#ifdef DARLING
++	/* Darling runs a single launchd as root and no per-user launchd, so it
++	 * answers 0 to everyone. On macOS a user's own session is managed by the
++	 * user's launchd domain, whose UID is the user's. */
++	if (manager_uid == 0 && getuid() != 0) {
++		manager_uid = getuid();
++	}
++#endif
++
+ 	launchctl_log(LOG_NOTICE, "%lli", manager_uid);
+ 	return 0;
+ }
+@@ -3830,6 +3879,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
+ 		return 1;
+ 	}
+ 
++#ifdef DARLING
++	/* Darling's single launchd names its only bootstrap "System", which is
++	 * what macOS prints for the system domain (root daemons). A user's
++	 * programs run in the login session's bootstrap, which macOS names
++	 * "Aqua". Only the printed name changes: load and unload keep using
++	 * the real manager name to pick session types. */
++	if (getuid() != 0 && strcmp(manager_name, "System") == 0) {
++		free(manager_name);
++		manager_name = strdup("Aqua");
++		if (manager_name == NULL) {
++			launchctl_log(LOG_NOTICE, "Unknown job manager!");
++			return 1;
++		}
++	}
++#endif
++
+ 	launchctl_log(LOG_NOTICE, "%s", manager_name);
+ 	free(manager_name);
+ 
 diff --git a/src/UserEventAgent/CMakeLists.txt b/src/UserEventAgent/CMakeLists.txt
 new file mode 100644
 index 00000000..56a4389b
@@ -43190,10 +43231,38 @@ index 4c1f14f2..ee786a02 100644
  
  install(TARGETS system_coreservices DESTINATION libexec/darling/usr/lib/system)
 diff --git a/src/tools/CMakeLists.txt b/src/tools/CMakeLists.txt
-index d786b619..0c064b55 100644
+index d786b619..bf60b7e5 100644
 --- a/src/tools/CMakeLists.txt
 +++ b/src/tools/CMakeLists.txt
-@@ -22,4 +22,9 @@ if (COMPONENT_gui)
+@@ -14,6 +14,27 @@ if (COMPONENT_cli)
+ 	install(TARGETS softwareupdate spctl DESTINATION libexec/darling/usr/sbin)
+ 
+ 	target_link_libraries(sw_vers CoreFoundation)
++
++	# adv_cmds' pkill, installed as pkill and pgrep as on macOS. It reads the
++	# process table through libsysmon.
++	add_darling_executable(pkill ${CMAKE_SOURCE_DIR}/src/external/adv_cmds/pkill/pkill.c)
++	target_compile_definitions(pkill PRIVATE __DARWIN_UNIX03 __FBSDID=__RCSID)
++	target_compile_options(pkill PRIVATE -w -nostdinc)
++	target_include_directories(pkill PRIVATE ${CMAKE_SOURCE_DIR}/src/libsysmon/include/sysmon)
++	target_link_libraries(pkill sysmon)
++	install(TARGETS pkill DESTINATION libexec/darling/usr/bin)
++	InstallSymlink(pkill ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/pgrep)
++
++	# scutil's read-only queries (--get, --dns, --proxy); see scutil.c.
++	add_darling_executable(scutil scutil.c)
++	target_link_libraries(scutil CoreFoundation SystemConfiguration)
++	install(TARGETS scutil DESTINATION libexec/darling/usr/sbin)
++
++	# Paths macOS 15.5 uses for tools Darling installs elsewhere: od is
++	# hexdump under another name, hostname lives in /bin, du in /usr/bin.
++	InstallSymlink(hexdump ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/od)
++	InstallSymlink(../usr/bin/hostname ${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/hostname)
++	InstallSymlink(../../bin/du ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/du)
+ endif()
+ 
+ if (COMPONENT_gui)
+@@ -22,4 +43,9 @@ if (COMPONENT_gui)
  	add_darling_executable(open open.m)
  	target_link_libraries(open CoreServices Foundation AppKit)
  	install(TARGETS open DESTINATION libexec/darling/usr/bin)
@@ -43947,3 +44016,2653 @@ index 7d902bdf..7f3116b3 100644
  				}
  				resp = launch_data_new_errno(errno);
  			} else if (!strcmp(cmd, LAUNCH_KEY_SUBMITJOB)) {
+diff --git a/src/caffeinate/CMakeLists.txt b/src/caffeinate/CMakeLists.txt
+new file mode 100644
+index 00000000..73f7a326
+--- /dev/null
++++ b/src/caffeinate/CMakeLists.txt
+@@ -0,0 +1,10 @@
++project(caffeinate)
++
++# caffeinate.c is Apple's, unchanged, from PowerManagement (caffeinate/,
++# last changed in PowerManagement-637.1.2 and the same in macOS 15.5's
++# PowerManagement-1846), under the APSL 2.0 in its header. It takes power
++# assertions through IOKit, which iokitd serves.
++
++add_darling_executable(caffeinate caffeinate.c)
++target_link_libraries(caffeinate IOKit CoreFoundation)
++install(TARGETS caffeinate DESTINATION libexec/darling/usr/bin)
+diff --git a/src/caffeinate/caffeinate.c b/src/caffeinate/caffeinate.c
+new file mode 100644
+index 00000000..9be41ab1
+--- /dev/null
++++ b/src/caffeinate/caffeinate.c
+@@ -0,0 +1,297 @@
++/*
++ * Copyright (c) 2010 Apple Inc. All rights reserved.
++ *
++ * @APPLE_LICENSE_HEADER_START@
++ *
++ * This file contains Original Code and/or Modifications of Original Code
++ * as defined in and that are subject to the Apple Public Source License
++ * Version 2.0 (the 'License'). You may not use this file except in
++ * compliance with the License. Please obtain a copy of the License at
++ * http://www.opensource.apple.com/apsl/ and read it before using this
++ * file.
++ *
++ * The Original Code and all software distributed under the License are
++ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++ * Please see the License for the specific language governing rights and
++ * limitations under the License.
++ *
++ * @APPLE_LICENSE_HEADER_END@
++ */
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <getopt.h>
++
++#include <dispatch/dispatch.h>
++#include <CoreFoundation/CFNumber.h>
++
++#include <IOKit/pwr_mgt/IOPMLib.h>
++#include <IOKit/pwr_mgt/IOPMLibPrivate.h>
++
++typedef enum {
++    kDefaultAssertionFlag    = 0,
++    kIdleAssertionFlag       = (1 << 0),
++    kDisplayAssertionFlag    = (1 << 1),
++    kSystemAssertionFlag     = (1 << 2),
++    kUserActiveAssertionFlag = (1 << 3),
++    kDiskAssertionFlag       = (1 << 4)
++} AssertionFlag;
++
++typedef struct {
++    AssertionFlag assertionFlag;
++    CFStringRef assertionType;
++} AssertionMapEntry;
++
++
++AssertionMapEntry assertionMap[] = {
++    { kIdleAssertionFlag,       kIOPMAssertionTypePreventUserIdleSystemSleep },
++    { kDisplayAssertionFlag,    kIOPMAssertionTypePreventUserIdleDisplaySleep },
++    { kSystemAssertionFlag,     kIOPMAssertionTypePreventSystemSleep},
++    { kUserActiveAssertionFlag, kIOPMAssertionUserIsActive},
++    { kDiskAssertionFlag,       kIOPMAssertPreventDiskIdle}};
++
++
++static CFStringRef        kHumanReadableReason = CFSTR("THE CAFFEINATE TOOL IS PREVENTING SLEEP.");
++static CFStringRef        kLocalizationBundlePath = CFSTR("/System/Library/CoreServices/powerd.bundle");
++
++#define kAssertionNameString    "caffeinate command-line tool"
++
++int createAssertions(const char *progname, AssertionFlag flags, long timeout);
++void forkChild(char *argv[]);
++void usage(void);
++
++pid_t   waitforpid;
++
++
++int
++main(int argc, char *argv[])
++{
++    AssertionFlag flags = kDefaultAssertionFlag;
++    char ch;
++    unsigned long timeout = 0;
++    dispatch_source_t   disp_src;
++
++    errno = 0;
++    while ((ch = getopt(argc, argv, "mdhisut:w:")) != -1) {
++        switch((char)ch) {
++            case 'm':
++                flags |= kDiskAssertionFlag;
++                break;
++            case 'd':
++                flags |= kDisplayAssertionFlag;
++                break;
++            case 'h':
++                usage();
++                exit(EXIT_SUCCESS);
++            case 'i':
++                flags |= kIdleAssertionFlag;
++                break;
++            case 's':
++                flags |= kSystemAssertionFlag;
++                break;
++            case 'u':
++                flags |= kUserActiveAssertionFlag;
++                break;
++            case 'w':
++                waitforpid = (pid_t)strtol(optarg, NULL, 0);
++                if (waitforpid == 0 && errno != 0) {
++                    usage();
++                    exit(EXIT_FAILURE);
++                }
++                break;
++
++            case 't':
++                timeout = strtol(optarg, NULL,  0);
++                if (timeout == 0 && errno != 0) {
++                    usage();
++                    exit(EXIT_FAILURE);
++                }
++                break;
++
++            case '?':
++            default:
++                usage();
++                exit(EXIT_FAILURE);
++        }
++    }
++
++    if (flags == kDefaultAssertionFlag) {
++        flags = kIdleAssertionFlag;
++    }
++
++    /* Spwan early, otherwise libraries might open resources that don't survive fork or exec */
++    if (argc - optind) {
++        argv += optind;
++        forkChild(argv);
++        if (createAssertions(*argv, flags, timeout)) {
++            exit(EXIT_FAILURE);
++        }
++    } else {
++        if (timeout) {
++            dispatch_time_t d_timeout = dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_SEC);
++            dispatch_after(d_timeout, dispatch_get_main_queue(), ^{
++                           exit(EXIT_SUCCESS);
++                           });
++        }
++        if (waitforpid) {
++            disp_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, waitforpid, 
++                                              DISPATCH_PROC_EXIT, dispatch_get_main_queue());
++
++            dispatch_source_set_event_handler(disp_src, ^{
++                                              exit(EXIT_SUCCESS);
++                                              });
++
++            dispatch_source_set_cancel_handler(disp_src, ^{
++                                               dispatch_release(disp_src);
++                                               });
++
++            dispatch_resume(disp_src);
++
++        }
++        if (createAssertions(NULL, flags, timeout)) {
++            exit(EXIT_FAILURE);
++        }
++    }
++
++    dispatch_main();
++}
++
++int
++createAssertions(const char *progname, AssertionFlag flags, long timeout)
++{
++    IOReturn result = 1;
++    char assertionDetails[128];
++    CFStringRef assertionDetailsString = NULL;
++    IOPMAssertionID assertionID = 0;
++    u_int i = 0;
++
++    assertionDetails[0] = 0;
++    if (progname) {
++        (void)snprintf(assertionDetails, sizeof(assertionDetails),
++            "caffeinate asserting on behalf of \'%s\' (pid %d)", progname, getppid());
++    } else if (waitforpid) {
++        if (timeout) {
++            snprintf(assertionDetails, sizeof(assertionDetails), 
++                     "caffeinate asserting on behalf of Process ID %d for %ld secs", 
++                     waitforpid, timeout); 
++        }
++        else {
++            snprintf(assertionDetails, sizeof(assertionDetails), 
++                     "caffeinate asserting on behalf of Process ID %d", waitforpid); 
++        }
++    } else if (timeout) {
++        (void)snprintf(assertionDetails, sizeof(assertionDetails),
++            "caffeinate asserting for %ld secs", timeout);
++    } else {
++        (void)snprintf(assertionDetails, sizeof(assertionDetails),
++            "caffeinate asserting forever");
++    }
++
++    assertionDetailsString = CFStringCreateWithCString(kCFAllocatorDefault,
++                assertionDetails, kCFStringEncodingMacRoman);
++    if (!assertionDetailsString) {
++        fprintf(stderr, "Failed to create assertion name %s\n", progname);
++        goto finish;
++    }
++
++    for (i = 0; i < sizeof(assertionMap)/sizeof(AssertionMapEntry); ++i)
++    {
++        AssertionMapEntry *entry = assertionMap + i;
++
++        if (!(flags & entry->assertionFlag)) continue;
++        if ( (entry->assertionFlag == kUserActiveAssertionFlag) && (timeout == 0))
++            timeout = 5;  /* Force a 5sec timeout on user active assertions */
++
++        result = IOPMAssertionCreateWithDescription(entry->assertionType,
++                    CFSTR(kAssertionNameString), assertionDetailsString,
++                    kHumanReadableReason, kLocalizationBundlePath,
++                    (CFTimeInterval)timeout, kIOPMAssertionTimeoutActionRelease,
++                    &assertionID);
++
++        if (result != kIOReturnSuccess)
++        {
++            fprintf(stderr, "Failed to create %s assertion\n",
++                CFStringGetCStringPtr(entry->assertionType, kCFStringEncodingMacRoman));
++            goto finish;
++        }
++        if (!progname && waitforpid) {
++            CFNumberRef waitforpidRef = CFNumberCreate(0, kCFNumberIntType, &waitforpid);
++            if (waitforpidRef) {
++                IOPMAssertionSetProperty(assertionID, kIOPMAssertionOnBehalfOfPID, waitforpidRef);
++                CFRelease(waitforpidRef);
++            }
++        }
++    }
++
++    result = kIOReturnSuccess;
++finish:
++    if (assertionDetailsString) CFRelease(assertionDetailsString);
++
++    return result;
++}
++
++void
++forkChild(char *argv[])
++{
++    pid_t pid;
++    dispatch_source_t source;
++    int fd, max_fd;
++
++    /* Our parent might care about the total life cycle of this process,
++    * therefore rather than propagate exit status, Unix signals, Mach
++    * exceptions, etc, we just flip the normal parent/child relationship and
++    * have the parent exec() and the child monitor the parent for death rather
++    * than the other way around.
++    */
++    switch(fork()) {
++        case 0:     /* child */
++            break;
++        case -1:    /* error */
++            perror("");
++            exit(EXIT_SUCCESS);
++            /* NOTREACHED */
++        default:    /* parent */
++            execvp(*argv, argv);
++            int saved_errno = errno;
++            perror(*argv);
++            _exit((saved_errno == ENOENT) ? 127 : 126);
++            /* NOTREACHED */
++    }
++
++    pid = getppid();
++    if (pid == 1) {
++        exit(EXIT_SUCCESS);
++    }
++
++    /* Don't leak inherited FDs from our grandparent. */
++    max_fd = getdtablesize();
++    for (fd = STDERR_FILENO + 1; fd < max_fd; fd++) {
++        close(fd);
++    }
++
++    (void)signal(SIGINT, SIG_IGN);
++    (void)signal(SIGQUIT, SIG_IGN);
++
++    source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid,
++        DISPATCH_PROC_EXIT, dispatch_get_main_queue());
++    dispatch_source_set_event_handler(source, ^{
++        /* we do not need to waitpid() because we are actually the child */
++        exit(EXIT_SUCCESS);
++    });
++    dispatch_resume(source);
++
++    return;
++}
++
++void
++usage(void)
++{
++    fprintf(stderr, "usage: caffeinate [-disu] [-t timeout] [-w Process ID] [command arguments...]\n");
++    return;
++}
+diff --git a/src/libsysmon/include/sysmon/sysmon.h b/src/libsysmon/include/sysmon/sysmon.h
+index 2fca9cbd..78ea8c30 100755
+--- a/src/libsysmon/include/sysmon/sysmon.h
++++ b/src/libsysmon/include/sysmon/sysmon.h
+@@ -17,30 +17,76 @@ You should have received a copy of the GNU General Public License
+ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
+-#import <Foundation/Foundation.h>
++#ifndef _SYSMON_SYSMON_H_
++#define _SYSMON_SYSMON_H_
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <sys/cdefs.h>
++#include <xpc/xpc.h>
++
++__BEGIN_DECLS
++
++/*
++ * Darling's libsysmon answers process requests itself (Apple's asks sysmond).
++ * The attribute numbers are Darling's own; only programs built against this
++ * header use them (adv_cmds' pkill/pgrep).
++ */
++typedef struct sysmon_object *sysmon_request_t;
++typedef struct sysmon_object *sysmon_table_t;
++typedef struct sysmon_object *sysmon_row_t;
++
++typedef uint64_t sysmon_request_type_t;
++#define SYSMON_REQUEST_TYPE_PROCESS	1
++
++typedef uint64_t sysmon_attribute_t;
++#define SYSMON_ATTR_PROC_PID		0	/* uint64 */
++#define SYSMON_ATTR_PROC_PPID		1	/* uint64 */
++#define SYSMON_ATTR_PROC_PGID		2	/* uint64 */
++#define SYSMON_ATTR_PROC_UID		3	/* uint64, effective */
++#define SYSMON_ATTR_PROC_RUID		4	/* uint64 */
++#define SYSMON_ATTR_PROC_RGID		5	/* uint64 */
++#define SYSMON_ATTR_PROC_TDEV		6	/* uint64, controlling tty */
++#define SYSMON_ATTR_PROC_FLAGS		7	/* uint64, PROC_FLAG_* */
++#define SYSMON_ATTR_PROC_COMM		8	/* string */
++#define SYSMON_ATTR_PROC_ARGUMENTS	9	/* array of strings */
++#define SYSMON_ATTR_PROC_START		10	/* date */
++#define SYSMON_ATTR_PROC_STATUS		11	/* uint64, SIDL..SZOMB */
++#define SYSMON_ATTR_PROC_GID		12	/* uint64, effective */
++#define SYSMON_ATTR_PROC_COUNT		13
+ 
+-void* sysmon_copy_process_info(void);
+-void* sysmon_release(void);
+-void* sysmon_request_add_attribute(void);
+-void* sysmon_request_add_attributes(void);
+-void* sysmon_request_alloc(void);
+-void* sysmon_request_cancel(void);
+-void* sysmon_request_create(void);
+-void* sysmon_request_execute(void);
+-void* sysmon_request_set_flags(void);
+-void* sysmon_request_set_interval(void);
+-void* sysmon_retain(void);
+-void* sysmon_row_alloc(void);
+-void* sysmon_row_apply(void);
+-void* sysmon_row_get_value(void);
+-void* sysmon_table_alloc(void);
+-void* sysmon_table_apply(void);
+-void* sysmon_table_copy_row(void);
+-void* sysmon_table_get_count(void);
+-void* sysmon_table_get_row(void);
+-void* sysmon_table_get_timestamp(void);
++typedef void (^sysmon_table_handler_t)(sysmon_table_t table);
++typedef void (^sysmon_table_error_handler_t)(sysmon_table_t table, const char *error_str);
+ 
++void *sysmon_retain(void *object);
++void sysmon_release(void *object);
++
++sysmon_request_t sysmon_request_create(sysmon_request_type_t type, sysmon_table_handler_t handler);
++sysmon_request_t sysmon_request_create_with_error(sysmon_request_type_t type, sysmon_table_error_handler_t handler);
++void sysmon_request_add_attribute(sysmon_request_t request, sysmon_attribute_t attribute);
++void sysmon_request_add_attributes(sysmon_request_t request, const sysmon_attribute_t *attributes, uint64_t count);
++void sysmon_request_set_flags(sysmon_request_t request, uint64_t flags);
++void sysmon_request_set_interval(sysmon_request_t request, uint64_t interval);
++void sysmon_request_execute(sysmon_request_t request);
++void sysmon_request_cancel(sysmon_request_t request);
++
++uint64_t sysmon_table_get_count(sysmon_table_t table);
++sysmon_row_t sysmon_table_get_row(sysmon_table_t table, uint64_t index);
++sysmon_row_t sysmon_table_copy_row(sysmon_table_t table, uint64_t index);
++xpc_object_t sysmon_table_get_timestamp(sysmon_table_t table);
++bool sysmon_table_apply(sysmon_table_t table, bool (^applier)(sysmon_row_t row));
++
++xpc_object_t sysmon_row_get_value(sysmon_row_t row, sysmon_attribute_t attribute);
++bool sysmon_row_apply(sysmon_row_t row, bool (^applier)(sysmon_attribute_t attribute, xpc_object_t value));
++
++__END_DECLS
++
++#ifdef __OBJC__
++#import <Foundation/Foundation.h>
+ #import <sysmon/OS_sysmon_object.h>
+ #import <sysmon/OS_sysmon_request.h>
+ #import <sysmon/OS_sysmon_table.h>
+ #import <sysmon/OS_sysmon_row.h>
++#endif
++
++#endif /* _SYSMON_SYSMON_H_ */
+diff --git a/src/libsysmon/src/sysmon.c b/src/libsysmon/src/sysmon.c
+index c75b3814..9b4d4316 100755
+--- a/src/libsysmon/src/sysmon.c
++++ b/src/libsysmon/src/sysmon.c
+@@ -18,29 +18,470 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ */
+ 
+ 
++/*
++ * Darling: libsysmon serves process requests from the kernel's process table
++ * (sysctl KERN_PROC_ALL and KERN_PROCARGS2), as sysmond does on macOS, so
++ * adv_cmds' pgrep and pkill work.
++ */
++
++#include <sysmon/sysmon.h>
++
++#include <Block.h>
++#include <dispatch/dispatch.h>
++#include <errno.h>
++#include <libproc.h>
++#include <stdatomic.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-static int verbose = 0;
+-__attribute__((constructor)) static void initme(void) {
+-    verbose = getenv("STUB_VERBOSE") != NULL;
+-}
+-void* sysmon_copy_process_info(void) { if (verbose) puts("STUB: sysmon_copy_process_info called"); return NULL; }
+-void* sysmon_release(void) { if (verbose) puts("STUB: sysmon_release called"); return NULL; }
+-void* sysmon_request_add_attribute(void) { if (verbose) puts("STUB: sysmon_request_add_attribute called"); return NULL; }
+-void* sysmon_request_add_attributes(void) { if (verbose) puts("STUB: sysmon_request_add_attributes called"); return NULL; }
+-void* sysmon_request_alloc(void) { if (verbose) puts("STUB: sysmon_request_alloc called"); return NULL; }
+-void* sysmon_request_cancel(void) { if (verbose) puts("STUB: sysmon_request_cancel called"); return NULL; }
+-void* sysmon_request_create(void) { if (verbose) puts("STUB: sysmon_request_create called"); return NULL; }
+-void* sysmon_request_execute(void) { if (verbose) puts("STUB: sysmon_request_execute called"); return NULL; }
+-void* sysmon_request_set_flags(void) { if (verbose) puts("STUB: sysmon_request_set_flags called"); return NULL; }
+-void* sysmon_request_set_interval(void) { if (verbose) puts("STUB: sysmon_request_set_interval called"); return NULL; }
+-void* sysmon_retain(void) { if (verbose) puts("STUB: sysmon_retain called"); return NULL; }
+-void* sysmon_row_alloc(void) { if (verbose) puts("STUB: sysmon_row_alloc called"); return NULL; }
+-void* sysmon_row_apply(void) { if (verbose) puts("STUB: sysmon_row_apply called"); return NULL; }
+-void* sysmon_row_get_value(void) { if (verbose) puts("STUB: sysmon_row_get_value called"); return NULL; }
+-void* sysmon_table_alloc(void) { if (verbose) puts("STUB: sysmon_table_alloc called"); return NULL; }
+-void* sysmon_table_apply(void) { if (verbose) puts("STUB: sysmon_table_apply called"); return NULL; }
+-void* sysmon_table_copy_row(void) { if (verbose) puts("STUB: sysmon_table_copy_row called"); return NULL; }
+-void* sysmon_table_get_count(void) { if (verbose) puts("STUB: sysmon_table_get_count called"); return NULL; }
+-void* sysmon_table_get_row(void) { if (verbose) puts("STUB: sysmon_table_get_row called"); return NULL; }
+-void* sysmon_table_get_timestamp(void) { if (verbose) puts("STUB: sysmon_table_get_timestamp called"); return NULL; }
++#include <string.h>
++#include <sys/proc.h>
++#include <sys/proc_info.h>
++#include <sys/sysctl.h>
++#include <sys/time.h>
++#include <unistd.h>
++
++enum sysmon_kind {
++	SYSMON_KIND_REQUEST = 1,
++	SYSMON_KIND_TABLE,
++	SYSMON_KIND_ROW,
++};
++
++struct sysmon_object {
++	enum sysmon_kind kind;
++	_Atomic long refcount;
++	union {
++		struct {
++			sysmon_request_type_t type;
++			uint64_t attributes;
++			uint64_t flags;
++			bool executed;
++			_Atomic bool cancelled;
++			sysmon_table_error_handler_t handler;
++		} request;
++		struct {
++			uint64_t count;
++			struct sysmon_object **rows;
++			xpc_object_t timestamp;
++		} table;
++		struct {
++			xpc_object_t values[SYSMON_ATTR_PROC_COUNT];
++		} row;
++	};
++};
++
++static struct sysmon_object *
++sysmon_object_create(enum sysmon_kind kind)
++{
++	struct sysmon_object *object = calloc(1, sizeof(*object));
++	if (object != NULL) {
++		object->kind = kind;
++		atomic_init(&object->refcount, 1);
++	}
++	return object;
++}
++
++void *
++sysmon_retain(void *ptr)
++{
++	struct sysmon_object *object = ptr;
++	if (object != NULL) {
++		atomic_fetch_add(&object->refcount, 1);
++	}
++	return object;
++}
++
++void
++sysmon_release(void *ptr)
++{
++	struct sysmon_object *object = ptr;
++	uint64_t i;
++
++	if (object == NULL || atomic_fetch_sub(&object->refcount, 1) != 1) {
++		return;
++	}
++
++	switch (object->kind) {
++	case SYSMON_KIND_REQUEST:
++		if (object->request.handler != NULL) {
++			Block_release(object->request.handler);
++		}
++		break;
++	case SYSMON_KIND_TABLE:
++		for (i = 0; i < object->table.count; i++) {
++			sysmon_release(object->table.rows[i]);
++		}
++		free(object->table.rows);
++		if (object->table.timestamp != NULL) {
++			xpc_release(object->table.timestamp);
++		}
++		break;
++	case SYSMON_KIND_ROW:
++		for (i = 0; i < SYSMON_ATTR_PROC_COUNT; i++) {
++			if (object->row.values[i] != NULL) {
++				xpc_release(object->row.values[i]);
++			}
++		}
++		break;
++	}
++	free(object);
++}
++
++sysmon_request_t
++sysmon_request_create_with_error(sysmon_request_type_t type, sysmon_table_error_handler_t handler)
++{
++	struct sysmon_object *request;
++
++	if (handler == NULL) {
++		return NULL;
++	}
++	request = sysmon_object_create(SYSMON_KIND_REQUEST);
++	if (request == NULL) {
++		return NULL;
++	}
++	request->request.type = type;
++	request->request.handler = Block_copy(handler);
++	return request;
++}
++
++sysmon_request_t
++sysmon_request_create(sysmon_request_type_t type, sysmon_table_handler_t handler)
++{
++	if (handler == NULL) {
++		return NULL;
++	}
++	return sysmon_request_create_with_error(type, ^(sysmon_table_t table, const char *error_str) {
++		(void)error_str;
++		handler(table);
++	});
++}
++
++void
++sysmon_request_add_attribute(sysmon_request_t request, sysmon_attribute_t attribute)
++{
++	if (request == NULL || request->kind != SYSMON_KIND_REQUEST || attribute >= SYSMON_ATTR_PROC_COUNT) {
++		return;
++	}
++	request->request.attributes |= (1ULL << attribute);
++}
++
++void
++sysmon_request_add_attributes(sysmon_request_t request, const sysmon_attribute_t *attributes, uint64_t count)
++{
++	uint64_t i;
++
++	if (attributes == NULL) {
++		return;
++	}
++	for (i = 0; i < count; i++) {
++		sysmon_request_add_attribute(request, attributes[i]);
++	}
++}
++
++void
++sysmon_request_set_flags(sysmon_request_t request, uint64_t flags)
++{
++	if (request != NULL && request->kind == SYSMON_KIND_REQUEST) {
++		request->request.flags = flags;
++	}
++}
++
++void
++sysmon_request_set_interval(sysmon_request_t request, uint64_t interval)
++{
++	/* Periodic requests are not supported: each execute answers once. */
++	(void)request;
++	(void)interval;
++}
++
++void
++sysmon_request_cancel(sysmon_request_t request)
++{
++	if (request != NULL && request->kind == SYSMON_KIND_REQUEST) {
++		atomic_store(&request->request.cancelled, true);
++	}
++}
++
++static uint64_t
++sysmon_proc_flags(const struct kinfo_proc *kp)
++{
++	uint64_t flags = 0;
++	int pflag = kp->kp_proc.p_flag;
++
++	if (pflag & P_SYSTEM)
++		flags |= PROC_FLAG_SYSTEM;
++	if (pflag & P_TRACED)
++		flags |= PROC_FLAG_TRACED;
++	if (pflag & P_WEXIT)
++		flags |= PROC_FLAG_INEXIT;
++	if (pflag & P_PPWAIT)
++		flags |= PROC_FLAG_PPWAIT;
++	if (pflag & P_LP64)
++		flags |= PROC_FLAG_LP64;
++	if (pflag & P_CONTROLT)
++		flags |= PROC_FLAG_CONTROLT;
++	if (kp->kp_eproc.e_flag & EPROC_SLEADER)
++		flags |= PROC_FLAG_SLEADER;
++	if (kp->kp_eproc.e_flag & EPROC_CTTY)
++		flags |= PROC_FLAG_CTTY;
++	return flags;
++}
++
++/* argv of pid from KERN_PROCARGS2: argc, the executable path, padding, then
++ * argc NUL-terminated strings. NULL when the process cannot be read. */
++static xpc_object_t
++sysmon_copy_arguments(pid_t pid, int argmax)
++{
++	int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
++	size_t size = (size_t)argmax;
++	char *buffer, *p, *end;
++	xpc_object_t array;
++	int argc, i;
++
++	if (argmax <= (int)sizeof(int)) {
++		return NULL;
++	}
++	buffer = malloc(size);
++	if (buffer == NULL) {
++		return NULL;
++	}
++	if (sysctl(mib, 3, buffer, &size, NULL, 0) != 0 || size < sizeof(int)) {
++		free(buffer);
++		return NULL;
++	}
++
++	memcpy(&argc, buffer, sizeof(argc));
++	end = buffer + size;
++	p = buffer + sizeof(int);
++	/* skip the executable path and the NUL padding after it */
++	while (p < end && *p != '\0')
++		p++;
++	while (p < end && *p == '\0')
++		p++;
++
++	array = xpc_array_create(NULL, 0);
++	for (i = 0; i < argc && p < end; i++) {
++		size_t len = strnlen(p, (size_t)(end - p));
++		if (len == (size_t)(end - p)) {
++			break;
++		}
++		xpc_array_set_string(array, XPC_ARRAY_APPEND, p);
++		p += len + 1;
++	}
++	free(buffer);
++	return array;
++}
++
++static void
++sysmon_row_set(struct sysmon_object *row, uint64_t attributes, sysmon_attribute_t attribute, xpc_object_t value)
++{
++	if ((attributes & (1ULL << attribute)) == 0 || value == NULL) {
++		if (value != NULL) {
++			xpc_release(value);
++		}
++		return;
++	}
++	row->row.values[attribute] = value;
++}
++
++static struct sysmon_object *
++sysmon_copy_process_table(uint64_t attributes, const char **error)
++{
++	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
++	int argmax_mib[2] = { CTL_KERN, KERN_ARGMAX };
++	struct kinfo_proc *procs = NULL;
++	struct sysmon_object *table;
++	size_t len = 0, argmax_len;
++	int argmax = 0, attempt, nprocs, i;
++	struct timeval now;
++
++	for (attempt = 0; attempt < 4; attempt++) {
++		if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) {
++			*error = "Cannot get the size of the process table";
++			return NULL;
++		}
++		len += 16 * sizeof(struct kinfo_proc);
++		procs = malloc(len);
++		if (procs == NULL) {
++			*error = "Cannot allocate memory for the process table";
++			return NULL;
++		}
++		if (sysctl(mib, 4, procs, &len, NULL, 0) == 0) {
++			break;
++		}
++		free(procs);
++		procs = NULL;
++		if (errno != ENOMEM) {
++			break;
++		}
++	}
++	if (procs == NULL) {
++		*error = "Cannot read the process table";
++		return NULL;
++	}
++
++	if (attributes & (1ULL << SYSMON_ATTR_PROC_ARGUMENTS)) {
++		argmax_len = sizeof(argmax);
++		if (sysctl(argmax_mib, 2, &argmax, &argmax_len, NULL, 0) != 0) {
++			argmax = 0;
++		}
++	}
++
++	table = sysmon_object_create(SYSMON_KIND_TABLE);
++	nprocs = (int)(len / sizeof(struct kinfo_proc));
++	if (table == NULL || (nprocs > 0 && (table->table.rows = calloc((size_t)nprocs, sizeof(*table->table.rows))) == NULL)) {
++		sysmon_release(table);
++		free(procs);
++		*error = "Cannot allocate memory for the process table";
++		return NULL;
++	}
++
++	for (i = 0; i < nprocs; i++) {
++		const struct kinfo_proc *kp = &procs[i];
++		pid_t pid = kp->kp_proc.p_pid;
++		struct sysmon_object *row = sysmon_object_create(SYSMON_KIND_ROW);
++		char name[2 * MAXCOMLEN + 1];
++
++		if (row == NULL) {
++			continue;
++		}
++
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_PID, xpc_uint64_create((uint64_t)pid));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_PPID, xpc_uint64_create((uint64_t)kp->kp_eproc.e_ppid));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_PGID, xpc_uint64_create((uint64_t)kp->kp_eproc.e_pgid));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_UID, xpc_uint64_create((uint64_t)kp->kp_eproc.e_ucred.cr_uid));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_GID, xpc_uint64_create((uint64_t)kp->kp_eproc.e_ucred.cr_groups[0]));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_RUID, xpc_uint64_create((uint64_t)kp->kp_eproc.e_pcred.p_ruid));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_RGID, xpc_uint64_create((uint64_t)kp->kp_eproc.e_pcred.p_rgid));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_TDEV, xpc_uint64_create((uint64_t)(uint32_t)kp->kp_eproc.e_tdev));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_FLAGS, xpc_uint64_create(sysmon_proc_flags(kp)));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_STATUS, xpc_uint64_create((uint64_t)kp->kp_proc.p_stat));
++		sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_START, xpc_date_create(
++			(int64_t)kp->kp_proc.p_starttime.tv_sec * NSEC_PER_SEC + (int64_t)kp->kp_proc.p_starttime.tv_usec * NSEC_PER_USEC));
++
++		if (attributes & (1ULL << SYSMON_ATTR_PROC_COMM)) {
++			/* proc_name() keeps up to 32 characters; p_comm stops at 16. */
++			memset(name, 0, sizeof(name));
++			if (proc_name(pid, name, sizeof(name)) <= 0 || name[0] == '\0') {
++				strlcpy(name, kp->kp_proc.p_comm, sizeof(name));
++			}
++			sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_COMM, xpc_string_create(name));
++		}
++		if (attributes & (1ULL << SYSMON_ATTR_PROC_ARGUMENTS)) {
++			sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_ARGUMENTS, sysmon_copy_arguments(pid, argmax));
++		}
++
++		table->table.rows[table->table.count++] = row;
++	}
++	free(procs);
++
++	gettimeofday(&now, NULL);
++	table->table.timestamp = xpc_date_create((int64_t)now.tv_sec * NSEC_PER_SEC + (int64_t)now.tv_usec * NSEC_PER_USEC);
++	return table;
++}
++
++void
++sysmon_request_execute(sysmon_request_t request)
++{
++	if (request == NULL || request->kind != SYSMON_KIND_REQUEST || request->request.executed) {
++		return;
++	}
++	request->request.executed = true;
++
++	sysmon_retain(request);
++	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++		const char *error = NULL;
++		struct sysmon_object *table = NULL;
++
++		if (request->request.type != SYSMON_REQUEST_TYPE_PROCESS) {
++			error = "Unsupported request type";
++		} else {
++			table = sysmon_copy_process_table(request->request.attributes, &error);
++		}
++		if (!atomic_load(&request->request.cancelled)) {
++			request->request.handler(table, table != NULL ? NULL : error);
++		}
++		sysmon_release(table);
++		sysmon_release(request);
++	});
++}
++
++uint64_t
++sysmon_table_get_count(sysmon_table_t table)
++{
++	if (table == NULL || table->kind != SYSMON_KIND_TABLE) {
++		return 0;
++	}
++	return table->table.count;
++}
++
++sysmon_row_t
++sysmon_table_get_row(sysmon_table_t table, uint64_t index)
++{
++	if (table == NULL || table->kind != SYSMON_KIND_TABLE || index >= table->table.count) {
++		return NULL;
++	}
++	return table->table.rows[index];
++}
++
++sysmon_row_t
++sysmon_table_copy_row(sysmon_table_t table, uint64_t index)
++{
++	return sysmon_retain(sysmon_table_get_row(table, index));
++}
++
++xpc_object_t
++sysmon_table_get_timestamp(sysmon_table_t table)
++{
++	if (table == NULL || table->kind != SYSMON_KIND_TABLE) {
++		return NULL;
++	}
++	return table->table.timestamp;
++}
++
++bool
++sysmon_table_apply(sysmon_table_t table, bool (^applier)(sysmon_row_t row))
++{
++	uint64_t i;
++
++	if (table == NULL || table->kind != SYSMON_KIND_TABLE || applier == NULL) {
++		return false;
++	}
++	for (i = 0; i < table->table.count; i++) {
++		if (!applier(table->table.rows[i])) {
++			return false;
++		}
++	}
++	return true;
++}
++
++xpc_object_t
++sysmon_row_get_value(sysmon_row_t row, sysmon_attribute_t attribute)
++{
++	if (row == NULL || row->kind != SYSMON_KIND_ROW || attribute >= SYSMON_ATTR_PROC_COUNT) {
++		return NULL;
++	}
++	return row->row.values[attribute];
++}
++
++bool
++sysmon_row_apply(sysmon_row_t row, bool (^applier)(sysmon_attribute_t attribute, xpc_object_t value))
++{
++	sysmon_attribute_t attribute;
++
++	if (row == NULL || row->kind != SYSMON_KIND_ROW || applier == NULL) {
++		return false;
++	}
++	for (attribute = 0; attribute < SYSMON_ATTR_PROC_COUNT; attribute++) {
++		if (row->row.values[attribute] != NULL && !applier(attribute, row->row.values[attribute])) {
++			return false;
++		}
++	}
++	return true;
++}
++
++/* Exported by the earlier stub library; kept so nothing linked against it
++ * loses a symbol. Apple does not document them. */
++void *sysmon_copy_process_info(void) { return NULL; }
++void *sysmon_request_alloc(void) { return NULL; }
++void *sysmon_table_alloc(void) { return NULL; }
++void *sysmon_row_alloc(void) { return NULL; }
+diff --git a/src/pmset/CMakeLists.txt b/src/pmset/CMakeLists.txt
+new file mode 100644
+index 00000000..5f8a2577
+--- /dev/null
++++ b/src/pmset/CMakeLists.txt
+@@ -0,0 +1,9 @@
++project(pmset)
++
++# A read-only pmset (-g, -g live, -g custom, -g cap, -g ps, -g batt,
++# -g assertions) with the output format of Apple's PowerManagement pmset,
++# whose full source needs daemons and frameworks Darling does not have.
++
++add_darling_executable(pmset pmset.c)
++target_link_libraries(pmset IOKit CoreFoundation)
++install(TARGETS pmset DESTINATION libexec/darling/usr/bin)
+diff --git a/src/pmset/pmset.c b/src/pmset/pmset.c
+new file mode 100644
+index 00000000..4c85a3ad
+--- /dev/null
++++ b/src/pmset/pmset.c
+@@ -0,0 +1,1278 @@
++/*
++ * This file is part of Darling.
++ *
++ * Copyright (C) 2026 Darling developers
++ *
++ * Darling is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Darling is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/*
++ * A minimal, read-only pmset(1).
++ *
++ * Supported: "pmset -g [live]", "-g custom" ("-g disk"), "-g cap",
++ * "-g ps" ("-g batt", optionally followed by "-xml") and
++ * "-g assertions [--inactives]". Changing settings and the pmset commands
++ * (sleepnow, noidle, touch...) are not supported.
++ *
++ * The output formats (printf strings, column widths and ordering) follow
++ * Apple's pmset from the PowerManagement project so that scripts parsing
++ * pmset output keep working. The implementation is independent and only
++ * uses the IOKit power management and power source APIs.
++ */
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <IOKit/IOKitLib.h>
++#include <IOKit/pwr_mgt/IOPM.h>
++#include <IOKit/pwr_mgt/IOPMLib.h>
++#include <IOKit/pwr_mgt/IOPMLibPrivate.h>
++#include <IOKit/pwr_mgt/IOPMPrivate.h>
++#include <IOKit/ps/IOPowerSources.h>
++#include <IOKit/ps/IOPowerSourcesPrivate.h>
++#include <IOKit/ps/IOPSKeys.h>
++#include <ctype.h>
++#include <libproc.h>
++#include <notify.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sysexits.h>
++#include <unistd.h>
++
++/* Keys that the IOKitUser headers in this tree do not define. */
++#ifndef kIOPMSleepDisabledKey
++#define kIOPMSleepDisabledKey CFSTR("SleepDisabled")
++#endif
++#ifndef kIOPMAssertionProcessNameKey
++#define kIOPMAssertionProcessNameKey CFSTR("Process Name")
++#endif
++#ifndef kIOPMAssertionTypeDisableRealPowerSources_Debug
++#define kIOPMAssertionTypeDisableRealPowerSources_Debug CFSTR("DisableRealPowerSources_Debug")
++#endif
++#ifndef kIOPMLowPowerModeKey
++#define kIOPMLowPowerModeKey "LowPowerMode"
++#endif
++#ifndef kIOPMHighPowerModeKey
++#define kIOPMHighPowerModeKey "HighPowerMode"
++#endif
++#ifndef kIOHibernateModeKey
++#define kIOHibernateModeKey "Hibernate Mode"
++#endif
++#ifndef kIOHibernateFileKey
++#define kIOHibernateFileKey "Hibernate File"
++#endif
++
++#define kMaxLongStringLength 255
++#define kMaxHealthLength     10
++#define kMaxNameLength       60
++#define kMaxArgStringLength  49
++#define kProcNameBufLen      64
++
++enum {
++	kApplyToBattery = 1,
++	kApplyToUPS     = 4,
++};
++
++enum {
++	kOverrideDisplayOn = 5,
++	kOverrideSystemOn  = 6,
++};
++
++typedef struct {
++	const char* name;
++	const char* displayAs;
++} PMFeature;
++
++static const PMFeature all_features[] = {
++	{ kIOPMDisplaySleepKey,            "displaysleep" },
++	{ kIOPMDiskSleepKey,               "disksleep" },
++	{ kIOPMSystemSleepKey,             "sleep" },
++	{ kIOPMWakeOnLANKey,               "womp" },
++	{ kIOPMWakeOnRingKey,              "ring" },
++	{ kIOPMWakeOnACChangeKey,          "acwake" },
++	{ kIOPMRestartOnPowerLossKey,      "autorestart" },
++	{ kIOPMWakeOnClamshellKey,         "lidwake" },
++	{ kIOPMReduceBrightnessKey,        "lessbright" },
++	{ kIOPMDisplaySleepUsesDimKey,     "halfdim" },
++	{ kIOPMMobileMotionModuleKey,      "sms" },
++	{ kIOPMGPUSwitchKey,               "gpuswitch" },
++	{ kIOPMDeepSleepEnabledKey,        "standby" },
++	{ kIOPMDeepSleepDelayHighKey,      "standbydelayhigh" },
++	{ kIOPMDeepSleepDelayKey,          "standbydelaylow" },
++	{ kIOPMStandbyBatteryThresholdKey, "highstandbythreshold" },
++	{ kIOPMDarkWakeBackgroundTaskKey,  "powernap" },
++	{ kIOPMTTYSPreventSleepKey,        "ttyskeepawake" },
++	{ kIOHibernateModeKey,             "hibernatemode" },
++	{ kIOHibernateFileKey,             "hibernatefile" },
++	{ kIOPMAutoPowerOffEnabledKey,     "autopoweroff" },
++	{ kIOPMTCPKeepAlivePrefKey,        "tcpkeepalive" },
++	{ kIOPMAutoPowerOffDelayKey,       "autopoweroffdelay" },
++	{ kIOPMProximityDarkWakeKey,       "proximitywake" },
++	{ kIOPMVact,                       "vactdisabled" },
++	{ kIOPMLowPowerModeKey,            "lowpowermode" },
++	{ kIOPMHighPowerModeKey,           "highpowermode" },
++};
++#define kNumPMFeatures (sizeof(all_features) / sizeof(all_features[0]))
++
++static bool isA(CFTypeRef obj, CFTypeID type)
++{
++	return obj && CFGetTypeID(obj) == type;
++}
++
++static int cfInt(CFTypeRef n)
++{
++	int v = 0;
++	if (isA(n, CFNumberGetTypeID()))
++		CFNumberGetValue(n, kCFNumberIntType, &v);
++	return v;
++}
++
++static void usage(void)
++{
++	printf("Usage: pmset <options>\n");
++	printf("See pmset(1) for details: \'man pmset\'\n");
++}
++
++/* ---------------------------------------------------------------- dates */
++
++static bool return_pretty_date(CFAbsoluteTime t, char* out)
++{
++	CFDateFormatterRef fmt = CFDateFormatterCreate(NULL, NULL, kCFDateFormatterNoStyle, kCFDateFormatterNoStyle);
++	CFStringRef s;
++
++	if (!fmt)
++		return false;
++	CFDateFormatterSetFormat(fmt, CFSTR("yyyy-MM-dd HH:mm:ss ZZZ"));
++	s = CFDateFormatterCreateStringWithAbsoluteTime(NULL, fmt, t);
++	CFRelease(fmt);
++	if (!s)
++		return false;
++	CFStringGetCString(s, out, 60, kCFStringEncodingMacRoman);
++	CFRelease(s);
++	return true;
++}
++
++static void print_pretty_date(CFAbsoluteTime t, bool newline)
++{
++	char date[60];
++
++	if (return_pretty_date(t, date)) {
++		printf("%s ", date);
++		fflush(stdout);
++		if (newline)
++			printf("\n");
++	}
++}
++
++static void print_short_date(CFAbsoluteTime t)
++{
++	CFLocaleRef loc = CFLocaleCopyCurrent();
++	CFDateFormatterRef fmt = CFDateFormatterCreate(NULL, loc, kCFDateFormatterShortStyle, kCFDateFormatterShortStyle);
++	CFTimeZoneRef tz = CFTimeZoneCopySystem();
++	CFStringRef s;
++	char date[60];
++
++	if (loc)
++		CFRelease(loc);
++	if (!fmt) {
++		if (tz)
++			CFRelease(tz);
++		return;
++	}
++	if (tz) {
++		CFDateFormatterSetProperty(fmt, kCFDateFormatterTimeZone, tz);
++		CFRelease(tz);
++	}
++	s = CFDateFormatterCreateStringWithAbsoluteTime(NULL, fmt, t);
++	CFRelease(fmt);
++	if (s) {
++		CFStringGetCString(s, date, sizeof(date), kCFStringEncodingMacRoman);
++		printf("%s ", date);
++		fflush(stdout);
++		CFRelease(s);
++	}
++}
++
++/* Kernel PM event stamps pack Unix seconds (high) and microseconds (low). */
++static CFAbsoluteTime absoluteTimeFromPMEventTimeStamp(uint64_t packed)
++{
++	return (CFAbsoluteTime)(uint32_t)(packed >> 32) - kCFAbsoluteTimeIntervalSince1970
++		+ (CFAbsoluteTime)(uint32_t)packed / 1000000.0;
++}
++
++/* ------------------------------------------------------- power settings */
++
++static void print_setting_value(CFTypeRef a, int divider)
++{
++	if (isA(a, CFNumberGetTypeID())) {
++		int n = cfInt(a);
++		if (divider)
++			n /= divider;
++		printf("%d", n);
++	} else if (isA(a, CFBooleanGetTypeID())) {
++		printf("%d", CFBooleanGetValue(a));
++	} else if (isA(a, CFStringGetTypeID())) {
++		char buf[100];
++		if (CFStringGetCString(a, buf, sizeof(buf), kCFStringEncodingUTF8))
++			printf("%s", buf);
++	} else {
++		printf("oops - print_setting_value unknown data type\n");
++	}
++}
++
++static int assertionLevel(CFDictionaryRef status, CFStringRef type)
++{
++	return cfInt(CFDictionaryGetValue(status, type));
++}
++
++static void print_override_pids(int which)
++{
++	CFDictionaryRef status = NULL, byProcess = NULL;
++	char display_string[kMaxLongStringLength] = "";
++	int preventSleep = 0, bgTask = 0, pushTask = 0, proxy = 0;
++	bool first = true;
++	CFIndex count, i, j;
++	const void** pids = NULL;
++	const void** lists = NULL;
++
++	if (IOPMCopyAssertionsStatus(&status) != kIOReturnSuccess || !isA(status, CFDictionaryGetTypeID()))
++		goto bail;
++
++	if (which == kOverrideDisplayOn) {
++		if (!assertionLevel(status, kIOPMAssertionTypePreventUserIdleDisplaySleep)
++				&& !assertionLevel(status, kIOPMAssertionTypeNoDisplaySleep)
++				&& !assertionLevel(status, kIOPMAssertDisplayWake))
++			goto bail;
++		snprintf(display_string, sizeof(display_string), " (display sleep prevented by ");
++	} else {
++		int noIdle = assertionLevel(status, kIOPMAssertionTypeNoIdleSleep);
++		int userIdle = assertionLevel(status, kIOPMAssertionTypePreventUserIdleSystemSleep);
++
++		preventSleep = assertionLevel(status, kIOPMAssertionTypePreventSystemSleep);
++		bgTask = assertionLevel(status, kIOPMAssertionTypeBackgroundTask);
++		proxy = assertionLevel(status, kIOPMAssertInternalPreventSleep);
++		pushTask = assertionLevel(status, kIOPMAssertionTypeApplePushServiceTask);
++		if (!noIdle && !preventSleep && !bgTask && !pushTask && !userIdle)
++			goto bail;
++		snprintf(display_string, sizeof(display_string), " (sleep prevented by ");
++	}
++
++	if (IOPMCopyAssertionsByProcess(&byProcess) != kIOReturnSuccess || !isA(byProcess, CFDictionaryGetTypeID()))
++		goto bail;
++
++	count = CFDictionaryGetCount(byProcess);
++	pids = malloc(sizeof(void*) * (count ? count : 1));
++	lists = malloc(sizeof(void*) * (count ? count : 1));
++	if (!pids || !lists)
++		goto bail;
++	CFDictionaryGetKeysAndValues(byProcess, pids, lists);
++
++	for (i = 0; i < count; i++) {
++		if (!isA(lists[i], CFArrayGetTypeID()))
++			continue;
++		for (j = 0; j < CFArrayGetCount(lists[i]); j++) {
++			CFDictionaryRef a = CFArrayGetValueAtIndex(lists[i], j);
++			CFStringRef type, pname;
++			bool show = false;
++			char buf[kProcNameBufLen];
++
++			if (!isA(a, CFDictionaryGetTypeID()))
++				continue;
++			type = CFDictionaryGetValue(a, kIOPMAssertionTrueTypeKey);
++			if (!type)
++				type = CFDictionaryGetValue(a, kIOPMAssertionTypeKey);
++			if (!isA(type, CFStringGetTypeID()))
++				continue;
++			if (cfInt(CFDictionaryGetValue(a, kIOPMAssertionLevelKey)) != kIOPMAssertionLevelOn)
++				continue;
++
++			if (which == kOverrideSystemOn) {
++				show = CFEqual(type, kIOPMAssertionTypePreventUserIdleSystemSleep)
++					|| (preventSleep && CFEqual(type, kIOPMAssertionTypePreventSystemSleep))
++					|| (bgTask && CFEqual(type, kIOPMAssertionTypeBackgroundTask))
++					|| (pushTask && CFEqual(type, kIOPMAssertionTypeApplePushServiceTask))
++					|| (proxy && CFEqual(type, kIOPMAssertInternalPreventSleep));
++			} else {
++				show = CFEqual(type, kIOPMAssertionTypePreventUserIdleDisplaySleep)
++					|| CFEqual(type, kIOPMAssertDisplayWake);
++			}
++			if (!show)
++				continue;
++
++			if (!first)
++				strlcat(display_string, ", ", sizeof(display_string));
++			first = false;
++			pname = CFDictionaryGetValue(a, kIOPMAssertionProcessNameKey);
++			if (isA(pname, CFStringGetTypeID())
++					&& CFStringGetCString(pname, buf, sizeof(buf), kCFStringEncodingUTF8))
++				strlcat(display_string, buf, sizeof(display_string));
++		}
++	}
++	strlcat(display_string, ")", sizeof(display_string));
++	printf("%s", display_string);
++
++bail:
++	free(pids);
++	free(lists);
++	if (status)
++		CFRelease(status);
++	if (byProcess)
++		CFRelease(byProcess);
++}
++
++static bool is_display_dim_captured(void)
++{
++	io_registry_entry_t wrangler = IORegistryEntryFromPath(MACH_PORT_NULL,
++		kIOServicePlane ":/IOResources/IODisplayWrangler");
++	CFTypeRef captured;
++	bool ret = false;
++
++	if (!wrangler)
++		return false;
++	captured = IORegistryEntryCreateCFProperty(wrangler, CFSTR("DimCaptured"), NULL, 0);
++	if (captured) {
++		ret = (captured == kCFBooleanTrue);
++		CFRelease(captured);
++	}
++	IOObjectRelease(wrangler);
++	return ret;
++}
++
++static void show_pm_settings_dict(CFDictionaryRef d, int indent, bool show_overrides, bool prune_unsupported)
++{
++	CFTypeRef ps_blob = IOPSCopyPowerSourcesInfo();
++	CFStringRef activeps = NULL;
++	CFIndex count = CFDictionaryGetCount(d), i;
++	const void** keys = malloc(sizeof(void*) * (count ? count : 1));
++	const void** vals = malloc(sizeof(void*) * (count ? count : 1));
++
++	if (ps_blob)
++		activeps = IOPSGetProvidingPowerSourceType(ps_blob);
++	if (!activeps)
++		activeps = CFSTR(kIOPMACPowerKey);
++	CFRetain(activeps);
++
++	if (!keys || !vals)
++		goto exit;
++	CFDictionaryGetKeysAndValues(d, keys, vals);
++
++	for (i = 0; i < count; i++) {
++		char ps[kMaxArgStringLength];
++		int override_type = 0, j;
++		bool show_dim = false;
++
++		if (!isA(keys[i], CFStringGetTypeID())
++				|| !CFStringGetCString(keys[i], ps, sizeof(ps), kCFStringEncodingMacRoman))
++			continue;
++		if (prune_unsupported && !IOPMFeatureIsAvailable(keys[i], CFSTR(kIOPMACPowerKey)))
++			continue;
++		/* Only used to know whether "powermode" replaces "lowpowermode". */
++		if (strcmp(ps, kIOPMHighPowerModeKey) == 0)
++			continue;
++
++		for (j = 0; j < indent; j++)
++			printf(" ");
++
++		if (strcmp(ps, kIOPMPrioritizeNetworkReachabilityOverSleepKey) == 0) {
++			printf(" %-20s ", "networkoversleep");
++		} else if (strcmp(ps, kIOPMDisplaySleepKey) == 0) {
++			printf(" %-20s ", "displaysleep");
++			if (show_overrides)
++				override_type = kOverrideDisplayOn;
++			show_dim = true;
++		} else if (strcmp(ps, kIOPMSystemSleepKey) == 0) {
++			printf(" %-20s ", "sleep");
++			if (show_overrides)
++				override_type = kOverrideSystemOn;
++		} else if (strcmp(ps, kIOPMLowPowerModeKey) == 0) {
++			printf(" %-20s ", IOPMFeatureIsAvailable(CFSTR(kIOPMHighPowerModeKey), activeps)
++				? "powermode" : "lowpowermode");
++		} else {
++			size_t f;
++			for (f = 0; f < kNumPMFeatures; f++) {
++				if (strncmp(ps, all_features[f].name, kMaxArgStringLength) == 0)
++					break;
++			}
++			printf(" %-20s ", f < kNumPMFeatures ? all_features[f].displayAs : ps);
++		}
++
++		print_setting_value(vals[i], 0);
++		if (override_type)
++			print_override_pids(override_type);
++		if (show_dim && is_display_dim_captured())
++			printf(" (Graphics dim captured)");
++		printf("\n");
++	}
++
++exit:
++	if (ps_blob)
++		CFRelease(ps_blob);
++	CFRelease(activeps);
++	free(keys);
++	free(vals);
++}
++
++static void show_system_power_settings(void)
++{
++	CFDictionaryRef settings = IOPMCopySystemPowerSettings();
++	CFTypeRef b;
++
++	if (!isA(settings, CFDictionaryGetTypeID()))
++		goto exit;
++
++	printf("System-wide power settings:\n");
++	if ((b = CFDictionaryGetValue(settings, kIOPMSleepDisabledKey)))
++		printf(" SleepDisabled\t\t%d\n", b == kCFBooleanTrue ? 1 : 0);
++	if ((b = CFDictionaryGetValue(settings, CFSTR(kIOPMDestroyFVKeyOnStandbyKey))))
++		printf(" DestroyFVKeyOnStandby\t\t%d\n", b == kCFBooleanTrue ? 1 : 0);
++	if ((b = CFDictionaryGetValue(settings, CFSTR(kIOPMVact))))
++		printf(" VACTDisabled\t\t%d\n", b == kCFBooleanTrue ? 1 : 0);
++exit:
++	if (settings)
++		CFRelease(settings);
++}
++
++/*
++ * pmset reads the settings in use from the SCDynamicStore key that powerd
++ * publishes (State:/IOKit/PowerManagement/CurrentSettings): the active
++ * profile for the power source providing power. Without powerd, take that
++ * profile straight from the active preferences.
++ */
++static void show_live_pm_settings(void)
++{
++	CFDictionaryRef prefs = IOPMCopyActivePMPreferences();
++	CFTypeRef ps_blob = IOPSCopyPowerSourcesInfo();
++	CFStringRef source = ps_blob ? IOPSGetProvidingPowerSourceType(ps_blob) : NULL;
++	CFDictionaryRef live = NULL;
++
++	if (!source)
++		source = CFSTR(kIOPMACPowerKey);
++	if (isA(prefs, CFDictionaryGetTypeID()))
++		live = CFDictionaryGetValue(prefs, source);
++	if (isA(live, CFDictionaryGetTypeID())) {
++		printf("Currently in use:\n");
++		show_pm_settings_dict(live, 0, true, true);
++	}
++	if (prefs)
++		CFRelease(prefs);
++	if (ps_blob)
++		CFRelease(ps_blob);
++}
++
++static void show_custom_pm_settings(void)
++{
++	CFDictionaryRef es = IOPMCopyPMPreferences();
++	CFIndex count, i;
++	const void** keys;
++	const void** vals;
++
++	if (!es)
++		return;
++	count = CFDictionaryGetCount(es);
++	keys = malloc(sizeof(void*) * (count ? count : 1));
++	vals = malloc(sizeof(void*) * (count ? count : 1));
++	if (keys && vals) {
++		CFDictionaryGetKeysAndValues(es, keys, vals);
++		for (i = 0; i < count; i++) {
++			char ps[kMaxArgStringLength];
++
++			if (!isA(vals[i], CFDictionaryGetTypeID()) || !isA(keys[i], CFStringGetTypeID())
++					|| !CFStringGetCString(keys[i], ps, sizeof(ps), kCFStringEncodingMacRoman))
++				continue;
++			printf("%s:\n", ps);
++			show_pm_settings_dict(vals[i], 0, false, false);
++		}
++	}
++	free(keys);
++	free(vals);
++	CFRelease(es);
++}
++
++static void show_supported_pm_features(void)
++{
++	CFTypeRef ps_info = IOPSCopyPowerSourcesInfo();
++	CFStringRef source = ps_info ? IOPSGetProvidingPowerSourceType(ps_info) : CFSTR(kIOPMACPowerKey);
++	char ps_buf[40] = "";
++	size_t i;
++
++	if (!isA(source, CFStringGetTypeID())
++			|| !CFStringGetCString(source, ps_buf, sizeof(ps_buf), kCFStringEncodingMacRoman))
++		printf("internal supported features string error!\n");
++
++	printf("Capabilities for %s:\n", ps_buf);
++	for (i = 0; i < kNumPMFeatures; i++) {
++		CFStringRef feature = CFStringCreateWithCString(NULL, all_features[i].name, kCFStringEncodingMacRoman);
++		if (!feature)
++			continue;
++		if (isA(source, CFStringGetTypeID()) && IOPMFeatureIsAvailable(feature, source))
++			printf(" %s\n", all_features[i].displayAs);
++		CFRelease(feature);
++	}
++	if (ps_info)
++		CFRelease(ps_info);
++}
++
++/* -------------------------------------------------------- power sources */
++
++static bool isBatteryPollingStopped(void)
++{
++	int token = 0;
++	uint64_t state = 0;
++
++	if (notify_register_check(kIOPSTimeRemainingNotificationKey, &token) == NOTIFY_STATUS_OK) {
++		notify_get_state(token, &state);
++		notify_cancel(token);
++	}
++	return (state & kPSTimeRemainingNotifyNoPollBit) != 0;
++}
++
++/* The DisableInflow / ChargeInhibit holders, listed after the sources. */
++static void show_active_assertions(void)
++{
++	CFDictionaryRef status = NULL, byProcess = NULL;
++	CFIndex n, np, i, j, k;
++	const void** names = NULL;
++	const void** values = NULL;
++	const void** pids = NULL;
++	const void** lists = NULL;
++
++	if (IOPMCopyAssertionsStatus(&status) != kIOReturnSuccess || !status)
++		goto bail;
++	if (IOPMCopyAssertionsByProcess(&byProcess) != kIOReturnSuccess || !byProcess)
++		goto bail;
++	n = CFDictionaryGetCount(status);
++	np = CFDictionaryGetCount(byProcess);
++	if (!n || !np)
++		goto bail;
++
++	names = malloc(sizeof(void*) * n);
++	values = malloc(sizeof(void*) * n);
++	pids = malloc(sizeof(void*) * np);
++	lists = malloc(sizeof(void*) * np);
++	if (!names || !values || !pids || !lists)
++		goto bail;
++	CFDictionaryGetKeysAndValues(status, names, values);
++	CFDictionaryGetKeysAndValues(byProcess, pids, lists);
++
++	for (i = 0; i < n; i++) {
++		char name[50];
++
++		if (!isA(names[i], CFStringGetTypeID()))
++			continue;
++		if (!CFEqual(names[i], kIOPMInflowDisableAssertion) && !CFEqual(names[i], kIOPMChargeInhibitAssertion))
++			continue;
++		if (!cfInt(values[i]))
++			continue;
++
++		CFStringGetCString(names[i], name, sizeof(name), kCFStringEncodingMacRoman);
++		printf("\t'%s':\t", name);
++		for (j = 0; j < np; j++) {
++			if (!isA(lists[j], CFArrayGetTypeID()))
++				continue;
++			for (k = 0; k < CFArrayGetCount(lists[j]); k++) {
++				CFDictionaryRef a = CFArrayGetValueAtIndex(lists[j], k);
++				CFTypeRef type;
++
++				if (!isA(a, CFDictionaryGetTypeID()))
++					continue;
++				type = CFDictionaryGetValue(a, kIOPMAssertionTypeKey);
++				if (type && CFEqual(names[i], type))
++					printf("%d ", cfInt(pids[j]));
++			}
++		}
++		printf("\n");
++		fflush(stdout);
++	}
++
++bail:
++	free(names);
++	free(values);
++	free(pids);
++	free(lists);
++	if (status)
++		CFRelease(status);
++	if (byProcess)
++		CFRelease(byProcess);
++}
++
++static void cfstr(CFTypeRef s, char* buf, size_t len)
++{
++	buf[0] = 0;
++	if (isA(s, CFStringGetTypeID()))
++		CFStringGetCString(s, buf, len, kCFStringEncodingMacRoman);
++}
++
++static void print_in_xml(CFDictionaryRef dict)
++{
++	CFDataRef xml = CFPropertyListCreateData(NULL, dict, kCFPropertyListXMLFormat_v1_0, 0, NULL);
++
++	if (!xml || CFDataGetLength(xml) == 0) {
++		printf("Failed to convert dictionary into xml format.\n");
++	} else {
++		fwrite(CFDataGetBytePtr(xml), 1, CFDataGetLength(xml), stdout);
++	}
++	if (xml)
++		CFRelease(xml);
++}
++
++static void show_power_sources(char** argv)
++{
++	CFTypeRef ps_info = IOPSCopyPowerSourcesByType(kIOPSSourceInternalAndUPS);
++	CFArrayRef list = NULL;
++	CFStringRef ps_name;
++	char strbuf[kMaxLongStringLength];
++	bool xml = argv && argv[0] && strcmp(argv[0], "-xml") == 0;
++	CFIndex count, i;
++
++	if (!ps_info) {
++		printf("No power source info available\n");
++		return;
++	}
++	if (isBatteryPollingStopped())
++		printf("* Battery Polling is Stopped\n");
++
++	ps_name = IOPSGetProvidingPowerSourceType(ps_info);
++	if (!ps_name || !CFStringGetCString(ps_name, strbuf, sizeof(strbuf), kCFStringEncodingUTF8))
++		goto exit;
++	if (!xml)
++		printf("Now drawing from '%s'\n", strbuf);
++
++	list = IOPSCopyPowerSourcesList(ps_info);
++	if (!list)
++		goto exit;
++	count = CFArrayGetCount(list);
++	for (i = 0; i < count; i++) {
++		CFDictionaryRef ps = IOPSGetPowerSourceDescription(ps_info, CFArrayGetValueAtIndex(list, i));
++		CFTypeRef charging, state, remaining, name, charge, capacity, present, health, confidence;
++		CFTypeRef failure, charged, finishing, psid;
++		CFArrayRef failures;
++		char _name[kMaxNameLength], _health[kMaxHealthLength], _confidence[kMaxHealthLength];
++		char _failure[kMaxLongStringLength];
++		int hours = 0, minutes = 0, _charge = 0, fcc = 0, warning;
++		bool show_time_estimate = true;
++
++		if (!ps)
++			break;
++		if (xml) {
++			print_in_xml(ps);
++			continue;
++		}
++
++		charging = CFDictionaryGetValue(ps, CFSTR(kIOPSIsChargingKey));
++		state = CFDictionaryGetValue(ps, CFSTR(kIOPSPowerSourceStateKey));
++		if (isA(state, CFStringGetTypeID()) && CFEqual(state, CFSTR(kIOPSBatteryPowerValue)))
++			remaining = CFDictionaryGetValue(ps, CFSTR(kIOPSTimeToEmptyKey));
++		else
++			remaining = CFDictionaryGetValue(ps, CFSTR(kIOPSTimeToFullChargeKey));
++		name = CFDictionaryGetValue(ps, CFSTR(kIOPSNameKey));
++		charge = CFDictionaryGetValue(ps, CFSTR(kIOPSCurrentCapacityKey));
++		capacity = CFDictionaryGetValue(ps, CFSTR(kIOPSMaxCapacityKey));
++		present = CFDictionaryGetValue(ps, CFSTR(kIOPSIsPresentKey));
++		health = CFDictionaryGetValue(ps, CFSTR(kIOPSBatteryHealthKey));
++		confidence = CFDictionaryGetValue(ps, CFSTR(kIOPSHealthConfidenceKey));
++		failure = CFDictionaryGetValue(ps, CFSTR("Failure"));
++		charged = CFDictionaryGetValue(ps, CFSTR(kIOPSIsChargedKey));
++		finishing = CFDictionaryGetValue(ps, CFSTR(kIOPSIsFinishingChargeKey));
++		psid = CFDictionaryGetValue(ps, CFSTR(kIOPSPowerSourceIDKey));
++		failures = CFDictionaryGetValue(ps, CFSTR(kIOPSBatteryFailureModesKey));
++
++		cfstr(name, _name, sizeof(_name));
++		cfstr(health, _health, sizeof(_health));
++		cfstr(confidence, _confidence, sizeof(_confidence));
++		cfstr(failure, _failure, sizeof(_failure));
++		_charge = cfInt(charge);
++		fcc = cfInt(capacity);
++		if (remaining) {
++			minutes = cfInt(remaining);
++			if (minutes != -1) {
++				hours = minutes / 60;
++				minutes = minutes % 60;
++			}
++		}
++		warning = IOPSGetBatteryWarningLevel();
++
++		printf(" -");
++		if (name)
++			printf("%s ", _name);
++		if (psid)
++			printf("(id=%d)", cfInt(psid));
++		printf("\t");
++		if (charge && fcc)
++			printf("%d%%; ", _charge * 100 / fcc);
++		if (charging) {
++			if (finishing == kCFBooleanTrue) {
++				printf("finishing charge");
++			} else if (charged == kCFBooleanTrue) {
++				printf("charged");
++			} else if (charging == kCFBooleanTrue) {
++				printf("charging");
++			} else if (isA(state, CFStringGetTypeID()) && CFEqual(state, CFSTR(kIOPSACPowerValue))) {
++				printf("AC attached; not charging");
++				show_time_estimate = false;
++			} else {
++				printf("discharging");
++			}
++		}
++		if (show_time_estimate && remaining) {
++			if (minutes != -1)
++				printf("; %d:%d%d remaining", hours, minutes / 10, minutes % 10);
++			else
++				printf("; (no estimate)");
++		}
++		if (health && confidence && !CFEqual(CFSTR("Good"), health))
++			printf(" (%s/%s)", _health, _confidence);
++		if (failure)
++			printf("\n\tfailure: \"%s\"", _failure);
++		if (isA(failures, CFArrayGetTypeID())) {
++			CFIndex m, fc = CFArrayGetCount(failures);
++
++			printf("\n\tDetailed failures:");
++			for (m = 0; m < fc; m++) {
++				CFTypeRef pf = CFArrayGetValueAtIndex(failures, m);
++				if (pf) {
++					cfstr(pf, strbuf, sizeof(strbuf));
++					printf(" \"%s\"", strbuf);
++				}
++				if (m != fc - 1)
++					printf(",");
++			}
++		}
++		if (present == kCFBooleanTrue)
++			printf(" present: true");
++		printf("\n");
++		fflush(stdout);
++
++		if (warning == kIOPSLowBatteryWarningEarly)
++			printf("\tBattery Warning: Early\n");
++		else if (warning == kIOPSLowBatteryWarningFinal)
++			printf("\tBattery Warning: Final\n");
++	}
++
++	show_active_assertions();
++
++exit:
++	CFRelease(ps_info);
++	if (list)
++		CFRelease(list);
++}
++
++/* ----------------------------------------------------------- assertions */
++
++static void show_assertions_system_aggregates(void)
++{
++	CFDictionaryRef status = NULL;
++	CFIndex count, i;
++	const void** names = NULL;
++	const void** values = NULL;
++	/* Rarely used: shown only when set. */
++	const CFStringRef only_if_set[] = {
++		kIOPMAssertionTypeNeedsCPU, kIOPMAssertionTypeDisableInflow,
++		kIOPMAssertionTypeInhibitCharging, kIOPMAssertionTypeDisableLowBatteryWarnings,
++		kIOPMAssertInternalPreventSleep, kIOPMAssertInternalPreventDisplaySleep,
++		kIOPMAssertDisplayWake, kIOPMAssertPreventDiskIdle,
++		kIOPMAssertInteractivePushServiceTask, kIOPMAssertionTypeDisableRealPowerSources_Debug,
++	};
++	/* Never shown. */
++	const CFStringRef hidden[] = {
++		kIOPMAssertionTypeEnableIdleSleep, kIOPMAssertAwakeReservePower,
++		kIOPMAssertionTypeSystemIsActive,
++	};
++
++	if (IOPMCopyAssertionsStatus(&status) != kIOReturnSuccess || !status) {
++		printf("No assertions.\n");
++		return;
++	}
++	count = CFDictionaryGetCount(status);
++	if (!count)
++		goto bail;
++	names = malloc(sizeof(void*) * count);
++	values = malloc(sizeof(void*) * count);
++	if (!names || !values)
++		goto bail;
++	CFDictionaryGetKeysAndValues(status, names, values);
++
++	printf("Assertion status system-wide:\n");
++	for (i = 0; i < count; i++) {
++		char name[50];
++		int val = cfInt(values[i]);
++		bool skip = false;
++		size_t k;
++
++		if (!isA(names[i], CFStringGetTypeID()))
++			continue;
++		for (k = 0; k < sizeof(only_if_set) / sizeof(only_if_set[0]); k++) {
++			if (CFStringCompare(names[i], only_if_set[k], 0) == kCFCompareEqualTo && val == 0)
++				skip = true;
++		}
++		for (k = 0; k < sizeof(hidden) / sizeof(hidden[0]); k++) {
++			if (CFStringCompare(names[i], hidden[k], 0) == kCFCompareEqualTo)
++				skip = true;
++		}
++		if (skip)
++			continue;
++
++		CFStringGetCString(names[i], name, sizeof(name), kCFStringEncodingMacRoman);
++		printf("   %-30s %d\n", name, val);
++	}
++
++bail:
++	free(names);
++	free(values);
++	CFRelease(status);
++}
++
++static void show_assertions_individually(CFDictionaryRef info)
++{
++	CFIndex count = CFDictionaryGetCount(info), i, j;
++	const void** pids = malloc(sizeof(void*) * (count ? count : 1));
++	const void** lists = malloc(sizeof(void*) * (count ? count : 1));
++
++	printf("Listed by owning process:\n");
++	if (!pids || !lists)
++		goto exit;
++	CFDictionaryGetKeysAndValues(info, pids, lists);
++
++	for (i = 0; i < count; i++) {
++		int pid = cfInt(pids[i]);
++
++		if (!isA(lists[i], CFArrayGetTypeID()))
++			continue;
++		for (j = 0; j < CFArrayGetCount(lists[i]); j++) {
++			CFDictionaryRef a = CFArrayGetValueAtIndex(lists[i], j);
++			CFTypeRef v, name, created, reason, bundlePath, limits, timeLeftCF, backtrace;
++			char type[400], buf[300], age[40] = "", pname[100] = "";
++			char* aname = NULL;
++			uint64_t uid = 0;
++			bool suspended;
++
++			if (!a)
++				goto exit;
++			if (!isA(a, CFDictionaryGetTypeID()))
++				continue;
++
++			v = CFDictionaryGetValue(a, kIOPMAssertionTypeKey);
++			if (v)
++				cfstr(v, type, sizeof(type));
++			else
++				snprintf(type, sizeof(type), "Missing AssertType property");
++
++			name = CFDictionaryGetValue(a, kIOPMAssertionNameKey);
++			if (isA(name, CFStringGetTypeID())) {
++				CFIndex len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(name), kCFStringEncodingMacRoman) + 1;
++				aname = malloc(len);
++				if (aname)
++					cfstr(name, aname, len);
++			}
++
++			v = CFDictionaryGetValue(a, kIOPMAssertionGlobalUniqueIDKey);
++			if (isA(v, CFNumberGetTypeID()))
++				CFNumberGetValue(v, kCFNumberSInt64Type, &uid);
++
++			created = CFDictionaryGetValue(a, kIOPMAssertionCreateDateKey);
++			if (isA(created, CFDateGetTypeID())) {
++				int since = (int)(CFAbsoluteTimeGetCurrent() - CFDateGetAbsoluteTime(created));
++				snprintf(age, sizeof(age), "%02d:%02d:%02d ", since / 3600, (since / 60) % 60, since % 60);
++			}
++
++			v = CFDictionaryGetValue(a, kIOPMAssertionProcessNameKey);
++			if (isA(v, CFStringGetTypeID()))
++				CFStringGetCString(v, pname, sizeof(pname), kCFStringEncodingUTF8);
++			else
++				proc_name(pid, pname, sizeof(pname));
++
++			suspended = CFDictionaryGetValue(a, kIOPMAssertionIsStateSuspendedKey) == kCFBooleanTrue;
++
++			printf("   pid %d(%s): [0x%016llx] %s%s named: \"%s\" %s %s\n",
++				pid, pname, (unsigned long long)uid, age, type,
++				name ? (aname ? aname : "") : "(error - no name)",
++				CFDictionaryGetValue(a, kIOPMAssertionTimedOutDateKey) ? "(timed out)" : "",
++				suspended ? "(Suspended)" : "");
++
++			v = CFDictionaryGetValue(a, kIOPMAssertionDetailsKey);
++			if (v) {
++				cfstr(v, buf, sizeof(buf));
++				printf("\tDetails: %s\n", buf);
++			}
++
++			v = CFDictionaryGetValue(a, kIOPMAssertionOnBehalfOfPID);
++			if (isA(v, CFNumberGetTypeID())) {
++				CFTypeRef why = CFDictionaryGetValue(a, kIOPMAssertionOnBehalfOfPIDReason);
++
++				printf("\tCreated for PID: %d. ", cfInt(v));
++				if (isA(why, CFStringGetTypeID())) {
++					char reasonBuf[128];
++					cfstr(why, reasonBuf, sizeof(reasonBuf));
++					printf("Description: %s", reasonBuf);
++				}
++				printf("\n");
++			}
++
++			v = CFDictionaryGetValue(a, kIOPMAssertionResourcesUsed);
++			if (isA(v, CFArrayGetTypeID())) {
++				CFIndex r, rc = CFArrayGetCount(v);
++				if (rc)
++					printf("\tResources: ");
++				for (r = 0; r < rc; r++) {
++					CFTypeRef res = CFArrayGetValueAtIndex(v, r);
++					if (isA(res, CFStringGetTypeID())) {
++						char resBuf[256];
++						cfstr(res, resBuf, sizeof(resBuf));
++						printf("%s ", resBuf);
++					}
++				}
++				printf("\n");
++			}
++
++			reason = CFDictionaryGetValue(a, kIOPMAssertionHumanReadableReasonKey);
++			bundlePath = CFDictionaryGetValue(a, kIOPMAssertionLocalizationBundlePathKey);
++			if (isA(reason, CFStringGetTypeID()) && isA(bundlePath, CFStringGetTypeID())) {
++				CFURLRef url = CFURLCreateWithFileSystemPath(NULL, bundlePath, kCFURLPOSIXPathStyle, true);
++				CFBundleRef bundle = NULL;
++
++				if (url) {
++					bundle = CFBundleCreate(NULL, url);
++					CFRelease(url);
++				}
++				if (bundle) {
++					CFStringRef loc = CFBundleCopyLocalizedString(bundle, reason, NULL, NULL);
++					if (loc) {
++						if (CFStringGetCString(loc, buf, sizeof(buf), kCFStringEncodingUTF8))
++							printf("\tLocalized=%s\n", buf);
++						CFRelease(loc);
++					}
++					CFRelease(bundle);
++				}
++			}
++
++			limits = CFDictionaryGetValue(a, kIOPMAssertionAppliesToLimitedPowerKey);
++			if (isA(limits, CFBooleanGetTypeID())) {
++				if (CFBooleanGetValue(limits))
++					printf("\tAssertion applied on Battery power also\n");
++				else
++					printf("\tAssertion applied on AC  power only\n");
++			}
++
++			timeLeftCF = CFDictionaryGetValue(a, kIOPMAssertionTimeoutTimeLeftKey);
++			if (!suspended && timeLeftCF) {
++				int timeout = cfInt(timeLeftCF);
++				CFTypeRef updated = CFDictionaryGetValue(a, kIOPMAssertionTimeoutUpdateTimeKey);
++
++				if (timeout && isA(updated, CFDateGetTypeID())) {
++					CFTimeInterval left = CFDateGetAbsoluteTime(updated) + timeout - CFAbsoluteTimeGetCurrent();
++					if (left > 0) {
++						CFTypeRef action = CFDictionaryGetValue(a, kIOPMAssertionTimeoutActionKey);
++						char actionBuf[55] = "";
++
++						if (isA(action, CFStringGetTypeID()))
++							CFStringGetCString(action, actionBuf, sizeof(actionBuf), kCFStringEncodingUTF8);
++						printf("\tTimeout will fire in %.0f secs Action=%s\n",
++							left, action ? actionBuf : "<unknown action>");
++					}
++				}
++			}
++
++			backtrace = CFDictionaryGetValue(a, kIOPMAssertionCreatorBacktrace);
++			if (isA(backtrace, CFArrayGetTypeID())) {
++				CFIndex f;
++				for (f = 0; f < CFArrayGetCount(backtrace); f++) {
++					char frame[200];
++					cfstr(CFArrayGetValueAtIndex(backtrace, f), frame, sizeof(frame));
++					printf("%s \n", frame);
++				}
++			}
++
++			free(aname);
++		}
++	}
++
++exit:
++	free(pids);
++	free(lists);
++}
++
++static void print_descriptive_kernel_assertions(uint32_t v)
++{
++	static const struct { uint32_t bit; const char* name; } bits[] = {
++		{ kIOPMDriverAssertionCPUBit, "CPU" },
++		{ kIOPMDriverAssertionUSBExternalDeviceBit, "USB" },
++		{ kIOPMDriverAssertionBluetoothHIDDevicePairedBit, "BT-HID" },
++		{ kIOPMDriverAssertionExternalMediaMountedBit, "MEDIA" },
++		{ kIOPMDriverAssertionReservedBit5, "THNDR" },
++		{ kIOPMDriverAssertionPreventDisplaySleepBit, "DSPLY" },
++		{ kIOPMDriverAssertionReservedBit7, "STORAGE" },
++		{ kIOPMDriverAssertionMagicPacketWakeEnabledBit, "MAGICWAKE" },
++	};
++	bool first = true;
++	size_t i;
++
++	if (v)
++		printf("=");
++	for (i = 0; i < sizeof(bits) / sizeof(bits[0]); i++) {
++		if (!(v & bits[i].bit))
++			continue;
++		printf("%s%s", first ? "" : ",", bits[i].name);
++		first = false;
++	}
++}
++
++static bool cfU64(CFTypeRef n, uint64_t* out)
++{
++	return isA(n, CFNumberGetTypeID()) && CFNumberGetValue(n, kCFNumberSInt64Type, out);
++}
++
++static void show_assertions_in_kernel(void)
++{
++	io_registry_entry_t rd = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceNameMatching("IOPMrootDomain"));
++	CFMutableDictionaryRef props = NULL;
++	CFArrayRef detailed = NULL;
++	int sum = 0;
++	CFIndex count, i;
++
++	if (rd) {
++		IORegistryEntryCreateCFProperties(rd, &props, NULL, 0);
++		IOObjectRelease(rd);
++	}
++	if (props) {
++		sum = cfInt(CFDictionaryGetValue(props, CFSTR(kIOPMAssertionsDriverKey)));
++		detailed = CFDictionaryGetValue(props, CFSTR(kIOPMAssertionsDriverDetailedKey));
++	}
++	if (sum == 0) {
++		printf("No kernel assertions.\n");
++		goto exit;
++	}
++
++	printf("Kernel Assertions: 0x%x", sum);
++	print_descriptive_kernel_assertions(sum);
++	printf("\n");
++
++	if (!isA(detailed, CFArrayGetTypeID()) || !(count = CFArrayGetCount(detailed))) {
++		printf("   None");
++		goto exit;
++	}
++	for (i = 0; i < count; i++) {
++		CFDictionaryRef d = CFArrayGetValueAtIndex(detailed, i);
++		CFTypeRef owner, asserted;
++		uint64_t v64 = 0;
++		uint32_t level;
++		CFAbsoluteTime created = 0, modified = 0;
++
++		if (!isA(d, CFDictionaryGetTypeID()))
++			continue;
++		level = cfInt(CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionLevelKey)));
++		if (level == kIOPMAssertionLevelOff)
++			continue;
++		if (cfU64(CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionModifiedTimeKey)), &v64) && v64)
++			modified = absoluteTimeFromPMEventTimeStamp(v64);
++		if (cfU64(CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionCreatedTimeKey)), &v64) && v64)
++			created = absoluteTimeFromPMEventTimeStamp(v64);
++
++		if (cfU64(CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionIDKey)), &v64))
++			printf("   id=%ld ", (long)v64);
++		if (cfU64(CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionOwnerServiceKey)), &v64))
++			printf("by [0x%016lx]", (unsigned long)v64);
++		asserted = CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionAssertedKey));
++		if (isA(asserted, CFNumberGetTypeID())) {
++			uint32_t bits = cfInt(asserted);
++			printf(" level=%d 0x%x", level, bits);
++			print_descriptive_kernel_assertions(bits);
++		}
++		if (created) {
++			printf(" creat=");
++			print_short_date(created);
++		}
++		if (modified) {
++			printf(" mod=");
++			print_short_date(modified);
++		}
++		owner = CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionOwnerStringKey));
++		if (isA(owner, CFStringGetTypeID())) {
++			char ownerBuf[100];
++			if (CFStringGetCString(owner, ownerBuf, sizeof(ownerBuf), kCFStringEncodingUTF8))
++				printf("description=%s ", ownerBuf);
++		}
++		if (cfU64(CFDictionaryGetValue(d, CFSTR(kIOPMDriverAssertionRegistryEntryIDKey)), &v64)) {
++			io_service_t match = IOServiceGetMatchingService(MACH_PORT_NULL, IORegistryEntryIDMatching(v64));
++			if (match) {
++				io_name_t svcName;
++				if (IORegistryEntryGetName(match, svcName) == KERN_SUCCESS)
++					printf("owner=%s", svcName);
++				IOObjectRelease(match);
++			}
++		}
++		printf("\n");
++	}
++
++exit:
++	if (props)
++		CFRelease(props);
++}
++
++static void show_sleep_preventers(int which)
++{
++	CFArrayRef preventers = NULL;
++	char strbuf[125];
++	size_t len = 0;
++	CFIndex count, i;
++
++	if (IOPMCopySleepPreventersList(which, &preventers) != kIOReturnSuccess
++			|| !isA(preventers, CFArrayGetTypeID()))
++		goto exit;
++	count = CFArrayGetCount(preventers);
++	if (!count)
++		goto exit;
++
++	snprintf(strbuf, sizeof(strbuf), "%s sleep preventers: ",
++		which == kIOPMIdleSleepPreventers ? "Idle" : "System");
++	for (i = 0; i < count; i++) {
++		char name[32];
++
++		cfstr(CFArrayGetValueAtIndex(preventers, i), name, sizeof(name));
++		if (i)
++			strlcat(strbuf, ", ", sizeof(strbuf));
++		len = strlcat(strbuf, name, sizeof(strbuf));
++	}
++	if (len >= sizeof(strbuf)) {
++		/* Truncated: end with "..." */
++		memcpy(&strbuf[sizeof(strbuf) - 4], "...", 4);
++	}
++	printf("%s\n", strbuf);
++exit:
++	if (preventers)
++		CFRelease(preventers);
++}
++
++static void show_assertions(char** argv)
++{
++	CFDictionaryRef info = NULL;
++
++	print_pretty_date(CFAbsoluteTimeGetCurrent(), true);
++	show_assertions_system_aggregates();
++
++	if (IOPMCopyAssertionsByProcess(&info) == kIOReturnSuccess && isA(info, CFDictionaryGetTypeID()))
++		show_assertions_individually(info);
++	if (info) {
++		CFRelease(info);
++		info = NULL;
++	}
++	show_assertions_in_kernel();
++	show_sleep_preventers(kIOPMIdleSleepPreventers);
++	show_sleep_preventers(kIOPMSystemSleepPreventers);
++
++	if (argv && argv[0] && strcmp(argv[0], "--inactives") == 0) {
++		if (IOPMCopyInactiveAssertionsByProcess(&info) == kIOReturnSuccess
++				&& isA(info, CFDictionaryGetTypeID())) {
++			printf("Inactive assertions- ");
++			show_assertions_individually(info);
++		}
++		if (info)
++			CFRelease(info);
++	}
++}
++
++/* ------------------------------------------------------------------ main */
++
++static const char* canonical_getter(const char* arg)
++{
++	if (!arg || !*arg)
++		return "live";
++	if (strcmp(arg, "disk") == 0)
++		return "custom";
++	if (strcmp(arg, "batt") == 0)
++		return "ps";
++	return arg;
++}
++
++static int run_getter(char** argv)
++{
++	const char* what = canonical_getter(argv[0]);
++	char** rest = argv[0] ? &argv[1] : argv;
++
++	if (strcmp(what, "live") == 0) {
++		show_system_power_settings();
++		show_live_pm_settings();
++	} else if (strcmp(what, "custom") == 0) {
++		show_custom_pm_settings();
++	} else if (strcmp(what, "cap") == 0) {
++		show_supported_pm_features();
++	} else if (strcmp(what, "ps") == 0) {
++		show_power_sources(rest);
++	} else if (strcmp(what, "assertions") == 0) {
++		show_assertions(rest);
++	} else {
++		printf("Error: unhandled argument %s\n", argv[0]);
++		usage();
++		return 1;
++	}
++	return 0;
++}
++
++int main(int argc, char** argv)
++{
++	static const char* const commands[] = {
++		"touch", "noidle", "sleepnow", "displaysleepnow", "debugTrig",
++		"resetdisplayambientparams", "rdap",
++	};
++	size_t c;
++	int i;
++
++	if (argc == 1) {
++		usage();
++		return 1;
++	}
++
++	for (c = 0; c < sizeof(commands) / sizeof(commands[0]); c++) {
++		if (strcmp(argv[1], commands[c]) == 0) {
++			printf("Error: this command isn't supported on this platform.\n");
++			return EX_UNAVAILABLE;
++		}
++	}
++
++	/* Apple's pmset stops with "internal error!" when the energy preferences
++	 * cannot be loaded. Darling has no powerd to provide them, so the getters
++	 * below run regardless and print only what IOKit returns. */
++
++	for (i = 1; i < argc; i++) {
++		char* p;
++
++		for (p = argv[i]; *p; p++)
++			*p = tolower((unsigned char)*p);
++
++		if (argv[i][0] == '-' && argv[i][1] != '1') {
++			switch (argv[i][1]) {
++			case 'a':
++			case 'b':
++			case 'c':
++			case 'u':
++				continue;
++			case 'g':
++				if (argv[i][2] != '\0')
++					break;
++				return run_getter(&argv[i + 1]);
++			default:
++				break;
++			}
++			usage();
++			return 1;
++		}
++
++		/* Settings, schedules and repeating events: read-only here. */
++		if (getuid() != 0 && geteuid() != 0)
++			printf("\'%s\' must be run as root...\n", argv[0]);
++		else
++			printf("\'%s\' failed to save energy preferences(error:0x%x)\n", argv[0], kIOReturnUnsupported);
++		return 1;
++	}
++	return 0;
++}
+diff --git a/src/tools/scutil.c b/src/tools/scutil.c
+new file mode 100644
+index 00000000..15c59319
+--- /dev/null
++++ b/src/tools/scutil.c
+@@ -0,0 +1,425 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2026 Darling developers
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++ * scutil's read-only queries: --get ComputerName|LocalHostName|HostName,
++ * --dns and --proxy, answered from the same SystemConfiguration calls and in
++ * the same format as configd's scutil. Darling has no configd daemon, so the
++ * interactive dynamic-store and preference commands are not offered.
++ */
++
++#include <CoreFoundation/CoreFoundation.h>
++#include <SystemConfiguration/SystemConfiguration.h>
++#include <arpa/inet.h>
++#include <dnsinfo.h>
++#include <net/if.h>
++#include <netinet/in.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <sysexits.h>
++
++static void
++print_cfstring(FILE *out, CFStringRef str)
++{
++	CFIndex length, size;
++	char *buffer;
++
++	if (str == NULL) {
++		return;
++	}
++	length = CFStringGetLength(str);
++	size = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1;
++	buffer = malloc((size_t)size);
++	if (buffer == NULL) {
++		return;
++	}
++	if (CFStringGetCString(str, buffer, size, kCFStringEncodingUTF8)) {
++		fputs(buffer, out);
++	}
++	free(buffer);
++}
++
++/* SCPrint(TRUE, out, format, ...): CF format with %@, written as UTF-8. */
++static void
++sc_print(FILE *out, CFStringRef format, ...)
++{
++	CFStringRef str;
++	va_list ap;
++
++	va_start(ap, format);
++	str = CFStringCreateWithFormatAndArguments(NULL, NULL, format, ap);
++	va_end(ap);
++	print_cfstring(out, str);
++	if (str != NULL) {
++		CFRelease(str);
++	}
++}
++
++static CFComparisonResult
++compare_strings(const void *a, const void *b, void *context)
++{
++	(void)context;
++	return CFStringCompare((CFStringRef)a, (CFStringRef)b, 0);
++}
++
++static CFComparisonResult
++compare_numbers(const void *a, const void *b, void *context)
++{
++	return CFNumberCompare((CFNumberRef)a, (CFNumberRef)b, context);
++}
++
++/* configd's _SCCopyDescription: "<dictionary> {", one "key : value" per line
++ * with keys sorted, two more spaces per nesting level, then "}". */
++static void
++describe(CFMutableStringRef out, CFTypeRef cf, CFStringRef prefix1, CFStringRef prefix2)
++{
++	CFTypeID type = CFGetTypeID(cf);
++
++	if (type == CFStringGetTypeID()) {
++		CFStringAppendFormat(out, NULL, CFSTR("%@%@"), prefix1, cf);
++	} else if (type == CFBooleanGetTypeID()) {
++		CFStringAppendFormat(out, NULL, CFSTR("%@%s"), prefix1, CFBooleanGetValue(cf) ? "TRUE" : "FALSE");
++	} else if (type == CFNumberGetTypeID()) {
++		CFStringAppendFormat(out, NULL, CFSTR("%@%@"), prefix1, cf);
++	} else if (type == CFDataGetTypeID()) {
++		const UInt8 *bytes = CFDataGetBytePtr(cf);
++		CFIndex i, length = CFDataGetLength(cf);
++
++		CFStringAppendFormat(out, NULL, CFSTR("%@<data> 0x"), prefix1);
++		for (i = 0; i < length; i++) {
++			CFStringAppendFormat(out, NULL, CFSTR("%02x"), bytes[i]);
++		}
++	} else if (type == CFArrayGetTypeID()) {
++		CFIndex i, count = CFArrayGetCount(cf);
++
++		CFStringAppendFormat(out, NULL, CFSTR("%@<array> {"), prefix1);
++		for (i = 0; i < count; i++) {
++			CFStringRef p1 = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@  %ld : "), prefix2, (long)i);
++			CFStringRef p2 = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@  "), prefix2);
++
++			CFStringAppend(out, CFSTR("\n"));
++			describe(out, CFArrayGetValueAtIndex(cf, i), p1, p2);
++			CFRelease(p1);
++			CFRelease(p2);
++		}
++		CFStringAppendFormat(out, NULL, CFSTR("\n%@}"), prefix2);
++	} else if (type == CFDictionaryGetTypeID()) {
++		CFIndex i, count = CFDictionaryGetCount(cf);
++		const void **keys = calloc(count > 0 ? (size_t)count : 1, sizeof(*keys));
++		CFMutableArrayRef sorted = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
++
++		CFStringAppendFormat(out, NULL, CFSTR("%@<dictionary> {"), prefix1);
++		if (keys != NULL && count > 0) {
++			CFDictionaryGetKeysAndValues(cf, keys, NULL);
++			for (i = 0; i < count; i++) {
++				CFArrayAppendValue(sorted, keys[i]);
++			}
++			if (CFGetTypeID(keys[0]) == CFStringGetTypeID()) {
++				CFArraySortValues(sorted, CFRangeMake(0, count), compare_strings, NULL);
++			} else if (CFGetTypeID(keys[0]) == CFNumberGetTypeID()) {
++				CFArraySortValues(sorted, CFRangeMake(0, count), compare_numbers, NULL);
++			}
++			for (i = 0; i < count; i++) {
++				CFTypeRef key = CFArrayGetValueAtIndex(sorted, i);
++				CFMutableStringRef kstr = CFStringCreateMutable(NULL, 0);
++				CFStringRef p1, p2;
++
++				describe(kstr, key, CFSTR(""), CFSTR(""));
++				p1 = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@  %@ : "), prefix2, kstr);
++				p2 = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@  "), prefix2);
++				CFStringAppend(out, CFSTR("\n"));
++				describe(out, CFDictionaryGetValue(cf, key), p1, p2);
++				CFRelease(p1);
++				CFRelease(p2);
++				CFRelease(kstr);
++			}
++		}
++		CFStringAppendFormat(out, NULL, CFSTR("\n%@}"), prefix2);
++		CFRelease(sorted);
++		free(keys);
++	} else {
++		CFStringAppendFormat(out, NULL, CFSTR("%@%@"), prefix1, cf);
++	}
++}
++
++static void
++usage(const char *command)
++{
++	fprintf(stderr, "usage: %s\n", command);
++	fprintf(stderr, "\tinteractive access to the dynamic store.\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --prefs [preference-file]\n", command);
++	fprintf(stderr, "\tinteractive access to the [raw] stored preferences.\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s [-W] -r nodename\n", command);
++	fprintf(stderr, "   or: %s [-W] -r address\n", command);
++	fprintf(stderr, "   or: %s [-W] -r local-address remote-address\n", command);
++	fprintf(stderr, "\tcheck reachability of node, address, or address pair (-W to \"watch\").\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s -w dynamic-store-key [ -t timeout ]\n", command);
++	fprintf(stderr, "\t-w\twait for presense of dynamic store key\n");
++	fprintf(stderr, "\t-t\ttime to wait for key\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --get pref\n", command);
++	fprintf(stderr, "   or: %s --set pref [newval]\n", command);
++	fprintf(stderr, "   or: %s --get filename path key  \n", command);
++	fprintf(stderr, "\tpref\tdisplay (or set) the specified preference.  Valid preferences\n");
++	fprintf(stderr, "\t\tinclude:\n");
++	fprintf(stderr, "\t\t\tComputerName, LocalHostName, HostName\n");
++	fprintf(stderr, "\tnewval\tNew preference value to be set.  If not specified,\n");
++	fprintf(stderr, "\t\tthe new value will be read from standard input.\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --dns\n", command);
++	fprintf(stderr, "\tshow DNS configuration.\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --proxy\n", command);
++	fprintf(stderr, "\tshow \"proxy\" configuration.\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --nwi\n", command);
++	fprintf(stderr, "\tshow network information\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --nc\n", command);
++	fprintf(stderr, "\tshow VPN network configuration information. Use --nc help for full command list\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --allow-new-interfaces [off|on]\n", command);
++	fprintf(stderr, "\tmanage new interface creation with screen locked.\n");
++	fprintf(stderr, "\n");
++	fprintf(stderr, "   or: %s --error err#\n", command);
++	fprintf(stderr, "\tdisplay a descriptive message for the given error code\n");
++	exit(EX_USAGE);
++}
++
++static int
++get_pref(const char *pref)
++{
++	CFStringRef name = NULL;
++
++	if (strcmp(pref, "ComputerName") == 0) {
++		name = SCDynamicStoreCopyComputerName(NULL, NULL);
++	} else if (strcmp(pref, "LocalHostName") == 0) {
++		name = SCDynamicStoreCopyLocalHostName(NULL);
++	}
++	/* HostName is only set when someone sets it (scutil --set HostName);
++	 * a stock Mac reports it as not set, and so does Darling. */
++
++	if (name == NULL || CFStringGetLength(name) == 0) {
++		if (name != NULL) {
++			CFRelease(name);
++		}
++		fprintf(stderr, "%s: not set\n", pref);
++		return 1;
++	}
++	sc_print(stdout, CFSTR("%@\n"), name);
++	CFRelease(name);
++	return 0;
++}
++
++static void
++print_sockaddr(char *buffer, size_t size, const struct sockaddr *address)
++{
++	buffer[0] = '\0';
++	if (address == NULL) {
++		return;
++	}
++	if (address->sa_family == AF_INET) {
++		inet_ntop(AF_INET, &((const struct sockaddr_in *)address)->sin_addr, buffer, (socklen_t)size);
++	} else if (address->sa_family == AF_INET6) {
++		const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)address;
++		char ifname[IF_NAMESIZE];
++
++		inet_ntop(AF_INET6, &sin6->sin6_addr, buffer, (socklen_t)size);
++		if (sin6->sin6_scope_id != 0 && if_indextoname(sin6->sin6_scope_id, ifname) != NULL) {
++			strlcat(buffer, "%", size);
++			strlcat(buffer, ifname, size);
++		}
++	} else {
++		snprintf(buffer, size, "family %d", address->sa_family);
++	}
++}
++
++/* SCNetworkReachability's flag string, as scutil --dns prints it. */
++static void
++print_reach(uint32_t flags)
++{
++	static const struct { uint32_t bit; const char *label; } names[] = {
++		{ kSCNetworkReachabilityFlagsReachable, "Reachable" },
++		{ kSCNetworkReachabilityFlagsTransientConnection, "Transient Connection" },
++		{ kSCNetworkReachabilityFlagsConnectionRequired, "Connection Required" },
++		{ kSCNetworkReachabilityFlagsConnectionOnTraffic, "Automatic Connection On Traffic" },
++		{ kSCNetworkReachabilityFlagsConnectionOnDemand, "Automatic Connection On Demand" },
++		{ kSCNetworkReachabilityFlagsInterventionRequired, "Intervention Required" },
++		{ kSCNetworkReachabilityFlagsIsLocalAddress, "Local Address" },
++		{ kSCNetworkReachabilityFlagsIsDirect, "Directly Reachable Address" },
++	};
++	uint32_t remaining = flags;
++	const char *sep = "";
++	size_t i;
++
++	printf("  reach    : 0x%08x (", flags);
++	if (flags == 0) {
++		printf("Not Reachable");
++	}
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		if (remaining & names[i].bit) {
++			remaining &= ~names[i].bit;
++			printf("%s%s", sep, names[i].label);
++			sep = ",";
++		}
++	}
++	if (remaining != 0) {
++		printf("%s0x%08x", sep, remaining);
++	}
++	printf(")\n");
++}
++
++/* configd's _dns_resolver_log, for the fields Darling's dnsinfo fills. */
++static void
++print_resolver(dns_resolver_t *resolver, int index)
++{
++	char buffer[128];
++	uint32_t flags;
++	int i;
++
++	printf("\nresolver #%d\n", index);
++	if (resolver->domain != NULL) {
++		printf("  domain   : %s\n", resolver->domain);
++	}
++	for (i = 0; i < resolver->n_search; i++) {
++		printf("  search domain[%d] : %s\n", i, resolver->search[i]);
++	}
++	for (i = 0; i < resolver->n_nameserver; i++) {
++		print_sockaddr(buffer, sizeof(buffer), resolver->nameserver[i]);
++		printf("  nameserver[%d] : %s\n", i, buffer);
++	}
++	if (resolver->options != NULL) {
++		printf("  options  : %s\n", resolver->options);
++	}
++	if (resolver->port != 0) {
++		printf("  port     : %hd\n", resolver->port);
++	}
++	if (resolver->timeout != 0) {
++		printf("  timeout  : %d\n", resolver->timeout);
++	}
++	if (resolver->if_index != 0) {
++		const char *if_name = if_indextoname(resolver->if_index, buffer);
++		printf("  if_index : %d (%s)\n", resolver->if_index, if_name != NULL ? if_name : "?");
++	}
++
++	flags = resolver->flags;
++	printf("  flags    : ");
++	if (flags != 0) {
++		const char *sep = "";
++#define FLAG(bit, label) \
++		if (flags & (bit)) { flags &= ~(uint32_t)(bit); printf("%s%s", sep, label); sep = ", "; }
++		FLAG(DNS_RESOLVER_FLAGS_SCOPED, "Scoped");
++		FLAG(DNS_RESOLVER_FLAGS_SERVICE_SPECIFIC, "Service-specific");
++		FLAG(DNS_RESOLVER_FLAGS_SUPPLEMENTAL, "Supplemental");
++		FLAG(DNS_RESOLVER_FLAGS_REQUEST_A_RECORDS, "Request A records");
++		FLAG(DNS_RESOLVER_FLAGS_REQUEST_AAAA_RECORDS, "Request AAAA records");
++#undef FLAG
++		if (flags != 0) {
++			printf("%s0x%08x", sep, flags);
++		}
++	}
++	printf("\n");
++
++	print_reach(resolver->reach_flags);
++	if (resolver->search_order != 0) {
++		printf("  order    : %d\n", (int)resolver->search_order);
++	}
++}
++
++static int
++show_dns(void)
++{
++	dns_config_t *config = dns_configuration_copy();
++	int i;
++
++	if (config == NULL) {
++		printf("No DNS configuration available\n");
++		return 1;
++	}
++
++	printf("DNS configuration\n");
++	for (i = 0; i < config->n_resolver; i++) {
++		print_resolver(config->resolver[i], i + 1);
++	}
++	if (config->n_scoped_resolver > 0 && config->scoped_resolver != NULL) {
++		printf("\nDNS configuration (for scoped queries)\n");
++		for (i = 0; i < config->n_scoped_resolver; i++) {
++			print_resolver(config->scoped_resolver[i], i + 1);
++		}
++	}
++	if (config->n_service_specific_resolver > 0 && config->service_specific_resolver != NULL) {
++		printf("\nDNS configuration (for service-specific queries)\n");
++		for (i = 0; i < config->n_service_specific_resolver; i++) {
++			print_resolver(config->service_specific_resolver[i], i + 1);
++		}
++	}
++	dns_configuration_free(config);
++	return 0;
++}
++
++static int
++show_proxy(void)
++{
++	CFDictionaryRef proxies = SCDynamicStoreCopyProxies(NULL);
++	CFMutableStringRef str;
++
++	if (proxies == NULL) {
++		fprintf(stderr, "No proxy configuration available\n");
++		return 1;
++	}
++	str = CFStringCreateMutable(NULL, 0);
++	describe(str, proxies, CFSTR(""), CFSTR(""));
++	sc_print(stdout, CFSTR("%@\n"), str);
++	CFRelease(str);
++	CFRelease(proxies);
++	return 0;
++}
++
++int
++main(int argc, char **argv)
++{
++	const char *prog = argv[0];
++
++	if (argc == 3 && strcmp(argv[1], "--get") == 0) {
++		if (strcmp(argv[2], "ComputerName") != 0 && strcmp(argv[2], "LocalHostName") != 0 &&
++		    strcmp(argv[2], "HostName") != 0) {
++			usage(prog);
++		}
++		return get_pref(argv[2]);
++	}
++	if (argc == 2 && strcmp(argv[1], "--dns") == 0) {
++		return show_dns();
++	}
++	if (argc == 2 && strcmp(argv[1], "--proxy") == 0) {
++		return show_proxy();
++	}
++	if (argc >= 2 && (strcmp(argv[1], "--set") == 0 || strcmp(argv[1], "--prefs") == 0 ||
++	    strcmp(argv[1], "-r") == 0 || strcmp(argv[1], "-w") == 0)) {
++		fprintf(stderr, "%s %s: not supported: Darling has no configuration daemon\n", prog, argv[1]);
++		return 1;
++	}
++	usage(prog);
++	return EX_USAGE;
++}

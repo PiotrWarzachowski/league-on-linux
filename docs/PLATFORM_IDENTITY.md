@@ -401,6 +401,25 @@ no devices, volumes or data.
   `/Volumes/SystemRoot`, not the container and host mounts stacked below them,
   and converts mount flags to their `MNT_*` meaning, which also corrects
   `statfs`/`fstatfs` flags.
+- Command-line tools at their macOS 15.5 paths: `/usr/bin/pgrep` and
+  `/usr/bin/pkill` are adv_cmds' pkill, which Darling did not build because
+  its libsysmon was a stub; libsysmon now answers process requests from the
+  `KERN_PROC_ALL` and `KERN_PROCARGS2` sysctls. `/usr/bin/caffeinate` is
+  Apple's PowerManagement caffeinate and takes its power assertions through
+  iokitd (`-d`, `-i`, `-s`; iokitd does not accept the `-m` PreventDiskIdle
+  and `-u` UserIsActive assertion types, so those report "Failed to create").
+  `/usr/bin/pmset` answers only queries (`-g`, `-g live`, `-g custom`,
+  `-g cap`, `-g ps`, `-g batt`, `-g assertions`) in Apple's pmset format from
+  IOKit; it changes no setting, and `-g` lists no settings until iokitd's
+  root domain publishes "Supported Features". `/usr/sbin/scutil` answers
+  `--get ComputerName`, `--get LocalHostName`, `--get HostName`, `--dns` and
+  `--proxy` in configd's scutil format from the same SystemConfiguration
+  calls guest programs use, so it reports the names the guest already
+  presents; HostName is "not set", as on a Mac where nobody set it, and the
+  interactive and `--set` commands are unavailable without configd.
+  `/usr/bin/od` is hexdump's od mode, `/bin/hostname` and `/usr/bin/du` link
+  to the copies Darling installs in `/usr/bin` and `/bin`. `plutil` is still
+  missing.
 - `statfs`, `fstatfs` and `getfsstat` name the guest's volumes as macOS does:
   the prefix root and the Linux disk file systems behind `/Volumes/SystemRoot`
   (overlay, ext4, btrfs, xfs, tmpfs and similar) report `apfs` with `f_type`
@@ -453,6 +472,13 @@ no devices, volumes or data.
   rtnetlink with their macOS meanings, and `SIOCGIFINFO_IN6` reports
   neighbour-discovery parameters from `/proc/sys/net/ipv6` with macOS
   defaults.
+- `ifconfig -v`, `netstat -i`/`-ib` and `netstat -w` read the
+  `net.link.generic` sysctls as on macOS 15.5: `system.ifcount` is the highest
+  interface index, and `ifdata`/`ifalldata` give each interface's 180-byte
+  `ifmibdata` (macOS name, flags, send queue and `if_data64` counters from
+  Linux's `IFLA_STATS64`), an empty link-specific record and a zero-filled
+  supplemental record. `NET_RT_IFLIST`/`IFLIST2` carry the same counters; link
+  rate, offload flags and traffic-class statistics stay 0.
 - Socket options at `IPPROTO_TCP` use macOS's numbers and semantics:
   `TCP_KEEPALIVE`, `TCP_KEEPINTVL` and `TCP_KEEPCNT` map to Linux's keepalive
   options with macOS's defaults for 0, `TCP_NOPUSH` to `TCP_CORK`,
@@ -598,9 +624,13 @@ Darling runs one launchd as root for the whole prefix, so its unload request
 rejected the user's own agent and the old WatchPaths stayed loaded. launchctl
 now removes the job through the launchd socket, which the user may already do
 with `launchctl remove`, and `launchctl remove` exits 0 as on macOS. WatchPaths
-are served by UserEventAgent's file-system event provider. `launchctl
-managername` still prints "System" where macOS prints "Aqua"; the client does
-not depend on it. `/System/Library/CoreServices/.SystemVersionPlatform.plist`
+are served by UserEventAgent's file-system event provider. Darling has a
+single launchd, running as root, and no per-user domain, so `launchctl
+managername` and `manageruid` printed "System" and 0 to every user. For a
+caller other than root they now print "Aqua" and the caller's UID, as in a
+macOS login session (root keeps "System" and 0, as a system daemon sees);
+`launchctl load` keeps choosing session types from the real manager name.
+The client does not depend on these. `/System/Library/CoreServices/.SystemVersionPlatform.plist`
 is a relative link to `SystemVersion.plist`, as on macOS, and `lsregister -h`
 exits 255.
 
