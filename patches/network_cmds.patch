@@ -1,0 +1,15 @@
+diff --git a/ping.tproj/CMakeLists.txt b/ping.tproj/CMakeLists.txt
+index b13a1b1..6c473bb 100644
+--- a/ping.tproj/CMakeLists.txt
++++ b/ping.tproj/CMakeLists.txt
+@@ -5,6 +5,9 @@ add_darling_executable(ping
+ 	../ecnprobe/gmt2local.c
+ )
+ 
+-install(TARGETS netstat DESTINATION libexec/darling/sbin)
++# macOS 15.5 has /sbin/ping (netstat is /usr/sbin/netstat, from netstat.tproj).
++install(TARGETS ping DESTINATION libexec/darling/sbin)
++# Earlier installs put a second netstat here instead of ping.
++install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/sbin/netstat\")")
+ 
+ install(FILES ping.8 DESTINATION libexec/darling/usr/share/man/man8)

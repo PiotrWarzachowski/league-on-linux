@@ -6,7 +6,7 @@
 - pgrep/pkill (adv_cmds) need libsysmon, which was a stub.
 - caffeinate is Apple's PowerManagement source; pmset and scutil answer their
   read-only queries in Apple's output format.
-- od, /bin/hostname and /usr/bin/du are installed at the macOS paths.
+- od is installed at its macOS path.
 
 Source-only: reads patches/darling.patch and compiles the patched launchctl
 commands against small fakes. Never starts Darling.
@@ -352,9 +352,11 @@ class InstallPathTests(unittest.TestCase):
     def test_macos_paths(self):
         cmake = patched_file('src/tools/CMakeLists.txt')
         self.assertIn('InstallSymlink(hexdump ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/od)', cmake)
-        self.assertIn('InstallSymlink(../usr/bin/hostname ${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/hostname)',
-                      cmake)
-        self.assertIn('InstallSymlink(../../bin/du ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/du)', cmake)
+        # hostname and du are installed at their macOS paths by shell_cmds
+        # and file_cmds (tests/test_macos_command_line_layout.py); the old
+        # links pointing at Darling's paths are gone.
+        self.assertNotIn('libexec/darling/bin/hostname)', cmake)
+        self.assertNotIn('libexec/darling/usr/bin/du)', cmake)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,65 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f845407..30153f6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -50,9 +50,24 @@ if (NOT DARLING_NO_EXECUTABLES)
+ 	add_darling_executable(bzip2 bzip2/bzip2.c)
+ 	target_link_libraries(bzip2 bz2)
+ 
+-	install(TARGETS bzip2 DESTINATION libexec/darling/bin)
+-	InstallSymlink(bzip2 "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/bzcat")
+-	InstallSymlink(bzip2 "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/bunzip2")
++	add_darling_executable(bzip2recover bzip2/bzip2recover.c)
++
++	# The paths and link types of a stock macOS 15.5 install.
++	install(TARGETS bzip2 bzip2recover DESTINATION libexec/darling/usr/bin)
++	install(PROGRAMS bzip2/bzmore bzip2/bzdiff DESTINATION libexec/darling/usr/bin)
++
++	# macOS installs these names as hard links of one file (ln -f at install time).
++macro(darling_install_hardlink _target _link)
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\")
++file(CREATE_LINK \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_target}\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\" COPY_ON_ERROR)")
++endmacro()
++	darling_install_hardlink(libexec/darling/usr/bin/bzip2 libexec/darling/usr/bin/bunzip2)
++	darling_install_hardlink(libexec/darling/usr/bin/bzip2 libexec/darling/usr/bin/bzcat)
++	InstallSymlink(bzmore "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/bzless")
++	InstallSymlink(bzdiff "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/bzcmp")
++
++	# Earlier installs put bzip2 in /bin, where macOS has none.
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/bzip2\")")
+ endif (NOT DARLING_NO_EXECUTABLES)
+ 
+ set(man1
+diff --git a/bzip2/bzdiff b/bzip2/bzdiff
+index 2f8d0a0..42ce686 100644
+--- a/bzip2/bzdiff
++++ b/bzip2/bzdiff
+@@ -39,10 +39,6 @@ if [ $# -eq 2 ] && [ ! -f "$2" ]; then
+ 	echo "${prog}: $2 not found or not a regular file"
+ 	exit 1
+ fi
+-tmp=`mktemp ${TMPDIR:-/tmp}/bzdiff.XXXXXXXXXX` || {
+-      echo 'cannot create a temporary file' >&2
+-      exit 1
+-}
+ if test $# -eq 1; then
+ 	FILE=`echo "$1" | sed 's/.bz2$//'`
+ 	bzip2 -cd "$FILE.bz2" | $comp $OPTIONS - "$FILE"
+@@ -54,10 +50,14 @@ elif test $# -eq 2; then
+                 case "$2" in
+ 	        *.bz2)
+ 			F=`echo "$2" | sed 's|.*/||;s|.bz2$||'`
+-                        bzip2 -cdfq "$2" > $tmp
+-                        bzip2 -cdfq "$1" | $comp $OPTIONS - $tmp
++			tmp=`mktemp "${TMPDIR:-/tmp}"/bzdiff.XXXXXXXXXX` || {
++			      echo 'cannot create a temporary file' >&2
++			      exit 1
++			}
++                        bzip2 -cdfq "$2" > "$tmp"
++                        bzip2 -cdfq "$1" | $comp $OPTIONS - "$tmp"
+                         STAT="$?"
+-			/bin/rm -f $tmp;;
++			/bin/rm -f "$tmp";;
+ 
+                 *)      bzip2 -cdfq "$1" | $comp $OPTIONS - "$2"
+                         STAT="$?";;

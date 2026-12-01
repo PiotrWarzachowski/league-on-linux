@@ -1,0 +1,660 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9f0dc95..64a7448 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -33,8 +33,6 @@ add_darling_executable(du du/du.c)
+ add_darling_executable(gzip gzip/gzip.c gzip/futimens.c)
+ target_link_libraries(gzip lzma z bz2)
+ target_compile_definitions(gzip PRIVATE -DGZIP_APPLE_VERSION="264.30.2")
+-InstallSymlink("gzip" "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/gunzip")
+-InstallSymlink("gzip" "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/gzcat")
+ 
+ add_darling_executable(install-bin install/xinstall.c)
+ #set_target_properties(install-bin PROPERTIES OUTPUT_NAME install)
+@@ -56,45 +54,81 @@ add_darling_executable(rmdir rmdir/rmdir.c)
+ #add_darling_executable(rmt rmt/rmt.c) # Not included in OS X
+ add_darling_executable(stat stat/stat.c)
+ add_darling_executable(touch touch/touch.c)
++add_darling_executable(truncate truncate/truncate.c)
++target_link_libraries(truncate util)
+ 
+ target_link_libraries(df util)
+ 
+-install(TARGETS chmod cksum cp dd df du
+-	ln ls mkdir mknod mv
+-	pax rm rmdir stat
++# Earlier installs put tools at paths macOS does not have, or made symlinks
++# (some dangling) where macOS has hard links. Clear them before installing.
++install(CODE "file(REMOVE
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/cksum\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/du\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/du\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/mknod\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/stat\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/readlink\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/zcat\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/zdiff\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/zmore\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/znew\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/zforce\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/gzexe\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/shar\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/unlink\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/link\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/chgrp\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/readlink\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/sum\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/uncompress\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/gunzip\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/gzcat\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/zcat\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/zcmp\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/zmore\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/zless\"
++)")
++
++# The paths and link types of a stock macOS 15.5 install.
++install(TARGETS chmod cp dd df
++	ln ls mkdir mv
++	pax rm rmdir
+ 	DESTINATION libexec/darling/bin)
+ install(TARGETS gzip pathchk compress chflags ipcrm
+-	mkfifo touch
++	mkfifo touch cksum stat truncate du
+ 	DESTINATION libexec/darling/usr/bin)
++install(TARGETS mknod DESTINATION libexec/darling/sbin)
+ 
+ install(TARGETS install-bin DESTINATION libexec/darling/usr/bin)
+ install(CODE "execute_process(COMMAND mv install-bin install WORKING_DIRECTORY ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin)")
+-install(FILES compress/zcat.sh RENAME zcat
++install(FILES gzip/zdiff gzip/zmore gzip/znew gzip/zforce gzip/gzexe
+ 	PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ
+ 	                GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+-	DESTINATION libexec/darling/bin)
+-	install(FILES gzip/zdiff gzip/zmore gzip/znew gzip/zforce gzip/gzexe
+-		PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ
+-		                GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+-		DESTINATION libexec/darling/bin)
++	DESTINATION libexec/darling/usr/bin)
+ install(FILES shar/shar.sh RENAME shar
+ 	PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ
+ 	                GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+-	DESTINATION libexec/darling/bin)
+-
+-install(TARGETS gzip DESTINATION libexec/darling/usr/bin)
++	DESTINATION libexec/darling/usr/bin)
+ 
+ install(TARGETS chown DESTINATION libexec/darling/usr/sbin)
+-InstallSymlink(../sbin/chown libexec/darling/usr/bin/chgrp)
+-InstallSymlink(rm libexec/darling/bin/unlink)
+-InstallSymlink(stat libexec/darling/bin/readlink)
+ 
+-InstallSymlink(gzip libexec/darling/usr/bin/gunzip)
+-InstallSymlink(gzip libexec/darling/usr/bin/gzcat)
+-InstallSymlink(gzip libexec/darling/usr/bin/zcat)
+-InstallSymlink(gzip libexec/darling/usr/bin/gunzip)
+-InstallSymlink(zdiff libexec/darling/usr/bin/zcmp)
+-InstallSymlink(zless libexec/darling/usr/bin/zmore)
++# macOS installs these names as hard links of one file (ln -f at install time).
++macro(darling_install_hardlink _target _link)
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\")
++file(CREATE_LINK \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_target}\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\" COPY_ON_ERROR)")
++endmacro()
++darling_install_hardlink(libexec/darling/usr/sbin/chown libexec/darling/usr/bin/chgrp)
++darling_install_hardlink(libexec/darling/bin/ln libexec/darling/bin/link)
++darling_install_hardlink(libexec/darling/bin/rm libexec/darling/bin/unlink)
++darling_install_hardlink(libexec/darling/usr/bin/stat libexec/darling/usr/bin/readlink)
++darling_install_hardlink(libexec/darling/usr/bin/cksum libexec/darling/usr/bin/sum)
++darling_install_hardlink(libexec/darling/usr/bin/compress libexec/darling/usr/bin/uncompress)
++darling_install_hardlink(libexec/darling/usr/bin/gzip libexec/darling/usr/bin/gunzip)
++darling_install_hardlink(libexec/darling/usr/bin/gzip libexec/darling/usr/bin/gzcat)
++darling_install_hardlink(libexec/darling/usr/bin/gzip libexec/darling/usr/bin/zcat)
++darling_install_hardlink(libexec/darling/usr/bin/zdiff libexec/darling/usr/bin/zcmp)
++darling_install_hardlink(libexec/darling/usr/bin/zmore libexec/darling/usr/bin/zless)
++
+ 
+ # Manpages
+ install(FILES
+@@ -134,6 +168,7 @@ install(FILES
+ 	install/install.1
+ 	cksum/cksum.1
+ 	cksum/sum.1
++	truncate/truncate.1
+ 
+ 	DESTINATION libexec/darling/usr/share/man/man1
+ )
+diff --git a/truncate/truncate.1 b/truncate/truncate.1
+new file mode 100644
+index 0000000..2f867e3
+--- /dev/null
++++ b/truncate/truncate.1
+@@ -0,0 +1,251 @@
++.\"
++.\" Copyright (c) 2000 Sheldon Hearn <sheldonh@FreeBSD.org>.
++.\" All rights reserved.
++.\" Copyright (c) 2021 The FreeBSD Foundation
++.\"
++.\" Portions of this manual page were written by Ka Ho Ng <khng@FreeBSD.org>
++.\" under sponsorship from the FreeBSD Foundation.
++.\"
++.\" Redistribution and use in source and binary forms, with or without
++.\" modification, are permitted provided that the following conditions
++.\" are met:
++.\" 1. Redistributions of source code must retain the above copyright
++.\"    notice, this list of conditions and the following disclaimer.
++.\" 2. Redistributions in binary form must reproduce the above copyright
++.\"    notice, this list of conditions and the following disclaimer in the
++.\"    documentation and/or other materials provided with the distribution.
++.\"
++.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
++.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
++.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++.\" SUCH DAMAGE.
++.\"
++.\" $FreeBSD$
++.\"
++.Dd August 19, 2021
++.Dt TRUNCATE 1
++.Os
++.Sh NAME
++.Nm truncate
++.Nd truncate, extend the length of files, or perform space management in files
++.Sh SYNOPSIS
++.Nm
++.Op Fl c
++.Bk -words
++.Fl s Xo
++.Sm off
++.Op Cm + | - | % | /
++.Ar size
++.Op Cm SUFFIX
++.Sm on
++.Xc
++.Ek
++.Ar
++.Nm
++.Op Fl c
++.Bk -words
++.Fl r Ar rfile
++.Ek
++.Ar
++.\" .Nm
++.\" .Op Fl c
++.\" .Bk -words
++.\" .Fl d
++.\" .Oo
++.\" .Fl o Xo
++.\" .Sm off
++.\" .Ar offset
++.\" .Op Cm SUFFIX
++.\" .Sm on
++.\" .Xc
++.\" .Oc
++.\" .Fl l Xo
++.\" .Sm off
++.\" .Ar length
++.\" .Op Cm SUFFIX
++.\" .Sm on
++.\" .Xc
++.\" .Ek
++.\" .Ar
++.Sh DESCRIPTION
++The
++.Nm
++utility adjusts the length of each regular file given on the command-line, or
++performs space management with the given offset and the length over a regular
++file given on the command-line.
++.Pp
++The following options are available:
++.Bl -tag -width indent
++.It Fl c
++Do not create files if they do not exist.
++The
++.Nm
++utility does not treat this as an error.
++No error messages are displayed
++and the exit value is not affected.
++.It Fl r Ar rfile
++Truncate or extend files to the length of the file
++.Ar rfile .
++.It Fl s Xo
++.Sm off
++.Op Cm + | - | % | /
++.Ar size
++.Op Cm SUFFIX
++.Sm on
++.Xc
++If the
++.Ar size
++argument is preceded by a plus sign
++.Pq Cm + ,
++files will be extended by this number of bytes.
++If the
++.Ar size
++argument is preceded by a dash
++.Pq Cm - ,
++file lengths will be reduced by no more than this number of bytes,
++to a minimum length of zero bytes.
++If the
++.Ar size
++argument is preceded by a percent sign
++.Pq Cm % ,
++files will be round up to a multiple of this number of bytes.
++If the
++.Ar size
++argument is preceded by a slash sign
++.Pq Cm / ,
++files will be round down to a multiple of this number of bytes,
++to a minimum length of zero bytes.
++Otherwise, the
++.Ar size
++argument specifies an absolute length to which all files
++should be extended or reduced as appropriate.
++.\" .It Fl d
++.\" Zero a region in the specified file.
++.\" If the underlying file system of the given file supports hole-punching,
++.\" file system space deallocation may be performed in the operation region.
++.\" .It Fl o Ar offset
++.\" The space management operation is performed at the given
++.\" .Ar offset
++.\" bytes in the file.
++.\" If this option is not specified, the operation is performed at the beginning of the file.
++.\" .It Fl l Ar length
++.\" The length of the operation range in bytes.
++.\" This option must always be specified if option
++.\" .Fl d
++.\" is specified, and must be greater than 0.
++.El
++.Pp
++The
++.Ar size ,
++.Ar offset
++and
++.Ar length
++arguments may be suffixed with one of
++.Cm K ,
++.Cm M ,
++.Cm G
++or
++.Cm T
++(either upper or lower case) to indicate a multiple of
++Kilobytes, Megabytes, Gigabytes or Terabytes
++respectively.
++.Pp
++Exactly one of the
++.\" .Fl r ,
++.\" .Fl s
++.\" and
++.\" .Fl d
++.Fl r
++or
++.Fl s
++options must be specified.
++.Pp
++If a file is made smaller, its extra data is lost.
++If a file is made larger,
++it will be extended as if by writing bytes with the value zero.
++If the file does not exist,
++it is created unless the
++.Fl c
++option is specified.
++.Pp
++Note that,
++while truncating a file causes space on disk to be freed,
++extending a file does not cause space to be allocated.
++To extend a file and actually allocate the space,
++it is necessary to explicitly write data to it,
++using (for example) the shell's
++.Ql >>
++redirection syntax, or
++.Xr dd 1 .
++.Sh EXIT STATUS
++.Ex -std
++If the operation fails for an argument,
++.Nm
++will issue a diagnostic
++and continue processing the remaining arguments.
++.Sh EXAMPLES
++Adjust the size of the file
++.Pa test_file
++to 10 Megabytes but do not create it if it does not exist:
++.Bd -literal -offset indent
++truncate -c -s +10M test_file
++.Ed
++.Pp
++Same as above but create the file if it does not exist:
++.Bd -literal -offset indent
++truncate -s +10M test_file
++ls -l test_file
++-rw-r--r--  1 root  wheel  10485760 Jul 22 18:48 test_file
++.Ed
++.Pp
++Adjust the size of
++.Pa test_file
++to the size of the kernel and create another file
++.Pa test_file2
++with the same size:
++.Bd -literal -offset indent
++truncate -r /boot/kernel/kernel test_file test_file2
++ls -l /boot/kernel/kernel test_file*
++-r-xr-xr-x  1 root  wheel    31352552 May 15 14:18 /boot/kernel/kernel*
++-rw-r--r--  1 root  wheel    31352552 Jul 22 19:15 test_file
++-rw-r--r--  1 root  wheel    31352552 Jul 22 19:15 test_file2
++.Ed
++.Pp
++Downsize
++.Pa test_file
++in 5 Megabytes:
++.Bd -literal -offset indent
++# truncate -s -5M test_file
++ls -l test_file*
++-rw-r--r--  1 root  wheel    26109672 Jul 22 19:17 test_file
++-rw-r--r--  1 root  wheel    31352552 Jul 22 19:15 test_file2
++.Ed
++.Sh SEE ALSO
++.Xr dd 1 ,
++.Xr touch 1 ,
++.Xr fspacectl 2 ,
++.Xr truncate 2
++.Sh STANDARDS
++The
++.Nm
++utility conforms to no known standards.
++.Sh HISTORY
++The
++.Nm
++utility first appeared in
++.Fx 4.2 .
++.Sh AUTHORS
++The
++.Nm
++utility was written by
++.An Sheldon Hearn Aq Mt sheldonh@starjuice.net .
++Hole-punching support of this
++utility was developed by
++.An Ka Ho Ng Aq Mt khng@FreeBSD.org .
+diff --git a/truncate/truncate.c b/truncate/truncate.c
+new file mode 100644
+index 0000000..97f7477
+--- /dev/null
++++ b/truncate/truncate.c
+@@ -0,0 +1,272 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause-FreeBSD
++ *
++ * Copyright (c) 2000 Sheldon Hearn <sheldonh@FreeBSD.org>.
++ * All rights reserved.
++ *
++ * Copyright (c) 2021 The FreeBSD Foundation
++ *
++ * Portions of this software were developed by Ka Ho Ng <khng@FreeBSD.org>
++ * under sponsorship from the FreeBSD Foundation.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
++ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
++ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++ * SUCH DAMAGE.
++ *
++ */
++
++#ifdef __APPLE__
++#include <sys/cdefs.h>
++static const char rcsid[] __used =
++#else
++static const char rcsid[] =
++#endif
++    "$FreeBSD$";
++
++#include <sys/stat.h>
++
++#include <ctype.h>
++#include <err.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++#include <libutil.h>
++
++static void	usage(void);
++
++int
++main(int argc, char **argv)
++{
++	struct stat sb;
++	mode_t omode;
++#ifdef __APPLE__
++	off_t oflow, rsize, sz, tsize, round;
++#else
++	off_t oflow, rsize, sz, tsize, round, off, len;
++#endif
++	uint64_t usz;
++	int ch, error, fd, oflags, r;
++#ifndef __APPLE__
++	int do_dealloc;
++#endif
++	int do_truncate;
++	int no_create;
++	int do_relative;
++	int do_round;
++	int do_refer;
++	int got_size;
++	char *fname, *rname;
++#ifndef __APPLE__
++	struct spacectl_range sr;
++#endif
++
++	fd = -1;
++#ifdef __APPLE__
++	rsize = tsize = sz = 0;
++	no_create = do_relative = do_round = do_refer =
++	    got_size = 0;
++#else
++	rsize = tsize = sz = off = 0;
++	len = -1;
++	do_dealloc = no_create = do_relative = do_round = do_refer =
++	    got_size = 0;
++#endif
++	do_truncate = 1;
++	error = r = 0;
++	rname = NULL;
++#ifdef __APPLE__
++	while ((ch = getopt(argc, argv, "cr:s:")) != -1)
++#else
++	while ((ch = getopt(argc, argv, "cdr:s:o:l:")) != -1)
++#endif
++		switch (ch) {
++		case 'c':
++			no_create = 1;
++			break;
++#ifndef __APPLE__
++		case 'd':
++			do_dealloc = 1;
++			do_truncate = 0;
++			break;
++#endif
++		case 'r':
++			do_refer = 1;
++			rname = optarg;
++			break;
++		case 's':
++			if (*optarg == '+' || *optarg == '-') {
++				do_relative = 1;
++			} else if (*optarg == '%' || *optarg == '/') {
++				do_round = 1;
++			}
++			if (expand_number(do_relative || do_round ?
++			    optarg + 1 : optarg,
++			    &usz) == -1 || (off_t)usz < 0)
++				errx(EXIT_FAILURE,
++				    "invalid size argument `%s'", optarg);
++
++			sz = (*optarg == '-' || *optarg == '/') ?
++				-(off_t)usz : (off_t)usz;
++			got_size = 1;
++			break;
++#ifndef __APPLE__
++		case 'o':
++			if (expand_number(optarg, &usz) == -1 ||
++			    (off_t)usz < 0)
++				errx(EXIT_FAILURE,
++				    "invalid offset argument `%s'", optarg);
++
++			off = usz;
++			break;
++		case 'l':
++			if (expand_number(optarg, &usz) == -1 ||
++			    (off_t)usz <= 0)
++				errx(EXIT_FAILURE,
++				    "invalid length argument `%s'", optarg);
++
++			len = usz;
++			break;
++#endif
++		default:
++			usage();
++			/* NOTREACHED */
++		}
++
++	argv += optind;
++	argc -= optind;
++
++	/*
++	 * Exactly one of do_refer, got_size or do_dealloc must be specified.
++	 * Since do_relative implies got_size, do_relative, do_refer and
++	 * do_dealloc are also mutually exclusive.  If do_dealloc is specified,
++	 * the length argument must be set.  See usage() for allowed
++	 * invocations.
++	 */
++#ifdef __APPLE__
++	if (argc < 1 || do_refer + got_size != 1)
++#else
++	if (argc < 1 || do_refer + got_size + do_dealloc != 1 ||
++	    (do_dealloc == 1 && len == -1))
++#endif
++		usage();
++	if (do_refer == 1) {
++		if (stat(rname, &sb) == -1)
++			err(EXIT_FAILURE, "%s", rname);
++		tsize = sb.st_size;
++	} else if (do_relative == 1 || do_round == 1)
++		rsize = sz;
++#ifdef __APPLE__
++	else
++#else
++	else if (do_dealloc == 0)
++#endif
++		tsize = sz;
++
++	if (no_create)
++		oflags = O_WRONLY;
++	else
++		oflags = O_WRONLY | O_CREAT;
++	omode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
++
++	while ((fname = *argv++) != NULL) {
++		if (fd != -1)
++			close(fd);
++		if ((fd = open(fname, oflags, omode)) == -1) {
++			if (errno != ENOENT) {
++				warn("%s", fname);
++				error++;
++			}
++			continue;
++		}
++		if (do_relative == 1) {
++			if (fstat(fd, &sb) == -1) {
++				warn("%s", fname);
++				error++;
++				continue;
++			}
++			oflow = sb.st_size + rsize;
++			if (oflow < (sb.st_size + rsize)) {
++				errno = EFBIG;
++				warn("%s", fname);
++				error++;
++				continue;
++			}
++			tsize = oflow;
++		}
++		if (do_round == 1) {
++			if (fstat(fd, &sb) == -1) {
++				warn("%s", fname);
++				error++;
++				continue;
++			}
++			sz = rsize;
++			if (sz < 0)
++				sz = -sz;
++			if (sb.st_size % sz) {
++				round = sb.st_size / sz;
++				if (round != sz && rsize < 0)
++					round--;
++				else if (rsize > 0)
++					round++;
++				tsize = (round < 0 ? 0 : round) * sz;
++			} else
++				tsize = sb.st_size;
++		}
++		if (tsize < 0)
++			tsize = 0;
++
++#ifndef __APPLE__
++		if (do_dealloc == 1) {
++			sr.r_offset = off;
++			sr.r_len = len;
++			r = fspacectl(fd, SPACECTL_DEALLOC, &sr, 0, &sr);
++		}
++#endif
++		if (do_truncate == 1)
++			r = ftruncate(fd, tsize);
++		if (r == -1) {
++			warn("%s", fname);
++			error++;
++		}
++	}
++	if (fd != -1)
++		close(fd);
++
++	return (error ? EXIT_FAILURE : EXIT_SUCCESS);
++}
++
++static void
++usage(void)
++{
++#ifdef __APPLE__
++	fprintf(stderr, "%s\n%s\n",
++	    "usage: truncate [-c] -s [+|-|%|/]size[K|k|M|m|G|g|T|t] file ...",
++	    "       truncate [-c] -r rfile file ...");
++#else
++	fprintf(stderr, "%s\n%s\n%s\n",
++	    "usage: truncate [-c] -s [+|-|%|/]size[K|k|M|m|G|g|T|t] file ...",
++	    "       truncate [-c] -r rfile file ...",
++	    "       truncate [-c] -d [-o offset[K|k|M|m|G|g|T|t]] -l length[K|k|M|m|G|g|T|t] file ...");
++#endif
++	exit(EXIT_FAILURE);
++}

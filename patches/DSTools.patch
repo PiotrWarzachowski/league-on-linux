@@ -1,0 +1,52 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 735fe3c..76c494b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,6 +6,11 @@ add_compile_options(
+ 
+ #add_darling_executable(dsmemberutil dsmbrutil/dsmbrutil.c)
+ 
++# dscacheutil, as macOS 15.5 ships it in /usr/bin: -q answers from Libinfo.
++add_darling_executable(dscacheutil dscacheutil/dscacheutil.m)
++target_link_libraries(dscacheutil Foundation OpenDirectory)
++install(TARGETS dscacheutil DESTINATION libexec/darling/usr/bin)
++
+ # Disabling in favor of stub
+ #install(TARGETS dsmemberutil DESTINATION libexec/darling/usr/bin)
+ 
+diff --git a/dscacheutil/dscacheutil.m b/dscacheutil/dscacheutil.m
+index 8d6b30c..31c5057 100644
+--- a/dscacheutil/dscacheutil.m
++++ b/dscacheutil/dscacheutil.m
+@@ -23,7 +23,11 @@
+ 
+ #import <OpenDirectory/NSOpenDirectory.h>
+ #import <Foundation/Foundation.h>
++#ifndef DARLING
+ #import <DSlibinfoMIG.h>
++#else
++#import <membershipPriv.h>
++#endif
+ #import <netdb.h>
+ #import <unistd.h>
+ #import <pwd.h>
+@@ -415,6 +419,11 @@ int query( char *inQueryCategory, char *inQueryKey, char *inQueryValue )
+ 
+ int flushcache( void )
+ {
++#ifdef DARLING
++	/* Darling's Libinfo keeps no lookup cache behind a daemon, so there is
++	 * nothing to flush; succeed silently as macOS does. */
++	return 0;
++#else
+ 	char					reply[16384]	= { 0, };
+     mach_msg_type_number_t	replyCnt		= 0;
+     vm_offset_t				ooreply			= 0;
+@@ -435,6 +444,7 @@ int flushcache( void )
+ 	fprintf( stderr, "Flushcache failed, unable to talk to daemon\n" );
+ 	
+ 	return EIO;
++#endif
+ }
+ 
+ void printDictFormatted( const char *inTitle, const char *inIndent, NSDictionary *inDictionary )

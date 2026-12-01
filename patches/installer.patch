@@ -1,0 +1,33 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 47ea608..81f76af 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -42,11 +42,23 @@ add_darling_executable(installer
+ )
+ 
+ target_link_libraries(installer z lzma bz2 xml2 cxx CoreFoundation Foundation)
+-install(TARGETS installer RUNTIME DESTINATION libexec/darling/usr/bin)
++# macOS 15.5 paths: /usr/sbin/installer, /usr/sbin/pkgutil and /usr/bin/lsbom
++# (separate files there; one multi-call binary here, picked by argv[0]).
++# uninstaller is Darling's own and has no macOS counterpart.
++install(TARGETS installer RUNTIME DESTINATION libexec/darling/usr/sbin)
+ 
+-set(BINARY_PACKAGING_MODE ON)
+-InstallSymlink(installer libexec/darling/usr/bin/uninstaller)
+-InstallSymlink(installer libexec/darling/usr/bin/pkgutil)
+-InstallSymlink(installer libexec/darling/usr/bin/lsbom)
++# macOS installs these names as hard links of one file (ln -f at install time).
++macro(darling_install_hardlink _target _link)
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\")
++file(CREATE_LINK \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_target}\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\" COPY_ON_ERROR)")
++endmacro()
++darling_install_hardlink(libexec/darling/usr/sbin/installer libexec/darling/usr/sbin/pkgutil)
++darling_install_hardlink(libexec/darling/usr/sbin/installer libexec/darling/usr/bin/lsbom)
++darling_install_hardlink(libexec/darling/usr/sbin/installer libexec/darling/usr/bin/uninstaller)
++
++# Earlier installs put installer and pkgutil in /usr/bin.
++install(CODE "file(REMOVE
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/installer\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/pkgutil\")")
+ 
+ install(FILES installer.8 DESTINATION libexec/darling/usr/share/man/man8)

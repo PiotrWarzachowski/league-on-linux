@@ -1,0 +1,1738 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6268d9c..f45d911 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -76,6 +76,20 @@ add_darling_executable(logname logname/logname.c)
+ add_darling_executable(path_helper path_helper/path_helper.c)
+ add_darling_executable(expr ${CMAKE_CURRENT_BINARY_DIR}/expr.c)
+ 
++# Tools of shell_cmds-326 (macOS 15.5) that Darling did not build.
++add_darling_executable(realpath realpath/realpath.c)
++add_darling_executable(lockf lockf/lockf.c)
++add_darling_executable(w w/w.c w/fmt.c w/pr_time.c w/proc_compare.c)
++target_compile_definitions(w PRIVATE HAVE_UTMPX=1 HAVE_KVM=0)
++target_link_libraries(w util resolv)
++add_darling_executable(locate locate/locate/locate.c locate/locate/util.c)
++add_darling_executable(locate.bigram locate/bigram/locate.bigram.c)
++add_darling_executable(locate.code locate/code/locate.code.c)
++foreach(target locate locate.bigram locate.code)
++	target_compile_definitions(${target} PRIVATE MMAP)
++	target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/locate/locate")
++endforeach()
++
+ # Apple now includes ash (predecessor of dash), but it seems they don't install it
+ # according to `sh.xcconfig`, there are plans to replace `/bin/sh` with ash, but for now they still use the bash version
+ # so for now, if users want this, they have to use COMPONENT_cli_extra
+@@ -85,15 +99,37 @@ if (COMPONENT_cli_extra)
+ 	set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME "cli")
+ endif()
+ 
+-install(TARGETS date echo pwd kill sleep expr test-bin
++# Earlier installs put hostname in /usr/bin, with a /bin/hostname symlink to
++# it; macOS 15.5 has only /bin/hostname. Clear both before installing.
++install(CODE "file(REMOVE
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/hostname\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/hostname\")")
++
++install(TARGETS date echo pwd kill sleep expr test-bin realpath hostname
+ 	DESTINATION libexec/darling/bin)
++# macOS ships /bin/[ as its own copy of test.
++install(PROGRAMS $<TARGET_FILE:test-bin> DESTINATION libexec/darling/bin RENAME "[")
+ 
+ install(TARGETS env which basename dirname apply nohup getopt true false killall mktemp
+ 	nice printenv printf renice script seq systime shlock id
+ 	tee time uname jot lastcomm logname
+-	users what whereis xargs find hexdump hostname yes who
++	users what whereis xargs find hexdump yes who
++	lockf w locate
+ 	DESTINATION libexec/darling/usr/bin)
+ 
++install(TARGETS locate.bigram locate.code DESTINATION libexec/darling/usr/libexec)
++install(PROGRAMS locate/locate/updatedb.sh DESTINATION libexec/darling/usr/libexec RENAME locate.updatedb)
++install(PROGRAMS locate/locate/mklocatedb.sh DESTINATION libexec/darling/usr/libexec RENAME locate.mklocatedb)
++install(PROGRAMS locate/locate/concatdb.sh DESTINATION libexec/darling/usr/libexec RENAME locate.concatdb)
++install(FILES locate/locate/locate.rc DESTINATION libexec/darling/private/etc)
++
++# macOS installs these names as hard links of one file (ln -f at install time).
++macro(darling_install_hardlink _target _link)
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\")
++file(CREATE_LINK \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_target}\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_link}\" COPY_ON_ERROR)")
++endmacro()
++darling_install_hardlink(libexec/darling/usr/bin/w libexec/darling/usr/bin/uptime)
++
+ install(TARGETS path_helper DESTINATION libexec/darling/usr/libexec
+ 	PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+ 
+@@ -126,6 +162,7 @@ set(man1
+ 	killall/killall.1
+ 	lastcomm/lastcomm.1
+ 	locate/locate/locate.1
++	lockf/lockf.1
+ 	logname/logname.1
+ 	mktemp/mktemp.1
+ 	nice/nice.1
+@@ -133,6 +170,7 @@ set(man1
+ 	printenv/printenv.1
+ 	printf/printf.1
+ 	pwd/pwd.1
++	realpath/realpath.1
+ 	script/script.1
+ 	seq/seq.1
+ 	shlock/shlock.1
+diff --git a/locate/bigram/locate.bigram.c b/locate/bigram/locate.bigram.c
+index a4ad2b1..4a9dee1 100644
+--- a/locate/bigram/locate.bigram.c
++++ b/locate/bigram/locate.bigram.c
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+  * Copyright (c) 1989, 1993
+  *	The Regents of the University of California.  All rights reserved.
+@@ -34,9 +36,10 @@
+  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+  * SUCH DAMAGE.
+  *
+- * $FreeBSD: src/usr.bin/locate/bigram/locate.bigram.c,v 1.12 2005/02/09 09:13:36 stefanf Exp $
++ * $FreeBSD$
+  */
+ 
++#if 0
+ #ifndef lint
+ static char copyright[] =
+ "@(#) Copyright (c) 1989, 1993\n\
+@@ -46,6 +49,7 @@ static char copyright[] =
+ #ifndef lint
+ static char sccsid[] = "@(#)locate.bigram.c	8.1 (Berkeley) 6/6/93";
+ #endif /* not lint */
++#endif
+ 
+ /*
+  *  bigram < sorted_file_names | sort -nr | 
+@@ -55,6 +59,10 @@ static char sccsid[] = "@(#)locate.bigram.c	8.1 (Berkeley) 6/6/93";
+  * Use 'code' to encode a file using this output.
+  */
+ 
++#ifndef __APPLE__
++#include <capsicum_helpers.h>
++#endif
++#include <err.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <sys/param.h>			/* for MAXPATHLEN */
+@@ -67,9 +75,14 @@ u_int bigram[UCHAR_MAX + 1][UCHAR_MAX + 1];
+ int
+ main(void)
+ {
+-  	register u_char *cp;
+-	register u_char *oldpath = buf1, *path = buf2;
+-	register u_int i, j;
++	u_char *cp;
++	u_char *oldpath = buf1, *path = buf2;
++	u_int i, j;
++
++#ifndef __APPLE__
++	if (caph_limit_stdio() < 0 || caph_enter() < 0)
++		err(1, "capsicum");
++#endif
+ 
+      	while (fgets(path, sizeof(buf2), stdin) != NULL) {
+ 
+diff --git a/locate/code/locate.code.c b/locate/code/locate.code.c
+index 9f7850e..18ee68c 100644
+--- a/locate/code/locate.code.c
++++ b/locate/code/locate.code.c
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+  * Copyright (c) 1989, 1993
+  *	The Regents of the University of California.  All rights reserved.
+@@ -34,9 +36,10 @@
+  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+  * SUCH DAMAGE.
+  *
+- * $FreeBSD: src/usr.bin/locate/code/locate.code.c,v 1.13 2002/03/22 01:22:47 imp Exp $
++ * $FreeBSD$
+  */
+ 
++#if 0
+ #ifndef lint
+ static char copyright[] =
+ "@(#) Copyright (c) 1989, 1993\n\
+@@ -46,6 +49,7 @@ static char copyright[] =
+ #ifndef lint
+ static char sccsid[] = "@(#)locate.code.c	8.1 (Berkeley) 6/6/93";
+ #endif /* not lint */
++#endif
+ 
+ /*
+  * PURPOSE:	sorted list compressor (works with a modified 'find'
+@@ -122,14 +126,12 @@ int	bgindex(char *);
+ void	usage(void);
+ 
+ int
+-main(argc, argv)
+-	int argc;
+-	char *argv[];
++main(int argc, char *argv[])
+ {
+-	register u_char *cp, *oldpath, *path;
++	u_char *cp, *oldpath, *path;
+ 	int ch, code, count, diffcount, oldcount;
++	u_int i, j;
+ 	FILE *fp;
+-	register int i, j;
+ 
+ 	while ((ch = getopt(argc, argv, "")) != -1)
+ 		switch(ch) {
+@@ -256,10 +258,9 @@ main(argc, argv)
+ 
+ #ifndef LOOKUP
+ int
+-bgindex(bg)			/* Return location of bg in bigrams or -1. */
+-	char *bg;
++bgindex(char *bg)		/* Return location of bg in bigrams or -1. */
+ {
+-	register char bg0, bg1, *p;
++	char bg0, bg1, *p;
+ 
+ 	bg0 = bg[0];
+ 	bg1 = bg[1];
+@@ -271,7 +272,7 @@ bgindex(bg)			/* Return location of bg in bigrams or -1. */
+ #endif /* !LOOKUP */
+ 
+ void
+-usage()
++usage(void)
+ {
+ 	(void)fprintf(stderr,
+ 	    "usage: locate.code common_bigrams < list > squozen_list\n");
+diff --git a/locate/locate/concatdb.sh b/locate/locate/concatdb.sh
+index a236332..ead4743 100644
+--- a/locate/locate/concatdb.sh
++++ b/locate/locate/concatdb.sh
+@@ -1,5 +1,7 @@
+ #!/bin/sh
+ #
++# SPDX-License-Identifier: BSD-2-Clause-FreeBSD
++#
+ # Copyright (c) September 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+ # All rights reserved.
+ #
+@@ -30,7 +32,7 @@
+ #
+ # Sequence of databases is important.
+ #
+-# $FreeBSD: src/usr.bin/locate/locate/concatdb.sh,v 1.10 2000/01/12 08:01:00 kris Exp $
++# $FreeBSD$
+ 
+ # The directory containing locate subprograms
+ : ${LIBEXECDIR:=/usr/libexec}; export LIBEXECDIR
+diff --git a/locate/locate/fastfind.c b/locate/locate/fastfind.c
+index e683de7..276291a 100644
+--- a/locate/locate/fastfind.c
++++ b/locate/locate/fastfind.c
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+  * Copyright (c) 1989, 1993
+  *	The Regents of the University of California.  All rights reserved.
+@@ -34,7 +36,7 @@
+  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+  * SUCH DAMAGE.
+  *
+- * $FreeBSD: src/usr.bin/locate/locate/fastfind.c,v 1.14 2005/12/07 12:22:46 des Exp $
++ * $FreeBSD$
+  */
+ 
+ 
+@@ -154,9 +156,6 @@ fastfind
+ 
+ 	/* init bigram table */
+ #ifdef FF_MMAP
+-	if (len < (2*NBG))
+-		errx(1, "database too small: %s", database);
+-	
+ 	for (c = 0, p = bigram1, s = bigram2; c < NBG; c++, len-= 2) {
+ 		p[c] = check_bigram_char(*paddr++);
+ 		s[c] = check_bigram_char(*paddr++);
+@@ -170,7 +169,7 @@ fastfind
+ 
+ 	/* find optimal (last) char for searching */
+ 	for (p = pathpart; *p != '\0'; p++)
+-		if (index(LOCATE_REG, *p) != NULL)
++		if (strchr(LOCATE_REG, *p) != NULL)
+ 			break;
+ 
+ 	if (*p == '\0')
+@@ -216,14 +215,15 @@ fastfind
+ 			count += c - OFFSET;
+ 		}
+ 
++		if (count < 0 || count > MAXPATHLEN) {
+ #ifdef __APPLE__
+-		if (count < 0) {
+ 			errx(1, "Your locate database appears to be corrupt. "
+ 			    "Run 'sudo /usr/libexec/locate.updatedb' to "
+ 			    "regenerate the database.");
++#else
++			errx(1, "corrupted database: %s", database);
++#endif
+ 		}
+-#endif /* __APPLE__ */
+-
+ 		/* overlay old path */
+ 		p = path + count;
+ 		foundchar = p - 1;
+diff --git a/locate/locate/locate.1 b/locate/locate/locate.1
+index cdde718..35d75ba 100644
+--- a/locate/locate/locate.1
++++ b/locate/locate/locate.1
+@@ -10,11 +10,7 @@
+ .\" 2. Redistributions in binary form must reproduce the above copyright
+ .\"    notice, this list of conditions and the following disclaimer in the
+ .\"    documentation and/or other materials provided with the distribution.
+-.\" 3. All advertising materials mentioning features or use of this software
+-.\"    must display the following acknowledgement:
+-.\"	This product includes software developed by the University of
+-.\"	California, Berkeley and its contributors.
+-.\" 4. Neither the name of the University nor the names of its contributors
++.\" 3. Neither the name of the University nor the names of its contributors
+ .\"    may be used to endorse or promote products derived from this software
+ .\"    without specific prior written permission.
+ .\"
+@@ -31,9 +27,9 @@
+ .\" SUCH DAMAGE.
+ .\"
+ .\"	@(#)locate.1	8.1 (Berkeley) 6/6/93
+-.\" $FreeBSD: src/usr.bin/locate/locate/locate.1,v 1.34 2006/09/29 15:20:45 ru Exp $
++.\" $FreeBSD$
+ .\"
+-.Dd August 17, 2006
++.Dd December 11, 2020
+ .Dt LOCATE 1
+ .Os
+ .Sh NAME
+@@ -79,7 +75,7 @@ is matched as though it were
+ .Pp
+ Historically, locate only stored characters between 32 and 127.
+ The
+-current implementation store any character except newline
++current implementation stores any character except newline
+ .Pq Sq \en
+ and
+ .Dv NUL
+@@ -92,8 +88,7 @@ are stored in 2 bytes.
+ The following options are available:
+ .Bl -tag -width 10n
+ .It Fl 0
+-Print pathnames separated by an
+-.Tn ASCII
++Print pathnames separated by an ASCII
+ .Dv NUL
+ character (character code 0) instead of default NL
+ (newline, character code 10).
+diff --git a/locate/locate/locate.c b/locate/locate/locate.c
+index 315bfd3..2f1ec1f 100644
+--- a/locate/locate/locate.c
++++ b/locate/locate/locate.c
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+  * Copyright (c) 1989, 1993
+  *      The Regents of the University of California.  All rights reserved.
+@@ -35,19 +37,18 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include <sys/cdefs.h>
+ #ifndef lint
+-static const char copyright[] =
+-"@(#) Copyright (c) 1995-1996 Wolfram Schneider, Berlin.\n\
++__COPYRIGHT("@(#) Copyright (c) 1995-1996 Wolfram Schneider, Berlin.\n\
+ @(#) Copyright (c) 1989, 1993\n\
+-        The Regents of the University of California.  All rights reserved.\n";
++        The Regents of the University of California.  All rights reserved.\n");
+ #endif /* not lint */
+ 
+ #ifndef lint
+ #if 0
+-static char sccsid[] = "@(#)locate.c    8.1 (Berkeley) 6/6/93";
++__SCCSID("@(#)locate.c    8.1 (Berkeley) 6/6/93");
+ #endif
+-static const char rcsid[] =
+-  "$FreeBSD: src/usr.bin/locate/locate/locate.c,v 1.17 2006/06/11 17:40:25 maxim Exp $";
++__FBSDID("$FreeBSD$");
+ #endif /* not lint */
+ 
+ /*
+@@ -116,10 +117,8 @@ int f_silent;           /* suppress output, show only count of matches */
+ int f_limit;            /* limit number of output lines, 0 == infinite */
+ u_int counter;          /* counter for matches [-c] */
+ char separator='\n';	/* line separator */
+-#ifdef __APPLE__
+-u_char myctype[UCHAR_MAX + 1];
+-#endif /* __APPLE__ */
+ 
++u_char myctype[UCHAR_MAX + 1];
+ 
+ void    usage(void);
+ void    statistic(FILE *, char *);
+@@ -140,9 +139,7 @@ extern int	check_bigram_char(int);
+ extern char 	*patprep(char *);
+ 
+ int
+-main(argc, argv)
+-        int argc;
+-        char **argv;
++main(int argc, char **argv)
+ {
+         register int ch;
+         char **dbv = NULL;
+@@ -194,7 +191,7 @@ main(argc, argv)
+ 
+         /* no (valid) database as argument */
+         if (dbv == NULL || *dbv == NULL) {
+-                /* try to read database from enviroment */
++                /* try to read database from environment */
+                 if ((path_fcodes = getenv("LOCATE_PATH")) == NULL ||
+ 		     *path_fcodes == '\0')
+                         /* use default database */
+@@ -231,10 +228,13 @@ main(argc, argv)
+ }
+ 
+ 
++/*
++ * Arguments:
++ * db	database
++ * s	search strings
++ */
+ void
+-search_fopen(db, s)
+-	char *db; /* database */
+-	char **s; /* search strings */
++search_fopen(char *db, char **s)
+ {
+ 	FILE *fp;
+ #ifdef DEBUG
+@@ -300,10 +300,13 @@ search_fopen(db, s)
+ } 
+ 
+ #ifdef MMAP
++/*
++ * Arguments:
++ * db	database
++ * s	search strings
++ */
+ void
+-search_mmap(db, s)
+-	char *db; /* database */
+-	char **s; /* search strings */
++search_mmap(char *db, char **s)
+ {
+         struct stat sb;
+         int fd;
+@@ -316,6 +319,10 @@ search_mmap(db, s)
+ 	    fstat(fd, &sb) == -1)
+ 		err(1, "`%s'", db);
+ 	len = sb.st_size;
++	if (len < (2*NBG))
++		errx(1,
++		    "database too small: %s\nRun /usr/libexec/locate.updatedb",
++		    db);
+ 
+ 	if ((p = mmap((caddr_t)0, (size_t)len,
+ 		      PROT_READ, MAP_SHARED,
+@@ -350,7 +357,7 @@ cputime ()
+ {
+ 	struct rusage rus;
+ 
+-	getrusage(0, &rus);
++	getrusage(RUSAGE_SELF, &rus);
+ 	return(rus.ru_utime.tv_sec * 1000 + rus.ru_utime.tv_usec / 1000);
+ }
+ #endif /* DEBUG */
+diff --git a/locate/locate/locate.h b/locate/locate/locate.h
+index d4aef46..5ef97d3 100644
+--- a/locate/locate/locate.h
++++ b/locate/locate/locate.h
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+  * Copyright (c) 1989, 1993
+  *	The Regents of the University of California.  All rights reserved.
+@@ -32,7 +34,7 @@
+  * SUCH DAMAGE.
+  *
+  *	@(#)locate.h	8.1 (Berkeley) 6/6/93
+- * $FreeBSD: src/usr.bin/locate/locate/locate.h,v 1.7 1999/08/28 01:02:59 peter Exp $
++ * $FreeBSD$
+  */
+ 
+ /* Symbolic constants shared by locate.c and code.c */
+@@ -48,26 +50,22 @@
+ #define LDC_MAX        28
+ 
+ /*	128-255 bigram codes (128 most common, as determined by 'updatedb') */
+-#define BIGRAM_MIN    (UCHAR_MAX - CHAR_MAX) 
++#define BIGRAM_MIN    (UCHAR_MAX - SCHAR_MAX) 
+ #define BIGRAM_MAX    UCHAR_MAX
+ 
+ /*	32-127  single character (printable) ascii residue (ie, literal) */
+ #define ASCII_MIN      32
+-#define ASCII_MAX     CHAR_MAX
++#define ASCII_MAX     SCHAR_MAX
+ 
+-/* #define TO7BIT(x)     (x = ( ((u_char)x) & CHAR_MAX )) */
+-#define TO7BIT(x)     (x = x & CHAR_MAX )
++/* #define TO7BIT(x)     (x = ( ((u_char)x) & SCHAR_MAX )) */
++#define TO7BIT(x)     (x = x & SCHAR_MAX )
+ 
+ 
+ #if UCHAR_MAX >= 4096
+    define TOLOWER(ch)	  tolower(ch)
+ #else
+ 
+-#ifdef __APPLE__
+ extern u_char myctype[UCHAR_MAX + 1];
+-#else
+-u_char myctype[UCHAR_MAX + 1];
+-#endif
+ #define TOLOWER(ch)	(myctype[ch])
+ #endif
+ 
+diff --git a/locate/locate/locate.rc b/locate/locate/locate.rc
+index 09fbf0e..e6d60fb 100644
+--- a/locate/locate/locate.rc
++++ b/locate/locate/locate.rc
+@@ -1,7 +1,7 @@
+ #
+ # /etc/locate.rc -  command script for updatedb(8)
+ #
+-# $FreeBSD: src/usr.bin/locate/locate/locate.rc,v 1.9 2005/08/22 08:22:48 cperciva Exp $
++# $FreeBSD$
+ 
+ #
+ # All commented values are the defaults
+@@ -15,12 +15,19 @@
+ # directories to be put in the database
+ #SEARCHPATHS="/"
+ 
+-# directories unwanted in output
++# paths unwanted in output
+ #PRUNEPATHS="/tmp /var/tmp"
+ 
++# directories unwanted in output
++#PRUNEDIRS=""
++
+ # filesystems allowed. Beware: a non-listed filesystem will be pruned
+ # and if the SEARCHPATHS starts in such a filesystem locate will build
+ # an empty database.
+ #
+-# be careful if you add 'nfs'
++# the default list contains all local file systems that are not synthetic,
++# loopback mounts, or read-only, according to lsvfs.
++#
++# be careful if you add 'nfs' or other network file system types or file
++# systems that generally reside on slow or removable devices like cd9660
+ #FILESYSTEMS="hfs ufs apfs"
+diff --git a/locate/locate/locate.updatedb.8 b/locate/locate/locate.updatedb.8
+index 880668a..cf20204 100755
+--- a/locate/locate/locate.updatedb.8
++++ b/locate/locate/locate.updatedb.8
+@@ -28,7 +28,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.\" $FreeBSD: src/usr.bin/locate/locate/locate.updatedb.8,v 1.12 2005/01/18 13:43:50 ru Exp $
++.\" $FreeBSD$
+ .\"
+ .Dd February 11, 1996
+ .Dt LOCATE.UPDATEDB 8
+diff --git a/locate/locate/mklocatedb.sh b/locate/locate/mklocatedb.sh
+index 7231eba..284ea64 100644
+--- a/locate/locate/mklocatedb.sh
++++ b/locate/locate/mklocatedb.sh
+@@ -1,5 +1,7 @@
+ #!/bin/sh
+ #
++# SPDX-License-Identifier: BSD-2-Clause-FreeBSD
++#
+ # Copyright (c) September 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+ # All rights reserved.
+ #
+@@ -28,7 +30,7 @@
+ # 
+ # usage: mklocatedb [-presort] < filelist > database
+ #
+-# $FreeBSD: src/usr.bin/locate/locate/mklocatedb.sh,v 1.13 2002/07/22 05:35:59 tjr Exp $
++# $FreeBSD$
+ 
+ # The directory containing locate subprograms
+ : ${LIBEXECDIR:=/usr/libexec}; export LIBEXECDIR
+diff --git a/locate/locate/pathnames.h b/locate/locate/pathnames.h
+index 8fb0e8c..dfd8084 100644
+--- a/locate/locate/pathnames.h
++++ b/locate/locate/pathnames.h
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1989, 1993
+  *	The Regents of the University of California.  All rights reserved.
+  *
+@@ -31,6 +33,7 @@
+  * SUCH DAMAGE.
+  *
+  *	@(#)pathnames.h	8.1 (Berkeley) 6/6/93
++ * $FreeBSD$
+  */
+ 
+ #define	_PATH_FCODES	"/var/db/locate.database"
+diff --git a/locate/locate/updatedb.sh b/locate/locate/updatedb.sh
+index 2506f22..9af7c7f 100644
+--- a/locate/locate/updatedb.sh
++++ b/locate/locate/updatedb.sh
+@@ -1,5 +1,7 @@
+ #!/bin/sh
+ #
++# SPDX-License-Identifier: BSD-2-Clause
++#
+ # Copyright (c) September 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+ # All rights reserved.
+ #
+@@ -26,18 +28,31 @@
+ #
+ # updatedb - update locate database for local mounted filesystems
+ #
+-# $FreeBSD: src/usr.bin/locate/locate/updatedb.sh,v 1.20 2005/11/12 12:45:08 grog Exp $
+ 
+ if [ "$(id -u)" = "0" ]; then
+-	rc=0
+-	export FCODES=`sudo -u nobody mktemp -t updatedb`
+-	chown nobody $FCODES
+-	tmpdb=`su -fm nobody -c "$0"` || rc=1
++#ifdef __APPLE__
++	self=$(command -v "$0")
++	cd /
++	FCODES=$(sudo -u nobody mktemp -t updatedb)
++	if [ -z "$FCODES" ] || ! [ -f "$FCODES" ]; then
++		echo ">>> ERROR" 1>&2
++		echo ">>> Failed to create a temporary file for database generation." 1>&2
++		exit 1
++	fi
++	export FCODES
++	chown nobody "$FCODES"
++	su -fm nobody -c "$self"
++	rc=$?
+ 	if [ $rc = 0 ]; then
+-		install -m 0444 -o nobody -g wheel $FCODES /var/db/locate.database
++		install -m 0444 -o nobody -g wheel "$FCODES" /var/db/locate.database
+ 	fi
+-	rm $FCODES
++	rm "$FCODES"
+ 	exit $rc
++#else
++#	echo ">>> WARNING" 1>&2
++#	echo ">>> Executing updatedb as root.  This WILL reveal all filenames" 1>&2
++#	echo ">>> on your machine to all login users, which is a security risk." 1>&2
++#endif
+ fi
+ : ${LOCATE_CONFIG="/etc/locate.rc"}
+ if [ -f "$LOCATE_CONFIG" -a -r "$LOCATE_CONFIG" ]; then
+@@ -47,60 +62,77 @@ fi
+ # The directory containing locate subprograms
+ : ${LIBEXECDIR:=/usr/libexec}; export LIBEXECDIR
+ : ${TMPDIR:=/tmp}; export TMPDIR
+-if ! TMPDIR=`mktemp -d $TMPDIR/locateXXXXXXXXXX`; then
++if ! TMPDIR=$(mktemp -d $TMPDIR/locateXXXXXXXXXX); then
+ 	exit 1
+ fi
++tmp=$TMPDIR/_updatedb$$
++trap 'rc=$?; rm -f $tmp; rmdir $TMPDIR; trap - 0; exit $rc' 0 1 2 3 5 10 15
+ 
+ PATH=$LIBEXECDIR:/bin:/usr/bin:$PATH; export PATH
+ 
++#ifdef __APPLE__
+ # 6497475
+ set -o noglob
++#endif
+ 
+-: ${mklocatedb:=locate.mklocatedb}      # make locate database program
+-: ${FCODES:=/var/db/locate.database}    # the database
+-: ${SEARCHPATHS:="/"}                   # directories to be put in the database
+-: ${PRUNEPATHS:="/private/tmp /private/var/folders /private/var/tmp */Backups.backupdb"} # unwanted directories
+-: ${FILESYSTEMS:="hfs ufs apfs"}        # allowed filesystems
++: ${mklocatedb:=locate.mklocatedb}	 # make locate database program
++: ${FCODES:=/var/db/locate.database}	 # the database
++: ${SEARCHPATHS="/"}		# directories to be put in the database
++#ifdef __APPLE__
++: ${PRUNEPATHS="/private/tmp /private/var/folders /private/var/tmp */Backups.backupdb"} # unwanted directories
++: ${PRUNEDIRS=""}	# unwanted directories, in any parent
++: ${FILESYSTEMS="hfs ufs apfs"}		# allowed filesystems
++#else
++#: ${PRUNEPATHS="/tmp /usr/tmp /var/tmp /var/db/freebsd-update"} # unwanted directories
++#: ${PRUNEDIRS=".zfs"}	# unwanted directories, in any parent
++#: ${FILESYSTEMS="$(lsvfs | tail -n +3 | \
++#	egrep -vw "loopback|network|synthetic|read-only|0" | \
++#	cut -d " " -f1)"}		# allowed filesystems
++#endif
+ : ${find:=find}
+ 
+-case X"$SEARCHPATHS" in 
+-	X) echo "$0: empty variable SEARCHPATHS"; exit 1;; esac
+-case X"$FILESYSTEMS" in 
+-	X) echo "$0: empty variable FILESYSTEMS"; exit 1;; esac
++if [ -z "$SEARCHPATHS" ]; then
++	echo "$0: empty variable SEARCHPATHS" >&2; exit 1
++fi
++if [ -z "$FILESYSTEMS" ]; then
++	echo "$0: empty variable FILESYSTEMS" >&2; exit 1
++fi
+ 
+ # Make a list a paths to exclude in the locate run
+ excludes="! (" or=""
+ for fstype in $FILESYSTEMS
+ do
+-	excludes="$excludes $or -fstype $fstype"
+-	or="-or"
++       excludes="$excludes $or -fstype $fstype"
++       or="-or"
+ done
+ excludes="$excludes ) -prune"
+ 
+-case X"$PRUNEPATHS" in
+-	X) ;;
+-	*) for path in $PRUNEPATHS
+-	do
++if [ -n "$PRUNEPATHS" ]; then
++	for path in $PRUNEPATHS; do 
+ 		excludes="$excludes -or -path $path -prune"
+-	done;;
+-esac
++	done
++fi
+ 
++if [ -n "$PRUNEDIRS" ]; then
++	for dir in $PRUNEDIRS; do
++		excludes="$excludes -or -name $dir -type d -prune"
++	done
++fi
++
++#ifdef __APPLE__
+ # Ignore the target of firmlinks
+ while read firmlink; do
+ 	excludes="$excludes -or -path $firmlink -prune"
+ done <<< "$(awk -F'\t' '{print "/System/Volumes/Data/" $2}' /usr/share/firmlinks)"
+-
+-tmp=$TMPDIR/_updatedb$$
+-trap 'rm -f $tmp; rmdir $TMPDIR; exit' 0 1 2 3 5 10 15
++#endif
+ 
+ # search locally
+-# echo $find $SEARCHPATHS $excludes -or -print && exit
+ if $find -s $SEARCHPATHS $excludes -or -print 2>/dev/null |
+         $mklocatedb -presort > $tmp
+ then
+-	case X"`$find $tmp -size -257c -print`" in
+-		X) cat $tmp > $FCODES;;
+-		*) echo "updatedb: locate database $tmp is empty"
+-		   exit 1
+-	esac
++	if ! grep -aq / $tmp; then
++		echo "updatedb: locate database $tmp is empty" >&2
++		exit 1
++	fi
++	install $tmp $FCODES
+ fi
+diff --git a/locate/locate/util.c b/locate/locate/util.c
+index 0a94c9c..9510bcd 100644
+--- a/locate/locate/util.c
++++ b/locate/locate/util.c
+@@ -1,4 +1,6 @@
+ /*
++ * SPDX-License-Identifier: BSD-4-Clause
++ *
+  * Copyright (c) 1995 Wolfram Schneider <wosch@FreeBSD.org>. Berlin.
+  * Copyright (c) 1989, 1993
+  *	The Regents of the University of California.  All rights reserved.
+@@ -34,7 +36,7 @@
+  * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+  * SUCH DAMAGE.
+  *
+- * $FreeBSD: src/usr.bin/locate/locate/util.c,v 1.10 2002/06/24 12:40:11 naddy Exp $
++ * $FreeBSD$
+  */
+ 
+ 
+@@ -71,7 +73,6 @@ check_bigram_char(ch)
+ 	errx(1,
+ 		"locate database header corrupt, bigram char outside 0, %d-%d: %d",  
+ 		ASCII_MIN, ASCII_MAX, ch);
+-	exit(1);
+ }
+ 
+ /* split a colon separated string into a char vector
+@@ -83,17 +84,15 @@ check_bigram_char(ch)
+  *
+  */
+ char **
+-colon(dbv, path, dot)
+-	char **dbv;
+-	char *path;
+-	char *dot; /* default for single ':' */
++colon(char **dbv, char *path, char *dot)
+ {
+-	int vlen, slen;
++	int vlen;
++	long slen;
+ 	char *c, *ch, *p;
+ 	char **pv;
+ 
+ 	if (dbv == NULL) {
+-		if ((dbv = malloc(sizeof(char **))) == NULL)
++		if ((dbv = malloc(sizeof(char *))) == NULL)
+ 			err(1, "malloc");
+ 		*dbv = NULL;
+ 	}
+@@ -123,7 +122,7 @@ colon(dbv, path, dot)
+ 				*(p + slen) = '\0';
+ 			}
+ 			/* increase dbv with element p */
+-			if ((dbv = realloc(dbv, sizeof(char **) * (vlen + 2)))
++			if ((dbv = realloc(dbv, sizeof(char *) * (vlen + 2)))
+ 			    == NULL)
+ 				err(1, "realloc");
+ 			*(dbv + vlen) = p;
+@@ -162,7 +161,7 @@ patprep(name)
+ 
+ 	/* skip trailing metacharacters */
+ 	for (; p >= name; p--)
+-		if (index(LOCATE_REG, *p) == NULL)
++		if (strchr(LOCATE_REG, *p) == NULL)
+ 			break;
+ 
+ 	/* 
+@@ -172,7 +171,7 @@ patprep(name)
+ 	 *        |----< p
+ 	 */
+ 	if (p >= name && 
+-	    (index(p, '[') != NULL || index(p, ']') != NULL)) {
++	    (strchr(p, '[') != NULL || strchr(p, ']') != NULL)) {
+ 		for (p = name; *p != '\0'; p++)
+ 			if (*p == ']' || *p == '[')
+ 				break;
+@@ -183,7 +182,7 @@ patprep(name)
+ 		 * '*\*[a-z]'
+ 		 *    |-------< p
+ 		 */
+-		if (p >= name && index(LOCATE_REG, *p) != NULL)
++		if (p >= name && strchr(LOCATE_REG, *p) != NULL)
+ 			p = name - 1;
+ 	}
+ 	
+@@ -193,7 +192,7 @@ patprep(name)
+ 
+ 	else {
+ 		for (endmark = p; p >= name; p--)
+-			if (index(LOCATE_REG, *p) != NULL)
++			if (strchr(LOCATE_REG, *p) != NULL)
+ 				break;
+ 		for (++p;
+ 		    (p <= endmark) && subp < (globfree + sizeof(globfree));)
+@@ -218,16 +217,16 @@ tolower_word(word)
+ 
+ 
+ /*
+- * Read integer from mmap pointer. 
+- * Essential a simple  ``return *(int *)p'' but avoid sigbus 
++ * Read integer from mmap pointer.
++ * Essentially a simple ``return *(int *)p'' but avoids sigbus
+  * for integer alignment (SunOS 4.x, 5.x).
+  *
+- * Convert network byte order to host byte order if neccessary. 
+- * So we can read on FreeBSD/i386 (little endian) a locate database
++ * Convert network byte order to host byte order if necessary.
++ * So we can read a locate database on FreeBSD/i386 (little endian)
+  * which was built on SunOS/sparc (big endian).
+  */
+ 
+-int 
++int
+ getwm(p)
+ 	caddr_t p;
+ {
+@@ -235,18 +234,19 @@ getwm(p)
+ 		char buf[INTSIZE];
+ 		int i;
+ 	} u;
+-	register int i;
++	register int i, hi;
+ 
+-	for (i = 0; i < INTSIZE; i++)
++	for (i = 0; i < (int)INTSIZE; i++)
+ 		u.buf[i] = *p++;
+ 
+ 	i = u.i;
+ 
+ 	if (i > MAXPATHLEN || i < -(MAXPATHLEN)) {
+-		i = ntohl(i);
+-		if (i > MAXPATHLEN || i < -(MAXPATHLEN))
+-			errx(1, "integer out of +-MAXPATHLEN (%d): %d",
+-			    MAXPATHLEN, abs(i) < abs(htonl(i)) ? i : htonl(i));
++		hi = ntohl(i);
++		if (hi > MAXPATHLEN || hi < -(MAXPATHLEN))
++			errx(1, "integer out of +-MAXPATHLEN (%d): %u",
++			    MAXPATHLEN, abs(i) < abs(hi) ? i : hi);
++		return(hi);
+ 	}
+ 	return(i);
+ }
+@@ -254,7 +254,7 @@ getwm(p)
+ /*
+  * Read integer from stream.
+  *
+- * Convert network byte order to host byte order if neccessary. 
++ * Convert network byte order to host byte order if necessary.
+  * So we can read on FreeBSD/i386 (little endian) a locate database
+  * which was built on SunOS/sparc (big endian).
+  */
+@@ -263,16 +263,16 @@ int
+ getwf(fp)
+ 	FILE *fp;
+ {
+-	register int word;
++	register int word, hword;
+ 
+ 	word = getw(fp);
+ 
+ 	if (word > MAXPATHLEN || word < -(MAXPATHLEN)) {
+-		word = ntohl(word);
+-		if (word > MAXPATHLEN || word < -(MAXPATHLEN))
+-			errx(1, "integer out of +-MAXPATHLEN (%d): %d",
+-			    MAXPATHLEN, abs(word) < abs(htonl(word)) ? word :
+-				htonl(word));
++		hword = ntohl(word);
++		if (hword > MAXPATHLEN || hword < -(MAXPATHLEN))
++			errx(1, "integer out of +-MAXPATHLEN (%d): %u",
++			    MAXPATHLEN, abs(word) < abs(hword) ? word : hword);
++		return(hword);
+ 	}
+ 	return(word);
+ }
+diff --git a/lockf/lockf.1 b/lockf/lockf.1
+new file mode 100644
+index 0000000..d730331
+--- /dev/null
++++ b/lockf/lockf.1
+@@ -0,0 +1,260 @@
++.\"
++.\" Copyright (C) 1998 John D. Polstra.  All rights reserved.
++.\"
++.\" Redistribution and use in source and binary forms, with or without
++.\" modification, are permitted provided that the following conditions
++.\" are met:
++.\" 1. Redistributions of source code must retain the above copyright
++.\"    notice, this list of conditions and the following disclaimer.
++.\" 2. Redistributions in binary form must reproduce the above copyright
++.\"    notice, this list of conditions and the following disclaimer in the
++.\"    documentation and/or other materials provided with the distribution.
++.\"
++.\" THIS SOFTWARE IS PROVIDED BY JOHN D. POLSTRA AND CONTRIBUTORS ``AS IS'' AND
++.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++.\" ARE DISCLAIMED.  IN NO EVENT SHALL JOHN D. POLSTRA OR CONTRIBUTORS BE LIABLE
++.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++.\" SUCH DAMAGE.
++.\"
++.Dd November 25, 2023
++.Dt LOCKF 1
++.Os
++.Sh NAME
++.Nm lockf
++.Nd execute a command while holding a file lock
++.Sh SYNOPSIS
++.Nm
++.Op Fl knsw
++.Op Fl t Ar seconds
++.Ar file
++.Ar command
++.Op Ar arguments
++.Nm
++.Op Fl s
++.Op Fl t Ar seconds
++.Ar fd
++.Sh DESCRIPTION
++The
++.Nm
++utility acquires an exclusive lock on a
++.Ar file ,
++creating it if necessary,
++.Bf Em
++and removing the file on exit unless explicitly told not to.
++.Ef
++While holding the lock, it executes a
++.Ar command
++with optional
++.Ar arguments .
++After the
++.Ar command
++completes,
++.Nm
++releases the lock, and removes the
++.Ar file
++unless the
++.Fl k
++option is specified.
++.Bx Ns -style
++locking is used, as described in
++.Xr flock 2 ;
++the mere existence of the
++.Ar file
++is not considered to constitute a lock.
++.Pp
++.Nm
++may also be used to operate on a file descriptor instead of a file.
++If no
++.Ar command
++is supplied, then
++.Ar fd
++must be a file descriptor.
++The version with a
++.Ar command
++may also be used with a file descriptor by supplying it as a path
++.Pa /dev/fd/N ,
++where N is the desired file descriptor.
++The
++.Fl k
++option is implied when a file descriptor is in use, and the
++.Fl n
++and
++.Fl w
++options are silently ignored.
++This can be used to lock inside a shell script.
++.Pp
++If the
++.Nm
++utility is being used to facilitate concurrency between a number
++of processes, it is recommended that the
++.Fl k
++option be used.
++This will guarantee lock ordering, as well as implement
++a performance enhanced algorithm which minimizes CPU load associated
++with concurrent unlink, drop and re-acquire activity.
++It should be noted
++that if the
++.Fl k
++option is not used, then no guarantees around lock ordering can be made.
++.Pp
++The following options are supported:
++.Bl -tag -width ".Fl t Ar seconds"
++.It Fl k
++Causes the lock file to be kept (not removed) after the command
++completes.
++.It Fl s
++Causes
++.Nm
++to operate silently.
++Failure to acquire the lock is indicated only in the exit status.
++.It Fl n
++Causes
++.Nm
++to fail if the specified lock
++.Ar file
++does not exist.
++If
++.Fl n
++is not specified,
++.Nm
++will create
++.Ar file
++if necessary.
++.It Fl t Ar seconds
++Specifies a timeout for waiting for the lock.
++By default,
++.Nm
++waits indefinitely to acquire the lock.
++If a timeout is specified with this option,
++.Nm
++will wait at most the given number of
++.Ar seconds
++before giving up.
++A timeout of 0 may be given, in which case
++.Nm
++will fail unless it can acquire the lock immediately.
++When a lock times out,
++.Ar command
++is
++.Em not
++executed.
++.It Fl w
++Causes
++.Nm
++to open
++.Ar file
++for writing rather than reading.
++This is necessary on filesystems (including NFSv4) where a file which
++has been opened read-only cannot be exclusively locked.
++.El
++.Pp
++In no event will
++.Nm
++break a lock that is held by another process.
++.Sh EXIT STATUS
++If
++.Nm
++successfully acquires the lock, it returns the exit status produced by
++.Ar command .
++Otherwise, it returns one of the exit codes defined in
++.Xr sysexits 3 ,
++as follows:
++.Bl -tag -width ".Dv EX_CANTCREAT"
++.It Dv EX_TEMPFAIL
++The specified lock file was already locked by another process.
++.It Dv EX_CANTCREAT
++The
++.Nm
++utility
++was unable to create the lock file, e.g., because of insufficient access
++privileges.
++.It Dv EX_UNAVAILABLE
++The
++.Fl n
++option is specified and the specified lock file does not exist.
++.It Dv EX_USAGE
++There was an error on the
++.Nm
++command line.
++.It Dv EX_OSERR
++A system call (e.g.,
++.Xr fork 2 )
++failed unexpectedly.
++.It Dv EX_SOFTWARE
++The
++.Ar command
++did not exit normally,
++but may have been signaled or stopped.
++.El
++.Sh EXAMPLES
++The first job takes a lock and sleeps for 5 seconds in the background.
++The second job tries to get the lock and timeouts after 1 second (PID numbers
++will differ):
++.Bd -literal -offset indent
++$ lockf mylock sleep 5 & lockf -t 1 mylock echo "Success"
++[1] 94410
++lockf: mylock: already locked
++.Ed
++.Pp
++The first job takes a lock and sleeps for 1 second in the background.
++The second job waits up to 5 seconds to take the lock and echoes the message on
++success (PID numbers will differ):
++.Bd -literal -offset indent
++$ lockf mylock sleep 1 & lockf -t 5 mylock echo "Success"
++[1] 19995
++Success
++[1]+  Done                    lockf mylock sleep 1
++.Ed
++Lock a file and run a script, return immediately if the lock is not
++available. Do not delete the file afterward so lock order is
++guaranteed.
++.Pp
++.Dl $ lockf -t 0 -k /tmp/my.lock myscript
++.Pp
++Protect a section of a shell script with a lock, wait up to 5 seconds
++for it to become available.
++Note that the shell script has opened the lock file
++.Fa /tmp/my.lock ,
++and
++.Nm
++is performing the lock call exclusively via the passed in file descriptor (9).
++In this case
++.Fl k
++is implied, and
++.Fl w
++has no effect because the file has already been opened by the shell.
++This example assumes that
++.Ql >
++is implemented in the shell by opening and truncating
++.Pa /tmp/my.lock ,
++rather than by replacing the lock file.
++.Bd -literal -offset indent
++(
++	lockf -s -t 5 9
++	if [ $? -ne 0 ]; then
++		echo "Failed to obtain lock"
++		exit 1
++	fi
++
++	echo Start
++	# Do some stuff
++	echo End
++) 9>/tmp/my.lock
++.Ed
++.Sh SEE ALSO
++.Xr flock 2 ,
++.Xr lockf 3 ,
++.Xr sysexits 3
++.Sh HISTORY
++A
++.Nm
++utility first appeared in
++.Fx 2.2 .
++.Sh AUTHORS
++.An John Polstra Aq Mt jdp@polstra.com
+diff --git a/lockf/lockf.c b/lockf/lockf.c
+new file mode 100644
+index 0000000..dd02bf2
+--- /dev/null
++++ b/lockf/lockf.c
+@@ -0,0 +1,353 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (C) 1997 John D. Polstra.  All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY JOHN D. POLSTRA AND CONTRIBUTORS ``AS IS'' AND
++ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED.  IN NO EVENT SHALL JOHN D. POLSTRA OR CONTRIBUTORS BE LIABLE
++ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++ * SUCH DAMAGE.
++ */
++
++#include <sys/cdefs.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++
++#include <assert.h>
++#include <err.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sysexits.h>
++#include <unistd.h>
++
++#define	FDLOCK_PREFIX	"/dev/fd/"
++
++union lock_subject {
++	long		 subj_fd;
++	const char	*subj_name;
++};
++
++static int acquire_lock(union lock_subject *subj, int flags, int silent);
++static void cleanup(void);
++static void killed(int sig);
++static void timeout(int sig);
++static void usage(void) __dead2;
++static void wait_for_lock(const char *name);
++
++static const char *lockname;
++static int lockfd = -1;
++static int keep;
++static int fdlock;
++static volatile sig_atomic_t timed_out;
++
++/*
++ * Check if fdlock is implied by the given `lockname`.  We'll write the fd that
++ * is represented by it out to ofd, and the caller is expected to do any
++ * necessary validation on it.
++ */
++static int
++fdlock_implied(const char *name, long *ofd)
++{
++	char *endp;
++	long fd;
++
++	if (strncmp(name, FDLOCK_PREFIX, sizeof(FDLOCK_PREFIX) - 1) != 0)
++		return (0);
++
++	/* Skip past the prefix. */
++	name += sizeof(FDLOCK_PREFIX) - 1;
++	errno = 0;
++	fd = strtol(name, &endp, 10);
++	if (errno != 0 || *endp != '\0')
++		return (0);
++
++	*ofd = fd;
++	return (1);
++}
++
++/*
++ * Execute an arbitrary command while holding a file lock.
++ */
++int
++main(int argc, char **argv)
++{
++	int ch, flags, silent, status;
++	long long waitsec;
++	pid_t child;
++	union lock_subject subj;
++
++	silent = keep = 0;
++	flags = O_CREAT | O_RDONLY;
++	waitsec = -1;	/* Infinite. */
++	while ((ch = getopt(argc, argv, "knst:w")) != -1) {
++		switch (ch) {
++		case 'k':
++			keep = 1;
++			break;
++		case 'n':
++			flags &= ~O_CREAT;
++			break;
++		case 's':
++			silent = 1;
++			break;
++		case 't':
++		{
++			const char *errstr;
++
++			waitsec = strtonum(optarg, 0, UINT_MAX, &errstr);
++			if (errstr != NULL)
++				errx(EX_USAGE,
++				    "invalid timeout \"%s\"", optarg);
++		}
++			break;
++		case 'w':
++			flags = (flags & ~O_RDONLY) | O_WRONLY;
++			break;
++		default:
++			usage();
++		}
++	}
++
++	argc -= optind;
++	argv += optind;
++
++	if (argc == 0)
++		usage();
++
++	lockname = argv[0];
++
++	argc--;
++	argv++;
++
++	/*
++	 * If there aren't any arguments left, then we must be in fdlock mode.
++	 */
++	if (argc == 0 && *lockname != '/') {
++		fdlock = 1;
++		subj.subj_fd = -1;
++	} else {
++		fdlock = fdlock_implied(lockname, &subj.subj_fd);
++		if (argc == 0 && !fdlock) {
++			fprintf(stderr, "Expected fd, got '%s'\n", lockname);
++			usage();
++		}
++	}
++
++	if (fdlock) {
++		if (subj.subj_fd < 0) {
++			char *endp;
++
++			errno = 0;
++			subj.subj_fd = strtol(lockname, &endp, 10);
++			if (errno != 0 || *endp != '\0') {
++				fprintf(stderr, "Expected fd, got '%s'\n",
++				    lockname);
++				usage();
++			}
++		}
++
++		if (subj.subj_fd < 0 || subj.subj_fd > INT_MAX) {
++			fprintf(stderr, "fd '%ld' out of range\n",
++			    subj.subj_fd);
++			usage();
++		}
++	} else {
++		subj.subj_name = lockname;
++	}
++
++	if (waitsec > 0) {		/* Set up a timeout. */
++		struct sigaction act;
++
++		act.sa_handler = timeout;
++		sigemptyset(&act.sa_mask);
++		act.sa_flags = 0;	/* Note that we do not set SA_RESTART. */
++		sigaction(SIGALRM, &act, NULL);
++		alarm((unsigned int)waitsec);
++	}
++	/*
++	 * If the "-k" option is not given, then we must not block when
++	 * acquiring the lock.  If we did, then the lock holder would
++	 * unlink the file upon releasing the lock, and we would acquire
++	 * a lock on a file with no directory entry.  Then another
++	 * process could come along and acquire the same lock.  To avoid
++	 * this problem, we separate out the actions of waiting for the
++	 * lock to be available and of actually acquiring the lock.
++	 *
++	 * That approach produces behavior that is technically correct;
++	 * however, it causes some performance & ordering problems for
++	 * locks that have a lot of contention.  First, it is unfair in
++	 * the sense that a released lock isn't necessarily granted to
++	 * the process that has been waiting the longest.  A waiter may
++	 * be starved out indefinitely.  Second, it creates a thundering
++	 * herd situation each time the lock is released.
++	 *
++	 * When the "-k" option is used, the unlink race no longer
++	 * exists.  In that case we can block while acquiring the lock,
++	 * avoiding the separate step of waiting for the lock.  This
++	 * yields fairness and improved performance.
++	 */
++	lockfd = acquire_lock(&subj, flags | O_NONBLOCK, silent);
++	while (lockfd == -1 && !timed_out && waitsec != 0) {
++		if (keep || fdlock)
++			lockfd = acquire_lock(&subj, flags, silent);
++		else {
++			wait_for_lock(lockname);
++			lockfd = acquire_lock(&subj, flags | O_NONBLOCK,
++			    silent);
++		}
++	}
++	if (waitsec > 0)
++		alarm(0);
++	if (lockfd == -1) {		/* We failed to acquire the lock. */
++		if (silent)
++			exit(EX_TEMPFAIL);
++		errx(EX_TEMPFAIL, "%s: already locked", lockname);
++	}
++
++	/* At this point, we own the lock. */
++
++	/* Nothing else to do for FD lock, just exit */
++	if (argc == 0) {
++		assert(fdlock);
++		return 0;
++	}
++
++	if (atexit(cleanup) == -1)
++		err(EX_OSERR, "atexit failed");
++	if ((child = fork()) == -1)
++		err(EX_OSERR, "cannot fork");
++	if (child == 0) {	/* The child process. */
++		close(lockfd);
++		execvp(argv[0], argv);
++		warn("%s", argv[0]);
++		_exit(1);
++	}
++	/* This is the parent process. */
++	signal(SIGINT, SIG_IGN);
++	signal(SIGQUIT, SIG_IGN);
++	signal(SIGTERM, killed);
++	fclose(stdin);
++	fclose(stdout);
++	fclose(stderr);
++	if (waitpid(child, &status, 0) == -1)
++		exit(EX_OSERR);
++	return (WIFEXITED(status) ? WEXITSTATUS(status) : EX_SOFTWARE);
++}
++
++/*
++ * Try to acquire a lock on the given file/fd, creating the file if
++ * necessary.  The flags argument is O_NONBLOCK or 0, depending on
++ * whether we should wait for the lock.  Returns an open file descriptor
++ * on success, or -1 on failure.
++ */
++static int
++acquire_lock(union lock_subject *subj, int flags, int silent)
++{
++	int fd;
++
++	if (fdlock) {
++		assert(subj->subj_fd >= 0 && subj->subj_fd <= INT_MAX);
++		fd = (int)subj->subj_fd;
++
++		if (flock(fd, LOCK_EX | LOCK_NB) == -1) {
++			if (errno == EAGAIN || errno == EINTR)
++				return (-1);
++			err(EX_CANTCREAT, "cannot lock fd %d", fd);
++		}
++	} else if ((fd = open(subj->subj_name, O_EXLOCK|flags, 0666)) == -1) {
++		if (errno == EAGAIN || errno == EINTR)
++			return (-1);
++		else if (errno == ENOENT && (flags & O_CREAT) == 0) {
++			if (!silent)
++				warn("%s", subj->subj_name);
++			exit(EX_UNAVAILABLE);
++		}
++		err(EX_CANTCREAT, "cannot open %s", subj->subj_name);
++	}
++	return (fd);
++}
++
++/*
++ * Remove the lock file.
++ */
++static void
++cleanup(void)
++{
++
++	if (keep || fdlock)
++		flock(lockfd, LOCK_UN);
++	else
++		unlink(lockname);
++}
++
++/*
++ * Signal handler for SIGTERM.  Cleans up the lock file, then re-raises
++ * the signal.
++ */
++static void
++killed(int sig)
++{
++
++	cleanup();
++	signal(sig, SIG_DFL);
++	if (kill(getpid(), sig) == -1)
++		_Exit(EX_OSERR);
++}
++
++/*
++ * Signal handler for SIGALRM.
++ */
++static void
++timeout(int sig __unused)
++{
++
++	timed_out = 1;
++}
++
++static void
++usage(void)
++{
++
++	fprintf(stderr,
++	    "usage: lockf [-knsw] [-t seconds] file command [arguments]\n"
++	    "       lockf [-s] [-t seconds] fd\n");
++	exit(EX_USAGE);
++}
++
++/*
++ * Wait until it might be possible to acquire a lock on the given file.
++ * If the file does not exist, return immediately without creating it.
++ */
++static void
++wait_for_lock(const char *name)
++{
++	int fd;
++
++	if ((fd = open(name, O_RDONLY|O_EXLOCK, 0666)) == -1) {
++		if (errno == ENOENT || errno == EINTR)
++			return;
++		err(EX_CANTCREAT, "cannot open %s", name);
++	}
++	close(fd);
++}
+diff --git a/realpath/realpath.1 b/realpath/realpath.1
+new file mode 100644
+index 0000000..f9ba929
+--- /dev/null
++++ b/realpath/realpath.1
+@@ -0,0 +1,86 @@
++.\"-
++.\" Copyright (c) 1990, 1993
++.\"	The Regents of the University of California.  All rights reserved.
++.\"
++.\" This code is derived from software contributed to Berkeley by
++.\" the Institute of Electrical and Electronics Engineers, Inc.
++.\"
++.\" Redistribution and use in source and binary forms, with or without
++.\" modification, are permitted provided that the following conditions
++.\" are met:
++.\" 1. Redistributions of source code must retain the above copyright
++.\"    notice, this list of conditions and the following disclaimer.
++.\" 2. Redistributions in binary form must reproduce the above copyright
++.\"    notice, this list of conditions and the following disclaimer in the
++.\"    documentation and/or other materials provided with the distribution.
++.\" 3. Neither the name of the University nor the names of its contributors
++.\"    may be used to endorse or promote products derived from this software
++.\"    without specific prior written permission.
++.\"
++.\" THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
++.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
++.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++.\" SUCH DAMAGE.
++.\"
++.\"     @(#)pwd.1	8.2 (Berkeley) 4/28/95
++.\" From: src/bin/pwd/pwd.1,v 1.11 2000/11/20 11:39:39 ru Exp
++.\" $FreeBSD$
++.\"
++.Dd June 21, 2011
++.Dt REALPATH 1
++.Os
++.Sh NAME
++.Nm realpath
++.Nd return resolved physical path
++.Sh SYNOPSIS
++.Nm
++.Op Fl q
++.Op Ar path ...
++.Sh DESCRIPTION
++The
++.Nm
++utility uses the
++.Xr realpath 3
++function to resolve all symbolic links, extra
++.Ql /
++characters and references to
++.Pa /./
++and
++.Pa /../
++in
++.Ar path .
++If
++.Ar path
++is absent, the current working directory
++.Pq Sq Pa .\&
++is assumed.
++.Pp
++If
++.Fl q
++is specified, warnings will not be printed when
++.Xr realpath 3
++fails.
++.Sh EXIT STATUS
++.Ex -std
++.Sh EXAMPLES
++Show the physical path of the
++.Pa /dev/log
++directory silencing warnings if any:
++.Bd -literal -offset indent
++$ realpath -q /dev/log
++/var/run/log
++.Ed
++.Sh SEE ALSO
++.Xr realpath 3
++.Sh HISTORY
++The
++.Nm
++utility first appeared in
++.Fx 4.3 .
+diff --git a/realpath/realpath.c b/realpath/realpath.c
+new file mode 100644
+index 0000000..bc060bf
+--- /dev/null
++++ b/realpath/realpath.c
+@@ -0,0 +1,84 @@
++/*-
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Copyright (c) 1991, 1993, 1994
++ *	The Regents of the University of California.  All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ * 3. Neither the name of the University nor the names of its contributors
++ *    may be used to endorse or promote products derived from this software
++ *    without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
++ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
++ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++ * SUCH DAMAGE.
++ */
++
++#include <sys/cdefs.h>
++__FBSDID("$FreeBSD$");
++
++#include <sys/param.h>
++
++#include <err.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++static void usage(void) __dead2;
++
++int
++main(int argc, char *argv[])
++{
++	char buf[PATH_MAX];
++	char *p;
++	const char *path;
++	int ch, qflag, rval;
++
++	qflag = 0;
++	while ((ch = getopt(argc, argv, "q")) != -1) {
++		switch (ch) {
++		case 'q':
++			qflag = 1;
++			break;
++		case '?':
++		default:
++			usage();
++		}
++	}
++	argc -= optind;
++	argv += optind;
++	path = *argv != NULL ? *argv++ : ".";
++	rval  = 0;
++	do {
++		if ((p = realpath(path, buf)) == NULL) {
++			if (!qflag)
++				warn("%s", path);
++			rval = 1;
++		} else
++			(void)printf("%s\n", p);
++	} while ((path = *argv++) != NULL);
++	exit(rval);
++}
++
++static void
++usage(void)
++{
++
++	(void)fprintf(stderr, "usage: realpath [-q] [path ...]\n");
++  	exit(1);
++}

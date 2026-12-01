@@ -1,0 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index fa91730..06942b4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -183,7 +183,9 @@ install(TARGETS libdtrace DESTINATION libexec/darling/usr/lib)
+ 
+ add_darling_executable(dtrace cmd/dtrace/dtrace.c)
+ target_link_libraries(dtrace libdtrace IOKit)
+-install(TARGETS dtrace DESTINATION libexec/darling/usr/bin)
++# macOS 15.5 has dtrace in /usr/sbin (lockstat and plockstat stay in /usr/bin).
++install(TARGETS dtrace DESTINATION libexec/darling/usr/sbin)
++install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/dtrace\")")
+ 
+ add_darling_executable(lockstat cmd/lockstat/lockstat.c cmd/lockstat/sym.c)
+ target_link_libraries(lockstat libdtrace)

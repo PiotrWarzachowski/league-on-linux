@@ -1,0 +1,15 @@
+diff --git a/vifs.tproj/CMakeLists.txt b/vifs.tproj/CMakeLists.txt
+index e0d9ad1..c4083d7 100644
+--- a/vifs.tproj/CMakeLists.txt
++++ b/vifs.tproj/CMakeLists.txt
+@@ -4,6 +4,9 @@ add_darling_executable(vifs
+ 	vifs.c
+ )
+ 
+-install(TARGETS trace DESTINATION libexec/darling/usr/sbin)
++# macOS 15.5 has /usr/sbin/vifs (trace is /usr/bin/trace, from trace.tproj).
++install(TARGETS vifs DESTINATION libexec/darling/usr/sbin)
++# Earlier installs put a second trace here instead of vifs.
++install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/sbin/trace\")")
+ 
+ install(FILES vifs.8 DESTINATION libexec/darling/usr/share/man/man8)

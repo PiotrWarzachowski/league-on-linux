@@ -104,7 +104,9 @@
         "src/tools/scutil.c",
         "src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.c",
         "src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h",
-        "src/tools/plutil.c"
+        "src/tools/plutil.c",
+        "src/tools/csrutil.c",
+        "src/tools/uuidgen.c"
       ]
     },
     {
@@ -501,6 +503,149 @@
       "path": "src/external/cctools-port",
       "revision": "d9456c221e1f462e17c0b3297748bc089d5a861e",
       "patch": "patches/cctools-port.patch"
+    },
+    {
+      "path": "src/external/file_cmds",
+      "revision": "c0d72b5c98888a9d8e0b73cf8aac0df908e615f2",
+      "repository": "https://github.com/darlinghq/darling-file_cmds.git",
+      "patch": "patches/file_cmds.patch",
+      "modified_files": 1,
+      "new_files": [
+        "truncate/truncate.1",
+        "truncate/truncate.c"
+      ]
+    },
+    {
+      "path": "src/external/text_cmds",
+      "revision": "3edd740c82b8b87c17ec9cfaae7606f6176626df",
+      "repository": "https://github.com/darlinghq/darling-text_cmds.git",
+      "patch": "patches/text_cmds.patch",
+      "modified_files": 9,
+      "new_files": [
+        "bintrans/apple_base64.c",
+        "bintrans/b64decode.1",
+        "bintrans/b64encode.1",
+        "bintrans/base64.1",
+        "bintrans/bintrans.1",
+        "bintrans/bintrans.c",
+        "bintrans/bintrans.h",
+        "bintrans/qp.c",
+        "bintrans/uudecode.c",
+        "bintrans/uuencode.c",
+        "grep/zgrep.1",
+        "md5/libmd/libmd.c",
+        "md5/libmd/libmd.h",
+        "md5/libmd/md5.h",
+        "md5/libmd/sha.h",
+        "md5/libmd/sha224.h",
+        "md5/libmd/sha256.h",
+        "md5/libmd/sha384.h",
+        "md5/libmd/sha512.h"
+      ]
+    },
+    {
+      "path": "src/external/shell_cmds",
+      "revision": "5191dabbeff0aec230fc1275bae1653281ba52b2",
+      "repository": "https://github.com/darlinghq/darling-shell_cmds.git",
+      "patch": "patches/shell_cmds.patch",
+      "modified_files": 14,
+      "new_files": [
+        "lockf/lockf.1",
+        "lockf/lockf.c",
+        "realpath/realpath.1",
+        "realpath/realpath.c"
+      ]
+    },
+    {
+      "path": "src/external/bzip2",
+      "revision": "dc8c6839093afed1f288715260d32314ad362084",
+      "repository": "https://github.com/darlinghq/darling-bzip2.git",
+      "patch": "patches/bzip2.patch",
+      "modified_files": 2,
+      "new_files": []
+    },
+    {
+      "path": "src/external/grep",
+      "revision": "62d70fada3a01de87aff927a86b8df0f7f2a837a",
+      "repository": "https://github.com/darlinghq/darling-grep.git",
+      "patch": "patches/grep.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/installer",
+      "revision": "88764e6149f92f1747442c27ab00231f40de278c",
+      "repository": "https://github.com/darlinghq/darling-installer.git",
+      "patch": "patches/installer.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/dtrace",
+      "revision": "fd2a404c772e8ce1d29f210032e9831fa845f688",
+      "repository": "https://github.com/darlinghq/darling-dtrace.git",
+      "patch": "patches/dtrace.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/cups",
+      "revision": "51b7c251ef5ff81adc20284544394de8cc2e1315",
+      "repository": "https://github.com/darlinghq/darling-cups.git",
+      "patch": "patches/cups.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/network_cmds",
+      "revision": "9a0a90e2021ecdde91986b91f65a236eda158023",
+      "repository": "https://github.com/darlinghq/darling-network_cmds.git",
+      "patch": "patches/network_cmds.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/system_cmds",
+      "revision": "b01129f3dc0ecab524dbd0fd08e29ec9f0e18196",
+      "repository": "https://github.com/darlinghq/darling-system_cmds.git",
+      "patch": "patches/system_cmds.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/sqlite",
+      "revision": "3472e2568cb7fcc25fe91af80da8d2fe884d9ac0",
+      "repository": "https://github.com/darlinghq/darling-sqlite.git",
+      "patch": "patches/sqlite.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/libxml2",
+      "revision": "d4f2967c8ca84a23a886978098c0520fe2963b92",
+      "repository": "https://github.com/darlinghq/darling-libxml2.git",
+      "patch": "patches/libxml2.patch",
+      "modified_files": 1,
+      "new_files": []
+    },
+    {
+      "path": "src/external/libiconv",
+      "revision": "0d6f47d33a7cc97e468e864099fff74875b41937",
+      "repository": "https://github.com/darlinghq/darling-libiconv.git",
+      "patch": "patches/libiconv.patch",
+      "modified_files": 1,
+      "new_files": [
+        "darling/iconv/iconv.1",
+        "darling/iconv/iconv.c"
+      ]
+    },
+    {
+      "path": "src/external/DSTools",
+      "revision": "e015256b16965ac032412f2277c608c7213c03b3",
+      "repository": "https://github.com/darlinghq/darling-DSTools.git",
+      "patch": "patches/DSTools.patch",
+      "modified_files": 2,
+      "new_files": []
     }
   ],
   "omitted": [

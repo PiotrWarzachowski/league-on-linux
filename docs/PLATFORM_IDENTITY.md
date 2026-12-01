@@ -492,13 +492,33 @@ no devices, volumes or data.
   `/Library/Preferences/SystemConfiguration/preferences.plist`, as configd's
   own fallback does. HostName is "not set", as on a Mac where nobody set it,
   and the interactive and `--set` commands are unavailable without configd.
-  `/usr/bin/od` is hexdump's od mode, `/bin/hostname` and `/usr/bin/du` link
-  to the copies Darling installs in `/usr/bin` and `/bin`. `/usr/bin/plutil`
+  `/usr/bin/od` is hexdump's od mode. `/usr/bin/plutil`
   takes macOS 15.5's commands (`-lint`, `-p`, `-convert` to xml1, binary1,
   json, swift, objc or raw, `-extract`, `-type`, `-insert`, `-replace`,
   `-remove`, `-create`, `-help`) and prints their output, messages and exit
   codes, `-p`'s Finder key order included. CoreFoundation reads the XML,
   binary and OpenStep formats and writes XML and binary.
+- The command-line tool set has macOS 15.5's paths and link types
+  (`tests/test_macos_command_line_layout.py` holds the list). `grep` is
+  text_cmds' BSD grep in `/usr/bin`, with `egrep`, `fgrep`, `zgrep`, `zegrep`,
+  `zfgrep`, `bzgrep`, `bzegrep` and `bzfgrep` as hard links of it; GNU grep
+  2.5.1 in `/bin` is gone. `/sbin/md5` is text_cmds-195's md5 with
+  `md5sum`, `sha1`, `sha224`, `sha256`, `sha384`, `sha512` and their `*sum`
+  forms hard-linked to it, its libmd digests built over CommonCrypto.
+  `/usr/bin/stat`, `readlink`, `cksum`/`sum`, `bzip2`/`bunzip2`/`bzcat`,
+  `gzip`/`gunzip`/`gzcat`/`zcat`, `compress`/`uncompress`, the gzip and bzip2
+  scripts, `shar`, `du`, `truncate`, `lockf`, `w`/`uptime`, `locate`,
+  `base64` (bintrans, with `b64encode`/`b64decode`), `iconv` (Apple's
+  libiconv-115 front end over GNU libiconv), `xmllint`, `sqlite3`,
+  `dscacheutil`, `csrutil` and `uuidgen` are in `/usr/bin`; `/bin/[`,
+  `/bin/realpath`, `/bin/link`, `/bin/hostname`, `/sbin/mknod` and
+  `/sbin/ping` in `/bin` and `/sbin`; `installer`, `pkgutil`, `dtrace`,
+  `vifs` and the `cupsenable`/`cupsdisable`/`cupsreject` links in `/usr/sbin`.
+  `csrutil` reports System Integrity Protection and Authenticated Root as
+  enabled and gives macOS's Recovery OS refusal for every change; `uuidgen`
+  prints upper case. Install rules remove the copies earlier installs left at
+  Darling's old paths. `/usr/bin/uninstaller` (Darling's package uninstaller,
+  which macOS lacks) and `/sbin/rtsol` stay.
 - `kern.hostname`, `gethostname()`, `uname -n` and `hostname` report
   LocalHostName plus `.local`, the name `scutil --get LocalHostName` returns,
   read from `/Library/Preferences/SystemConfiguration/preferences.plist` as

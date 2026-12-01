@@ -1,0 +1,17 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1cb6f34..b595ac1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -87,3 +87,12 @@ InstallSymlink("libxml2.2.dylib" "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/li
+ 
+ install(FILES libxml2/xml2-config.1 DESTINATION libexec/darling/usr/share/man/man1)
+ install(FILES libxml2/libxml.3 DESTINATION libexec/darling/usr/share/man/man3)
++
++# xmllint, as macOS 15.5 ships it in /usr/bin.
++if (NOT DARLING_NO_EXECUTABLES)
++	include(darling_exe)
++	add_darling_executable(xmllint libxml2/xmllint.c)
++	target_link_libraries(xmllint xml2)
++	install(TARGETS xmllint DESTINATION libexec/darling/usr/bin)
++	install(FILES libxml2/doc/xmllint.1 DESTINATION libexec/darling/usr/share/man/man1)
++endif (NOT DARLING_NO_EXECUTABLES)

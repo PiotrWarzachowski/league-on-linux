@@ -1,0 +1,26 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5463f72..04be640 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -63,12 +63,13 @@ set(grep_sources
+ 
+ 	)
+ 
+-add_darling_executable(grep ${grep_sources})
+-target_link_libraries(grep pcre)
++# macOS 15.5 ships BSD grep (text_cmds) as /usr/bin/grep and its variants;
++# text_cmds builds and installs it, so this GNU grep 2.5.1 is no longer built.
+ 
+-install(TARGETS grep
+-	DESTINATION libexec/darling/bin)
+-
+-install(FILES grep.1 egrep.1 fgrep.1 DESTINATION libexec/darling/usr/share/man/man1)
+-InstallSymlink("grep" "${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/egrep")
+-InstallSymlink("grep" "${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/fgrep")
++# Earlier installs put GNU grep in /bin, where macOS has no grep.
++install(CODE "file(REMOVE
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/grep\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/egrep\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/fgrep\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/share/man/man1/egrep.1\"
++	\"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/share/man/man1/fgrep.1\")")

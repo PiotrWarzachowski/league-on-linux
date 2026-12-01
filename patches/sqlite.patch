@@ -1,0 +1,15 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f654069..13f114f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -30,7 +30,10 @@ if (NOT DARLING_NO_EXECUTABLES)
+ 	include(darling_exe)
+ 	add_darling_executable(sqlite shell.c)
+ 	target_link_libraries(sqlite sqlite3)
++	# macOS 15.5 calls the shell /usr/bin/sqlite3 and has no /usr/bin/sqlite.
++	set_target_properties(sqlite PROPERTIES OUTPUT_NAME sqlite3)
+ 
+ 	install(TARGETS sqlite DESTINATION libexec/darling/usr/bin)
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/sqlite\")")
+ endif (NOT DARLING_NO_EXECUTABLES)
+ 

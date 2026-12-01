@@ -43804,10 +43804,10 @@ index 4c1f14f2..ee786a02 100644
  
  install(TARGETS system_coreservices DESTINATION libexec/darling/usr/lib/system)
 diff --git a/src/tools/CMakeLists.txt b/src/tools/CMakeLists.txt
-index d786b619..4a2618b5 100644
+index d786b619..7a4789e5 100644
 --- a/src/tools/CMakeLists.txt
 +++ b/src/tools/CMakeLists.txt
-@@ -14,6 +14,33 @@ if (COMPONENT_cli)
+@@ -14,6 +14,40 @@ if (COMPONENT_cli)
  	install(TARGETS softwareupdate spctl DESTINATION libexec/darling/usr/sbin)
  
  	target_link_libraries(sw_vers CoreFoundation)
@@ -43833,15 +43833,22 @@ index d786b619..4a2618b5 100644
 +	target_link_libraries(plutil CoreFoundation)
 +	install(TARGETS plutil DESTINATION libexec/darling/usr/bin)
 +
-+	# Paths macOS 15.5 uses for tools Darling installs elsewhere: od is
-+	# hexdump under another name, hostname lives in /bin, du in /usr/bin.
++	# csrutil's status queries and Recovery-only refusals; see csrutil.c.
++	add_darling_executable(csrutil csrutil.c)
++	install(TARGETS csrutil DESTINATION libexec/darling/usr/bin)
++
++	# uuidgen prints an upper-case UUID as on macOS; see uuidgen.c.
++	add_darling_executable(uuidgen uuidgen.c)
++	install(TARGETS uuidgen DESTINATION libexec/darling/usr/bin)
++
++	# od is hexdump under another name, as on macOS 15.5. hostname (/bin)
++	# and du (/usr/bin) are installed at their macOS paths by shell_cmds and
++	# file_cmds themselves.
 +	InstallSymlink(hexdump ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/od)
-+	InstallSymlink(../usr/bin/hostname ${CMAKE_INSTALL_PREFIX}/libexec/darling/bin/hostname)
-+	InstallSymlink(../../bin/du ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/du)
  endif()
  
  if (COMPONENT_gui)
-@@ -22,4 +49,9 @@ if (COMPONENT_gui)
+@@ -22,4 +56,9 @@ if (COMPONENT_gui)
  	add_darling_executable(open open.m)
  	target_link_libraries(open CoreServices Foundation AppKit)
  	install(TARGETS open DESTINATION libexec/darling/usr/bin)
@@ -50801,4 +50808,206 @@ index 00000000..42ca2227
 +int main(int argc, char **argv)
 +{
 +	return plutil_main(argc, argv);
++}
+diff --git a/src/tools/csrutil.c b/src/tools/csrutil.c
+new file mode 100644
+index 00000000..5641e20a
+--- /dev/null
++++ b/src/tools/csrutil.c
+@@ -0,0 +1,123 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2026 Darling developers
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++ * csrutil as macOS 15.5 answers it outside Recovery OS: the status queries
++ * report System Integrity Protection, Authenticated Root and Allow Research
++ * Guests as a stock Mac has them, and every command that would change the
++ * configuration gives macOS's refusal and exit code. Nothing is changed.
++ */
++
++#include <stdio.h>
++#include <string.h>
++#include <sysexits.h>
++#include <unistd.h>
++
++static const char usage_text[] =
++	"usage: csrutil <command>\n"
++	"Modify the System Integrity Protection configuration.\n"
++	"Available commands:\n"
++	"\n"
++	"    clear\n"
++	"        Clear the existing configuration.\n"
++	"    disable\n"
++	"        Disable the protection of the OS installation. Only available in Recovery OS.\n"
++	"    enable\n"
++	"        Enable the protection of the OS installation. Only available in Recovery OS.\n"
++	"    status\n"
++	"        In Recovery OS, displays the configuration for each OS installation.\n"
++	"        In macOS, displays the configuration of the running OS.\n"
++	"\n"
++	"    allow-research-guests\n"
++	"        status\n"
++	"            Show the current allow research guests setting.\n"
++	"        disable\n"
++	"            Disallow research guests. Only available in Recovery OS.\n"
++	"        enable\n"
++	"            Allow research guests. Only available in Recovery OS.\n"
++	"\n"
++	"    authenticated-root\n"
++	"        status\n"
++	"            Show the current authenticated root setting.\n"
++	"        disable\n"
++	"            Allow booting from non-sealed system snapshots. Only available in Recovery OS.\n"
++	"        enable\n"
++	"            Only allow booting from sealed system snapshots. Only available in Recovery OS.\n"
++	"\n";
++
++static int usage(void)
++{
++	fputs(usage_text, stderr);
++	return EX_USAGE;
++}
++
++static int invalid(const char *what, const char *word)
++{
++	fprintf(stderr, "csrutil: invalid %s %s\n", what, word);
++	return usage();
++}
++
++static int recovery_only(void)
++{
++	fputs("csrutil: This tool needs to be executed from Recovery OS.\n", stderr);
++	return EX_NOPERM;
++}
++
++/* A setting with status, enable and disable subcommands. */
++static int setting(int argc, char **argv, const char *status_line)
++{
++	if (argc < 3 || strcmp(argv[2], "status") == 0) {
++		puts(status_line);
++		return 0;
++	}
++	if (strcmp(argv[2], "enable") == 0 || strcmp(argv[2], "disable") == 0)
++		return recovery_only();
++	return invalid("subcommand", argv[2]);
++}
++
++int main(int argc, char **argv)
++{
++	const char *command;
++
++	if (argc < 2)
++		return usage();
++	command = argv[1];
++
++	if (strcmp(command, "status") == 0) {
++		puts("System Integrity Protection status: enabled.");
++		return 0;
++	}
++	if (strcmp(command, "authenticated-root") == 0)
++		return setting(argc, argv, "Authenticated Root status: enabled");
++	if (strcmp(command, "allow-research-guests") == 0)
++		return setting(argc, argv, "Allow Research Guests status: disabled");
++	if (strcmp(command, "enable") == 0 || strcmp(command, "disable") == 0)
++		return recovery_only();
++	if (strcmp(command, "clear") == 0) {
++		if (geteuid() != 0) {
++			fputs("csrutil: This tool needs to be run as root.\n", stderr);
++			return EX_NOPERM;
++		}
++		return recovery_only();
++	}
++	/* report writes nothing outside Recovery OS. */
++	if (strcmp(command, "report") == 0)
++		return 0;
++	return invalid("command", command);
++}
+diff --git a/src/tools/uuidgen.c b/src/tools/uuidgen.c
+new file mode 100644
+index 00000000..7a5777e6
+--- /dev/null
++++ b/src/tools/uuidgen.c
+@@ -0,0 +1,67 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2026 Darling developers
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++/*
++ * uuidgen as macOS 15.5 has it: a random (version 4) UUID in upper case, or
++ * with -hdr the CFUUIDGetConstantUUIDWithBytes header form. Any other
++ * argument prints the usage and exits 1.
++ */
++
++#include <stdio.h>
++#include <string.h>
++#include <uuid/uuid.h>
++
++static int usage(void)
++{
++	fputs("generate a universally unique identifier\n"
++	      "usage: uuidgen [-hdr]\n"
++	      "\t-hdr\temit result in form suitable for copying into a header\n", stderr);
++	return 1;
++}
++
++int main(int argc, char **argv)
++{
++	uuid_t uuid;
++	uuid_string_t text;
++	int header = 0;
++	int i;
++
++	if (argc > 2)
++		return usage();
++	if (argc == 2) {
++		if (strcmp(argv[1], "-hdr") != 0)
++			return usage();
++		header = 1;
++	}
++
++	uuid_generate_random(uuid);
++	uuid_unparse_upper(uuid, text);
++	if (!header) {
++		puts(text);
++		return 0;
++	}
++
++	printf("// %s\n", text);
++	puts("#warning Change the macro name MYUUID below to something useful!");
++	fputs("#define MYUUID CFUUIDGetConstantUUIDWithBytes(kCFAllocatorSystemDefault", stdout);
++	for (i = 0; i < (int)sizeof(uuid); i++)
++		printf(", 0x%02X", uuid[i]);
++	puts(")");
++	return 0;
 +}

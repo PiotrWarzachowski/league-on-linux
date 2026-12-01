@@ -1,0 +1,15 @@
+diff --git a/cups/systemv/CMakeLists.txt b/cups/systemv/CMakeLists.txt
+index 16fbb93..5f2d72f 100644
+--- a/cups/systemv/CMakeLists.txt
++++ b/cups/systemv/CMakeLists.txt
+@@ -29,6 +29,9 @@ install(
+ 	DESTINATION libexec/darling/usr/bin
+ )
+ 
++# As on macOS 15.5: symlinks to cupsaccept beside it in /usr/sbin.
+ foreach(LINK IN ITEMS cupsdisable cupsenable cupsreject)
+-	InstallSymlink("cupsaccept" "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/${LINK}")
++	InstallSymlink("cupsaccept" "${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/sbin/${LINK}")
++	# Earlier installs put these links in /usr/bin, where they dangled.
++	install(CODE "file(REMOVE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/bin/${LINK}\")")
+ endforeach()
