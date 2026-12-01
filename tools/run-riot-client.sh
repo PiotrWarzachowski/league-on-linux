@@ -506,6 +506,18 @@ fi
 # (drwx------, like ~/Library and its other folders on macOS 15.5).
 mkdir -p -m 700 "$prefix_dir$guest_path/Library/LaunchAgents" 2>/dev/null ||
  echo 'run-riot-client: could not create the LaunchAgents folder' >&2
+# Darling copies its user template with 755 folders. On macOS 15.5 ~/Library and
+# nearly all of its folders are drwx------; Keychains, Cookies, WebKit, Calendars
+# and Developer are drwxr-xr-x. Only Darling's default 755 is tightened, and the
+# Keychains folder an earlier build created as 700 gets the macOS 755.
+library="$prefix_dir$guest_path/Library"
+if [ -d "$library" ] && [ ! -L "$library" ]; then
+ find "$library" -maxdepth 1 -type d -perm 755 ! -name Keychains ! -name Cookies ! -name WebKit \
+  ! -name Calendars ! -name Developer -exec chmod 700 {} + 2>/dev/null || true
+ if [ -d "$library/Keychains" ] && [ ! -L "$library/Keychains" ]; then
+  find "$library/Keychains" -maxdepth 0 -perm 700 -exec chmod 755 {} + 2>/dev/null || true
+ fi
+fi
 # Discord Rich Presence: the client's Discord SDK looks for discord-ipc-N in the guest's
 # $XDG_RUNTIME_DIR, else TMPDIR: the account's /var/folders/<bucket>/<name>/T, as on macOS.
 # Those paths resolve inside the prefix, so link them to the host sockets; vchroot follows

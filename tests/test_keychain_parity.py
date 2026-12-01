@@ -180,7 +180,7 @@ int main() {
     world = World();
     assert(run() == login + "make;create /Users/tester/Library/Keychains/login.keychain-db;"
                     "login-pref;settings;unlock;");
-    assert(world.mkdirs == 1 && world.mkdirMode == 0700 && world.loginExists && !world.locked);
+    assert(world.mkdirs == 1 && world.mkdirMode == 0755 && world.loginExists && !world.locked);
     // A later process finds the login keychain locked (a new securityd session).
     world.locked = true;
     assert(run() == login + "unlock;" && !world.locked);
@@ -260,7 +260,7 @@ class KeychainParity(unittest.TestCase):
         self.assertIn('login->create(0, "");', body)
         self.assertIn('loginKeychain(login);', body)
         self.assertIn('login->setSettings(INT_MAX, false);', body)
-        self.assertIn('mkdir(folder.c_str(), 0700)', body)
+        self.assertIn('mkdir(folder.c_str(), 0755)', body)
         self.assertNotRegex(body, r'\bthrow\b')
 
     @unittest.skipUnless(shutil.which('c++'), 'C++ compiler required')

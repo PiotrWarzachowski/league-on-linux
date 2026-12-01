@@ -1425,7 +1425,7 @@ index 0000000..5d587e1
 +    return result;
 +}
 diff --git a/OSX/libsecurity_keychain/lib/StorageManager.cpp b/OSX/libsecurity_keychain/lib/StorageManager.cpp
-index e173e85..ad51db4 100644
+index e173e85..9fe98ed 100644
 --- a/OSX/libsecurity_keychain/lib/StorageManager.cpp
 +++ b/OSX/libsecurity_keychain/lib/StorageManager.cpp
 @@ -37,6 +37,11 @@
@@ -1440,7 +1440,7 @@ index e173e85..ad51db4 100644
  #include <algorithm>
  #include <string>
  #include <stdio.h>
-@@ -135,9 +140,91 @@ StorageManager::StorageManager() :
+@@ -135,9 +140,92 @@ StorageManager::StorageManager() :
  	mCommonList(kSecPreferencesDomainCommon),
  	mDomain(kSecPreferencesDomainUser),
  	mMutex(Mutex::recursive)
@@ -1503,7 +1503,8 @@ index e173e85..ad51db4 100644
 +			if (mSavedList.defaultDLDbIdentifier())
 +				return;
 +			std::string folder = std::string(pwd.pw_dir) + "/Library/Keychains";
-+			if (mkdir(folder.c_str(), 0700) != 0 && errno != EEXIST)
++			// drwxr-xr-x, as ~/Library/Keychains is on macOS 15.5
++			if (mkdir(folder.c_str(), 0755) != 0 && errno != EEXIST)
 +				return;
 +			secnotice("KCLogin", "darling-lol: creating the login keychain");
 +			// As StorageManager::login(): a new login keychain is a .keychain-db file.
@@ -1532,7 +1533,7 @@ index e173e85..ad51db4 100644
  
  Mutex*
  StorageManager::getStorageManagerMutex()
-@@ -566,6 +653,9 @@ Keychain
+@@ -566,6 +654,9 @@ Keychain
  StorageManager::defaultKeychain()
  {
  	StLock<Mutex>_(mMutex);
@@ -1542,7 +1543,7 @@ index e173e85..ad51db4 100644
  
  	Keychain theKeychain;
      CFTypeRef ref;
-@@ -650,6 +740,9 @@ Keychain
+@@ -650,6 +741,9 @@ Keychain
  StorageManager::loginKeychain()
  {
  	StLock<Mutex>_(mMutex);
@@ -1552,7 +1553,7 @@ index e173e85..ad51db4 100644
  
  	Keychain theKeychain;
  	{
-@@ -1062,6 +1155,9 @@ StorageManager::getSearchList(KeychainList &keychainList)
+@@ -1062,6 +1156,9 @@ StorageManager::getSearchList(KeychainList &keychainList)
  		return;
  	}
  
@@ -1562,7 +1563,7 @@ index e173e85..ad51db4 100644
      mSavedList.revert(false);
  	mCommonList.revert(false);
  
-@@ -1162,6 +1258,9 @@ StorageManager::getSearchList(SecPreferencesDomain domain, KeychainList &keychai
+@@ -1162,6 +1259,9 @@ StorageManager::getSearchList(SecPreferencesDomain domain, KeychainList &keychai
  	}
  	else if (domain == mDomain)
  	{

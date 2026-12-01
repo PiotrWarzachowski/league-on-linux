@@ -480,7 +480,7 @@ unlocks it at every login, so `security default-keychain` and
 ahead of `/Library/Keychains/System.keychain`. A Darling guest has no login
 session, so `patches/security.patch` does the same work on first use. The
 first call to the default, login or search-list APIs from a `/Users` account
-creates `~/Library/Keychains` (0700) and an empty-password `login.keychain-db`;
+creates `~/Library/Keychains` (0755, as on macOS) and an empty-password `login.keychain-db`;
 it becomes the login and default keychain, joins the search list and never
 auto-locks, and later processes unlock it again with the empty password. A
 default keychain the user chose is kept, and a login keychain whose password
@@ -493,6 +493,16 @@ unavailable (`errSecNotAvailable`), as on an Intel Mac without a T2. Not
 mirrored: `metadata.keychain-db`, the per-device UUID folder of the Data
 Protection keychain, and `/Library/Keychains/System.keychain`, which is listed
 but absent.
+
+### ~/Library folder modes
+
+On macOS 15.5 `~/Library` and nearly all of its folders (Application Support,
+Caches, Logs, Preferences, LaunchAgents, Fonts and so on) are `drwx------`;
+Keychains, Cookies, WebKit, Calendars and Developer are `drwxr-xr-x`. Darling
+copies its user template with 755 folders, so the launcher changes `~/Library`
+and each of its folders that still has that 755 default to 700, keeps the five
+755 folders, sets a Keychains folder an earlier build created as 700 to 755,
+and leaves any other mode alone.
 
 ### Riot Client's CheckInstalls LaunchAgent
 

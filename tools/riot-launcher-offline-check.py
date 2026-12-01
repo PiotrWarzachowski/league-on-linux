@@ -152,6 +152,18 @@ with open({str(log)!r}, "a") as output:
         assert launch_agents.is_dir(), "LaunchAgents folder missing"
         assert launch_agents.stat().st_mode & 0o777 == 0o700, "LaunchAgents mode is not 700"
         assert launch_agents.stat().st_uid == os.getuid(), "LaunchAgents is not owned by the user"
+        # ~/Library and its folders get the macOS modes: Darling's 755 template folders
+        # become 700, the folders macOS keeps at 755 stay, and other modes are left alone.
+        library = prefix / "Users/offline-check/Library"
+        for name, mode in (("Preferences", 0o755), ("Cookies", 0o755), ("Keychains", 0o700), ("Custom", 0o750)):
+            (library / name).mkdir(exist_ok=True)
+            (library / name).chmod(mode)
+        library.chmod(0o755)
+        subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
+        for name, mode in (("", 0o700), ("Preferences", 0o700), ("Cookies", 0o755), ("Keychains", 0o755),
+                           ("Custom", 0o750), ("LaunchAgents", 0o700)):
+            actual = (library / name).stat().st_mode & 0o777
+            assert actual == mode, f"~/Library/{name} mode is {actual:o}, not {mode:o}"
         # Without XDG_RUNTIME_DIR the guest searches its TMPDIR, the account's
         # /var/folders/<bucket>/<name>/T as on macOS (700, like dirhelper makes it).
         guest_tmp = prefix / "private/var/folders/zz/zyxvpxvq6csfxvn_n00001ym0000gn/T"
