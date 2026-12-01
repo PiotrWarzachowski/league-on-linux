@@ -44438,10 +44438,10 @@ index 2fca9cbd..78ea8c30 100755
 +
 +#endif /* _SYSMON_SYSMON_H_ */
 diff --git a/src/libsysmon/src/sysmon.c b/src/libsysmon/src/sysmon.c
-index c75b3814..9b4d4316 100755
+index c75b3814..5f3a8c2c 100755
 --- a/src/libsysmon/src/sysmon.c
 +++ b/src/libsysmon/src/sysmon.c
-@@ -18,29 +18,470 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -18,29 +18,473 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  */
  
  
@@ -44810,10 +44810,13 @@ index c75b3814..9b4d4316 100755
 +			(int64_t)kp->kp_proc.p_starttime.tv_sec * NSEC_PER_SEC + (int64_t)kp->kp_proc.p_starttime.tv_usec * NSEC_PER_USEC));
 +
 +		if (attributes & (1ULL << SYSMON_ATTR_PROC_COMM)) {
-+			/* proc_name() keeps up to 32 characters; p_comm stops at 16. */
++			/* sysmond reports the proc_bsdinfo pbi_comm, char[MAXCOMLEN]: at
++			 * most 15 characters ("mDNSResponderHe"), one fewer than
++			 * kinfo_proc's p_comm and far fewer than proc_name(). */
 +			memset(name, 0, sizeof(name));
-+			if (proc_name(pid, name, sizeof(name)) <= 0 || name[0] == '\0') {
-+				strlcpy(name, kp->kp_proc.p_comm, sizeof(name));
++			strlcpy(name, kp->kp_proc.p_comm, MAXCOMLEN);
++			if (name[0] == '\0' && proc_name(pid, name, sizeof(name)) > 0) {
++				name[MAXCOMLEN - 1] = '\0';
 +			}
 +			sysmon_row_set(row, attributes, SYSMON_ATTR_PROC_COMM, xpc_string_create(name));
 +		}

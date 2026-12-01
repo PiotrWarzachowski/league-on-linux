@@ -170,12 +170,114 @@ class ProcessToolsTests(unittest.TestCase):
         self.assertIn('flags |= PROC_FLAG_SYSTEM;', source)
         self.assertIn('flags |= PROC_FLAG_CONTROLT;', source)
 
+    def test_sysmon_comm_is_not_proc_name(self):
+        source = patched_file('src/libsysmon/src/sysmon.c')
+        comm = definition(source, 'if (attributes & (1ULL << SYSMON_ATTR_PROC_COMM))')
+        self.assertIn('strlcpy(name, kp->kp_proc.p_comm, MAXCOMLEN);', comm)
+        self.assertNotIn('proc_name(pid, name, sizeof(name)) <= 0', comm)
+
     def test_sysmon_answers_asynchronously_once(self):
         source = patched_file('src/libsysmon/src/sysmon.c')
         execute = definition(source, '\nvoid\nsysmon_request_execute(')
         self.assertIn('dispatch_async(', execute)
         self.assertIn('request->request.executed = true;', execute)
         self.assertIn('table != NULL ? NULL : error', execute)
+
+
+SYSMON_COMM_HARNESS = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAXCOMLEN 16
+#define SYSMON_ATTR_PROC_COMM 3
+#define strlcpy test_strlcpy
+
+static size_t test_strlcpy(char *dst, const char *src, size_t size)
+{
+	size_t len = strlen(src);
+	if (size > 0) {
+		size_t n = len < size - 1 ? len : size - 1;
+		memcpy(dst, src, n);
+		dst[n] = '\0';
+	}
+	return len;
+}
+
+static const char *fake_proc_name;
+static int proc_name(int pid, void *buffer, uint32_t size)
+{
+	(void)pid;
+	if (fake_proc_name == NULL)
+		return 0;
+	return (int)test_strlcpy(buffer, fake_proc_name, size);
+}
+
+typedef struct { struct { char p_comm[MAXCOMLEN + 1]; } kp_proc; } fake_kinfo;
+
+static const char *result;
+#define xpc_string_create(s) strdup(s)
+#define sysmon_row_set(row, attributes, attribute, value) (result = (value))
+
+int main(int argc, char **argv)
+{
+	fake_kinfo kinfo;
+	const fake_kinfo *kp = &kinfo;
+	char name[2 * MAXCOMLEN + 1];
+	uint64_t attributes = 1ULL << SYSMON_ATTR_PROC_COMM;
+	int pid = 1;
+	void *row = NULL;
+
+	(void)argc; (void)row;
+	memset(&kinfo, 0, sizeof(kinfo));
+	strncpy(kinfo.kp_proc.p_comm, argv[1], MAXCOMLEN);
+	fake_proc_name = argv[2][0] != '\0' ? argv[2] : NULL;
+	%(block)s
+	puts(result);
+	return 0;
+}
+'''
+
+
+@unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+class SysmonCommTests(unittest.TestCase):
+    """pgrep -l prints sysmon's COMM: at most 15 characters on macOS 15.5."""
+
+    @classmethod
+    def setUpClass(cls):
+        source = patched_file('src/libsysmon/src/sysmon.c')
+        block = definition(source, 'if (attributes & (1ULL << SYSMON_ATTR_PROC_COMM))')
+        cls.folder = tempfile.TemporaryDirectory()
+        folder = Path(cls.folder.name)
+        (folder / 'comm.c').write_text(SYSMON_COMM_HARNESS % {'block': block})
+        cls.binary = folder / 'comm'
+        result = subprocess.run(['cc', '-std=gnu11', '-O0', '-Wall', '-Werror', '-Wno-unused-function',
+                                 str(folder / 'comm.c'), '-o', str(cls.binary)],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            raise AssertionError(result.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def comm(self, p_comm, proc_name=''):
+        return subprocess.run([str(self.binary), p_comm, proc_name], capture_output=True,
+                              text=True, check=True, timeout=10).stdout.rstrip('\n')
+
+    def test_short_names_are_kept(self):
+        self.assertEqual(self.comm('notifyd', 'notifyd'), 'notifyd')
+
+    def test_long_names_stop_at_fifteen_characters(self):
+        # The reference Mac: `pgrep -l mDNSResponderHelper` prints "mDNSResponderHe"
+        # while `ps -o ucomm=` shows p_comm's 16 "mDNSResponderHel".
+        self.assertEqual(self.comm('mDNSResponderHel', 'mDNSResponderHelper'), 'mDNSResponderHe')
+        self.assertEqual(self.comm('AirPlayXPCHelper', 'AirPlayXPCHelper'), 'AirPlayXPCHelpe')
+
+    def test_proc_name_is_only_a_fallback(self):
+        self.assertEqual(self.comm('', 'opendirectorydHelperTool'), 'opendirectorydH')
+        self.assertEqual(self.comm('', ''), '')
 
 
 class PowerToolsTests(unittest.TestCase):
