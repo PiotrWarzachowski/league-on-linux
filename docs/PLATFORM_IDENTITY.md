@@ -687,3 +687,21 @@ under `run/` are left from the previous session and give way to the same name
 in `private/var`; any other clash leaves the prefix as it is, with a warning.
 It also makes `private/var/folders` in the prefix, because the system layer's
 folders belong to root and the guest user creates the account folders there.
+
+### Audio devices
+
+CoreAudio's PulseAudio backend has one input device (the PulseAudio default
+source) and one output device (the default sink). Under `profile=compat` they
+present as the MacBookPro16,1's built-in devices with the identifiers macOS
+15.5 reports: the input is "MacBook Pro Microphone" (manufacturer "Apple
+Inc.", UID `BuiltInMicrophoneDevice`, model UID `Digital Mic`, transport
+built-in, one data source `imic` named after the device, terminal type
+microphone), and the output is "MacBook Pro Speakers" (UID
+`BuiltInSpeakerDevice`, model UID `Speaker`, data source `ispk`, terminal type
+speaker). The system object has no name, manufacturer or UID, as on a Mac.
+Under `profile=host` the devices take the PulseAudio default device's
+description, its `device.vendor.name` as manufacturer and a transport type
+derived from `device.bus`; their UIDs stay `PulseAudio:Input` and
+`PulseAudio:Output`, and they fall back to "PulseAudio" when the server does
+not answer within three seconds. Only identification changes: playback and
+capture still use the PulseAudio defaults.
