@@ -2538,7 +2538,7 @@ index c97be30..30d6a57 100644
  		void freePages(uintptr_t address, size_t pageCount);
  		uintptr_t mapFile(int fd, size_t pageCount, int protection, uintptr_t addressHint, size_t pageOffset, bool fixed, bool overwrite);
 diff --git a/internal-include/darlingserver/server.hpp b/internal-include/darlingserver/server.hpp
-index b960f17..16f651a 100644
+index b960f17..dc4ceb8 100644
 --- a/internal-include/darlingserver/server.hpp
 +++ b/internal-include/darlingserver/server.hpp
 @@ -30,6 +30,11 @@
@@ -2553,7 +2553,7 @@ index b960f17..16f651a 100644
  
  namespace DarlingServer {
  	// NOTE: server instances MUST be created with `new` rather than as a normal local/stack variable
-@@ -43,9 +48,49 @@ namespace DarlingServer {
+@@ -43,9 +48,57 @@ namespace DarlingServer {
  		int _epollFD;
  		MessageQueue _inbox;
  		MessageQueue _outbox;
@@ -2572,6 +2572,14 @@ index b960f17..16f651a 100644
 +		static constexpr size_t ringReceiveCount = 32;
 +		static constexpr size_t ringMaxSendChain = 64;
 +		std::array<std::optional<Message>, ringReceiveCount> _ringReceives;
++		/* darling-lol: how many of the _ringReceives slots are armed at once (1 unless DSERVER_RING_RECEIVES says
++		 * otherwise, 1..ringReceiveCount). Every armed RECVMSG that finds the socket empty parks its own poll entry
++		 * on the listener's wait queue, and a datagram wakes all of them: with 32 armed, each request ran 32 poll
++		 * callbacks in the sender's sendmsg and 32 task_work items in the loop, of which one found the message. That
++		 * cost ~6 us of kernel time per round trip (measured 11.4 vs 5.7 us per RPC round trip on the host replica,
++		 * tests/fixtures/io-uring-receive-herd.cpp). One armed receive is re-issued inline at the next submit, so
++		 * a queued datagram still completes in the same io_uring_enter. */
++		size_t _ringReceivesArmed = 1;
 +		struct RingSend {
 +			Message message;
 +			struct msghdr header;
@@ -2604,7 +2612,7 @@ index b960f17..16f651a 100644
  		int _wakeupFD;
  		int _timerFD;
  		uint64_t _currentTimerDeadline = 0;
-@@ -81,6 +126,13 @@ namespace DarlingServer {
+@@ -81,6 +134,13 @@ namespace DarlingServer {
  		void removeMonitor(std::shared_ptr<Monitor> monitor);
  
  		void sendMessage(Message&& message);
@@ -5243,7 +5251,7 @@ index 9cd7b81..d287964 100644
  	_notifyListeningKqchannels(NOTE_EXIT, 0);
  
 diff --git a/src/server.cpp b/src/server.cpp
-index e502e28..8cc3b39 100644
+index e502e28..4c84191 100644
 --- a/src/server.cpp
 +++ b/src/server.cpp
 @@ -28,10 +28,14 @@
@@ -5452,7 +5460,7 @@ index e502e28..8cc3b39 100644
  		.task_allocate_pages = dtape_hook_task_allocate_pages,
  		.task_free_pages = dtape_hook_task_free_pages,
  		.task_map_file = dtape_hook_task_map_file,
-@@ -440,10 +562,35 @@ struct DTapeHooks {
+@@ -440,10 +562,46 @@ struct DTapeHooks {
  
  DarlingServer::Server::Server(std::string prefix):
  	_prefix(prefix),
@@ -5471,7 +5479,18 @@ index e502e28..8cc3b39 100644
 +	}())) {
 +		_ring = Ring::create(256);
 +		if (_ring) {
-+			fprintf(stderr, "darlingserver: using the io_uring message loop%s\n", _ring->deferredTaskRun() ? "" : " (without deferred task running)");
++			/* darling-lol: one armed receive by default (see _ringReceivesArmed); DSERVER_RING_RECEIVES=N arms N
++			 * (1..32, 32 is the former behaviour) for comparisons. Anything else keeps the default. */
++			if (const char* value = std::getenv("DSERVER_RING_RECEIVES")) {
++				char* end = nullptr;
++				unsigned long count = strtoul(value, &end, 10);
++				if (end != value && *end == '\0' && count >= 1 && count <= ringReceiveCount) {
++					_ringReceivesArmed = count;
++				}
++			}
++			fprintf(stderr, "darlingserver: using the io_uring message loop%s, %zu armed receive%s\n",
++				_ring->deferredTaskRun() ? "" : " (without deferred task running)",
++				_ringReceivesArmed, _ringReceivesArmed == 1 ? "" : "s");
 +		} else {
 +			fprintf(stderr, "darlingserver: io_uring is not available (%s); using the epoll message loop\n", strerror(errno));
 +		}
@@ -5490,7 +5509,7 @@ index e502e28..8cc3b39 100644
  
  	// remove the old socket (if it exists)
  	unlink(_socketPath.c_str());
-@@ -479,21 +626,32 @@ DarlingServer::Server::Server(std::string prefix):
+@@ -479,21 +637,32 @@ DarlingServer::Server::Server(std::string prefix):
  	}
  
  	struct epoll_event settings;
@@ -5528,7 +5547,7 @@ index e502e28..8cc3b39 100644
  		// we don't really have to worry about the eventfd overflowing;
  		// if it does, that means the main loop has been waiting a LONG time for the listener socket to become writable again.
  		// in that case, we don't really care if the eventfd is being incremented; we can't send anything anyways.
-@@ -529,9 +687,34 @@ void DarlingServer::Server::start() {
+@@ -529,9 +698,34 @@ void DarlingServer::Server::start() {
  	// force the kernel process to be created now
  	Process::kernelProcess();
  
@@ -5545,7 +5564,7 @@ index e502e28..8cc3b39 100644
 +#if DSERVER_IO_URING
 +	if (_ring) {
 +		// like the epoll loop, start taking calls only once initialization is done
-+		for (size_t i = 0; i < _ringReceives.size(); ++i) {
++		for (size_t i = 0; i < _ringReceivesArmed; ++i) {
 +			_ringArmReceive(i);
 +		}
 +		_ringReceiving = true;
@@ -5563,7 +5582,7 @@ index e502e28..8cc3b39 100644
  	while (true) {
  		if (_canRead) {
  			_canRead = _inbox.receiveMany(_listenerSocket);
-@@ -540,25 +723,40 @@ void DarlingServer::Server::start() {
+@@ -540,25 +734,40 @@ void DarlingServer::Server::start() {
  				// TODO: this could be done concurrently
  				auto call = DarlingServer::Call::callFromMessage(std::move(*msg));
  				if (call) {
@@ -5613,7 +5632,7 @@ index e502e28..8cc3b39 100644
  		}
  
  		struct epoll_event events[16];
-@@ -572,66 +770,7 @@ void DarlingServer::Server::start() {
+@@ -572,66 +781,7 @@ void DarlingServer::Server::start() {
  			throw std::system_error(errno, std::generic_category(), "Failed to wait on epoll context");
  		}
  
@@ -5681,7 +5700,7 @@ index e502e28..8cc3b39 100644
  
  		// as our final job on this wakeup, clear the list of monitors waiting to be removed.
  		// this will destroy those references, possibly causing the monitors to be deallocated.
-@@ -653,6 +792,91 @@ void DarlingServer::Server::start() {
+@@ -653,6 +803,91 @@ void DarlingServer::Server::start() {
  	dtape_deinit();
  };
  
@@ -5773,7 +5792,7 @@ index e502e28..8cc3b39 100644
  void DarlingServer::Server::monitorProcess(std::shared_ptr<Process> process) {
  	// the this-capture here is safe because the Server will always out-live everything else
  	std::weak_ptr<Process> weakProcess = process;
-@@ -681,13 +905,287 @@ std::string DarlingServer::Server::prefix() const {
+@@ -681,13 +916,287 @@ std::string DarlingServer::Server::prefix() const {
  };
  
  void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
@@ -5868,8 +5887,8 @@ index e502e28..8cc3b39 100644
 +	sqe->poll32_events = POLLIN;
 +	sqe->user_data = ringTagEpoll;
 +	_ringEpollArmed = true;
-+};
-+
+ };
+ 
 +void DarlingServer::Server::_ringFlushSends() {
 +	// one chain at a time: a later chain must not overtake messages an earlier one could not send yet
 +	if (_ringSendsPending > 0 || _ringSendBlocked) {
@@ -5923,8 +5942,8 @@ index e502e28..8cc3b39 100644
 +		sqe->user_data = ringTagSend | i;
 +	}
 +	_ringSendsPending = _ringSends.size();
- };
- 
++};
++
 +void DarlingServer::Server::_ringFinishSends() {
 +	std::deque<Message> retry;
 +	std::vector<std::function<void()>> callbacks;
@@ -6062,7 +6081,7 @@ index e502e28..8cc3b39 100644
  void DarlingServer::Server::addMonitor(std::shared_ptr<Monitor> monitor) {
  	bool valid = true;
  
-@@ -815,5 +1313,22 @@ std::shared_ptr<DarlingServer::FD> DarlingServer::Monitor::fd() const {
+@@ -815,5 +1324,22 @@ std::shared_ptr<DarlingServer::FD> DarlingServer::Monitor::fd() const {
  };
  
  void DarlingServer::Server::sendMessage(Message&& message) {

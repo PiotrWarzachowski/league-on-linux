@@ -1114,6 +1114,7 @@ it uses the epoll loop instead.
 | Variable | Effect |
 |---|---|
 | `DSERVER_IO_URING=0` | use the previous epoll loop and worker thread |
+| `DSERVER_RING_RECEIVES=<1-32>` | how many receives the io_uring loop keeps armed on its socket (default 1; 32 was the previous default and costs ~6 µs of kernel time per round trip, because each request wakes every armed receive); the start message shows the count |
 | `DSERVER_PCORE_AFFINITY=1` | keep the server's threads on the performance cores of a hybrid Intel CPU |
 | `RCLOL_GAME_PCORE_AFFINITY=1` | keep the League game's threads on the performance cores of a hybrid Intel CPU; the session supervisor pins each game thread when it appears and leaves the clients alone |
 | `DSERVER_CALL_STATS=<file>` | every 5 s, append request counts per call, per thread, and (`kinds:` blocks) per message id, wait type, timer distance and busiest object; costs a few percent of one core and a short stall of the loop per flush, so not for normal play |
