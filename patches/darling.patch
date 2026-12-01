@@ -8647,16 +8647,132 @@ index 5af5298a..ddbacfee 100644
  
  void* sandbox_set_user_state_item(void)
 diff --git a/src/libsystem_coreservices/dirhelper.c b/src/libsystem_coreservices/dirhelper.c
-index f22f8213d..e7fbdc92e 100644
+index f22f8213..30c01ab3 100644
 --- a/src/libsystem_coreservices/dirhelper.c
 +++ b/src/libsystem_coreservices/dirhelper.c
-@@ -1,4 +1,5 @@
+@@ -1,13 +1,104 @@
  #include <errno.h>
 +#include <limits.h>
  #include <stddef.h>
  #include <stdlib.h>
  #include <stdio.h>
-@@ -44,8 +45,18 @@ char* _dirhelper(int which, char* p, size_t limit)
+ #include <pthread.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/stat.h>
+ #include "dirhelper_priv.h"
+ 
+ static const char* dir_suffix = NULL;
+ static pthread_mutex_t dir_suffix_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
++// Libinfo: the account's UUID, or the compatibility UUID when it has none.
++extern int mbr_uid_to_uuid(uid_t uid, unsigned char uu[16]);
++
++#define VAR_FOLDERS "/var/folders"
++
++// macOS names each account's folder under /var/folders after its UUID and
++// uid: the 20 bytes (uid big-endian) in 5-bit characters from this alphabet,
++// the first two as a bucket directory, e.g. root's
++// /var/folders/zz/zyxvpxvq6csfxvn_n0000000000000.
++static const char encode_chars[] = "0123456789_bcdfghjklmnpqrstvwxyz";
++
++void _dirhelper_encode(const unsigned char uuid[16], uid_t uid, char out[33])
++{
++	unsigned char buf[20];
++
++	memcpy(buf, uuid, 16);
++	buf[16] = (uid >> 24) & 0xff;
++	buf[17] = (uid >> 16) & 0xff;
++	buf[18] = (uid >> 8) & 0xff;
++	buf[19] = uid & 0xff;
++
++	for (int i = 0; i < 32; i++)
++	{
++		int value = 0;
++		for (int bit = i * 5; bit < i * 5 + 5; bit++)
++			value = (value << 1) | ((buf[bit / 8] >> (7 - bit % 8)) & 1);
++		out[i] = encode_chars[value];
++	}
++	out[32] = '\0';
++}
++
++static int make_dir(const char* path, mode_t mode)
++{
++	if (mkdir(path, mode) == 0)
++		return chmod(path, mode);
++	return errno == EEXIST ? 0 : -1;
++}
++
++// Fill `base` with the account's /var/folders/<bucket>/<name> and create it with
++// 0, C, T and X inside, with the modes macOS's dirhelper daemon gives them.
++static int user_folder(char* base, size_t limit)
++{
++	unsigned char uu[16];
++	char name[33];
++	char path[PATH_MAX];
++	uid_t uid = geteuid();
++	static const struct { const char* name; mode_t mode; } subdirs[] = {
++		{ "0", 0755 }, { "C", 0700 }, { "T", 0700 }, { "X", 0755 },
++	};
++
++	if (mbr_uid_to_uuid(uid, uu) != 0)
++		return -1;
++	_dirhelper_encode(uu, uid, name);
++
++	snprintf(path, sizeof(path), "%s/%.2s", VAR_FOLDERS, name);
++	if (make_dir(VAR_FOLDERS, 0755) != 0 || make_dir(path, 0755) != 0)
++		return -1;
++	if ((size_t) snprintf(base, limit, "%s/%s", path, name + 2) >= limit || make_dir(base, 0755) != 0)
++		return -1;
++	for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++)
++	{
++		snprintf(path, sizeof(path), "%s/%s", base, subdirs[i].name);
++		if (make_dir(path, subdirs[i].mode) != 0)
++			return -1;
++	}
++	return 0;
++}
++
++// <account folder>/<sub>/ plus the directory suffix, created 0700 as on macOS.
++static char* user_subdir(const char* sub, char* p, size_t limit)
++{
++	char base[PATH_MAX];
++
++	if (user_folder(base, sizeof(base)) != 0)
++		return NULL;
++	if ((size_t) snprintf(p, limit, "%s/%s/%s%s", base, sub,
++			dir_suffix ? dir_suffix : "", dir_suffix ? "/" : "") >= limit)
++	{
++		errno = ENAMETOOLONG;
++		return NULL;
++	}
++	if (dir_suffix && make_dir(p, 0700) != 0)
++		return NULL;
++	return p;
++}
++
++
+ void _dirhelper_fork_child(void)
+ {
+ }
+@@ -39,13 +130,35 @@ void _libcoreservices_fork_child(void)
+ char* _dirhelper(int which, char* p, size_t limit)
+ {
+ 	pthread_mutex_lock(&dir_suffix_lock);
++	{
++		const char* sub = which == DIRHELPER_USER_LOCAL ? "0"
++			: which == DIRHELPER_USER_LOCAL_TEMP ? "T"
++			: which == DIRHELPER_USER_LOCAL_CACHE ? "C" : NULL;
++		char* found = sub ? user_subdir(sub, p, limit) : NULL;
++		if (found)
++		{
++			pthread_mutex_unlock(&dir_suffix_lock);
++			return found;
++		}
++	}
++	// Darling's older locations, if the account folder cannot be made.
+ 	switch (which)
+ 	{
  		case DIRHELPER_USER_LOCAL:
  		{
  			const char* home;
@@ -8676,7 +8792,7 @@ index f22f8213d..e7fbdc92e 100644
  			if (home == NULL)
  				home = "";
  
-@@ -64,8 +75,15 @@ char* _dirhelper(int which, char* p, size_t limit)
+@@ -64,8 +177,15 @@ char* _dirhelper(int which, char* p, size_t limit)
  		case DIRHELPER_USER_LOCAL_CACHE:
  		{
  			const char* home;
@@ -8892,7 +9008,7 @@ index 6fa2d088c..655554284 100644
  int sandbox_issue_fs_extension(const char *path, uint64_t flags, char **ext_token);
  int sandbox_issue_fs_rw_extension(const char *path, char **ext_token);
 diff --git a/src/shellspawn/shellspawn.c b/src/shellspawn/shellspawn.c
-index f5ba615b..44745f8a 100644
+index f5ba615b..23182ec9 100644
 --- a/src/shellspawn/shellspawn.c
 +++ b/src/shellspawn/shellspawn.c
 @@ -33,10 +33,14 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -8911,13 +9027,28 @@ index f5ba615b..44745f8a 100644
  
  int g_serverSocket = -1;
  struct sigaction sigchld_oldaction;
-@@ -48,8 +52,48 @@ void setupSigchild(void);
+@@ -48,8 +52,63 @@ void setupSigchild(void);
  void restoreSigchild(void);
  void reapAll(void);
  
 +// darling-lol: give the session the user's supplementary groups from the
 +// guest's group database, as login and loginwindow do (initgroups) on macOS.
 +// Without this the guest saw the Linux account's groups.
++// Give the session the account's temporary folder as TMPDIR, as launchd does
++// for a macOS login: /var/folders/<bucket>/<name>/T/. Runs after setuid, so
++// the folder is the session user's.
++static void setupSessionTempDir(void)
++{
++	char path[PATH_MAX];
++	size_t n;
++
++	if (getenv("TMPDIR") != NULL)
++		return;
++	n = confstr(_CS_DARWIN_USER_TEMP_DIR, path, sizeof(path));
++	if (n > 0 && n < sizeof(path))
++		setenv("TMPDIR", path, 1);
++}
++
 +static void setupSessionGroups(uid_t uid, gid_t gid)
 +{
 +	struct passwd* pw = getpwuid(uid);
@@ -8960,7 +9091,7 @@ index f5ba615b..44745f8a 100644
  	// shellspawn (daemon) --fork()--> shellspawn (child) --fork()--> exec /bin/bash
  	// in order to read the exit status of the shell process,
  	// we have to allow it to become a zombie, therefore we need to
-@@ -125,7 +169,7 @@ void spawnShell(int fd)
+@@ -125,7 +184,7 @@ void spawnShell(int fd)
  {
  	pid_t shell_pid = -1;
  	int shellfd[3] = { -1, -1, -1 };
@@ -8969,7 +9100,7 @@ index f5ba615b..44745f8a 100644
  	int rv;
  	struct pollfd pfd[2];
  	char** argv = NULL;
-@@ -143,6 +187,14 @@ void spawnShell(int fd)
+@@ -143,6 +202,14 @@ void spawnShell(int fd)
  
  	char* alloc_exec = NULL;
  
@@ -8984,7 +9115,7 @@ index f5ba615b..44745f8a 100644
  	// Read commands from client
  	while (read_cmds)
  	{
-@@ -241,6 +293,8 @@ void spawnShell(int fd)
+@@ -241,6 +308,8 @@ void spawnShell(int fd)
  					break;
  				}
  
@@ -8993,7 +9124,13 @@ index f5ba615b..44745f8a 100644
  				setuid(ids[0]);
  				setgid(ids[1]);
  				free(param);
-@@ -262,25 +316,20 @@ void spawnShell(int fd)
+@@ -258,29 +327,26 @@ void spawnShell(int fd)
+ 		}
+ 	}
+ 
++	setupSessionTempDir();
++
+ 	// Add terminating NULL
  	argv = (char**) realloc(argv, sizeof(char*) * (argc + 1));
  	argv[argc] = NULL;
  
@@ -9024,7 +9161,7 @@ index f5ba615b..44745f8a 100644
  		close(fd);
  
  		fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-@@ -296,6 +345,7 @@ void spawnShell(int fd)
+@@ -296,6 +362,7 @@ void spawnShell(int fd)
  		exit(EXIT_FAILURE);
  	}
  
@@ -9032,7 +9169,7 @@ index f5ba615b..44745f8a 100644
  	if (alloc_exec)
  	{
  		free(alloc_exec);
-@@ -304,12 +354,14 @@ void spawnShell(int fd)
+@@ -304,12 +371,14 @@ void spawnShell(int fd)
  
  	// Check that exec succeeded
  	close(pipefd[1]); // close the write end
@@ -9047,7 +9184,7 @@ index f5ba615b..44745f8a 100644
  
  	// Now we start passing signals
  	// and check for child process exit
-@@ -372,7 +424,7 @@ void spawnShell(int fd)
+@@ -372,7 +441,7 @@ void spawnShell(int fd)
  
  					if (darwin_signal != 0)
  					{
@@ -9056,7 +9193,7 @@ index f5ba615b..44745f8a 100644
  						if (fg_pid != -1)
  						{
  							if (DBG) printf("fg_pid = %d\n", fg_pid);
-@@ -394,11 +446,7 @@ void spawnShell(int fd)
+@@ -394,11 +463,7 @@ void spawnShell(int fd)
  	kill(shell_pid, SIGKILL);
  
  	// Close shell fds
@@ -9069,7 +9206,7 @@ index f5ba615b..44745f8a 100644
  
  	// Reap the child
  	int wstatus;
-@@ -415,13 +463,11 @@ void spawnShell(int fd)
+@@ -415,13 +480,11 @@ void spawnShell(int fd)
  	reapAll();
  	return;
  err:
@@ -12688,7 +12825,7 @@ index 072a6e244..80f00398e 100755
  
  echo "No instances running now"
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8077b7e9..409940f2 100644
+index 8077b7e9..a37c8865 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -204,8 +204,9 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
@@ -12746,7 +12883,7 @@ index 8077b7e9..409940f2 100644
  InstallSymlink(private/tmp ${CMAKE_INSTALL_PREFIX}/libexec/darling/tmp)
  
  InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/mtab)
-@@ -231,12 +259,26 @@ InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private
+@@ -231,12 +259,28 @@ InstallSymlink(/proc/self/mounts ${CMAKE_INSTALL_PREFIX}/libexec/darling/private
  #InstallSymlink(/Volumes/SystemRoot/etc/group ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/group)
  InstallSymlink(/Volumes/SystemRoot/etc/localtime ${CMAKE_INSTALL_PREFIX}/libexec/darling/private/etc/localtime)
  
@@ -12763,6 +12900,8 @@ index 8077b7e9..409940f2 100644
 +InstallSymlink(/var/db/timezone/zoneinfo ${CMAKE_INSTALL_PREFIX}/libexec/darling/usr/share/zoneinfo)
  
  install(DIRECTORY DESTINATION libexec/darling/Library/Preferences)
++# Per-account temporary and cache folders, made by dirhelper on first use.
++install(DIRECTORY DESTINATION libexec/darling/private/var/folders)
  
  if(NOT DEBIAN_PACKAGING)
 -	install(CODE "execute_process(COMMAND bash ${DARLING_TOP_DIRECTORY}/tools/shutdown-user.sh)")
@@ -15949,7 +16088,7 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..0ae6adfc 100644
+index a3f27fbf..05847baf 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
 @@ -36,6 +36,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -15999,6 +16138,15 @@ index a3f27fbf..0ae6adfc 100644
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
+@@ -596,7 +612,7 @@ void setupShellspawnEnv(int sockfd)
+ 		"/usr/sbin:"
+ 		"/sbin:"
+ 		"/usr/local/bin");
+-	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV, "TMPDIR=/private/tmp");
++	// shellspawn sets TMPDIR to the account's /var/folders temporary folder.
+ 
+ 	const char* login = NULL;
+ 	struct passwd* pw = getpwuid(geteuid());
 @@ -645,7 +661,7 @@ void setupWorkingDir(int sockfd)
  
  void setupIDs(int sockfd)
@@ -41795,3 +41943,16 @@ index 1a49e2f5..744b92c2 100644
  int checkPrefixDir(void);
  
  // Creates the given directory, exit()ing if not possible
+diff --git a/src/libsystem_coreservices/CMakeLists.txt b/src/libsystem_coreservices/CMakeLists.txt
+index 4c1f14f2..ee786a02 100644
+--- a/src/libsystem_coreservices/CMakeLists.txt
++++ b/src/libsystem_coreservices/CMakeLists.txt
+@@ -6,7 +6,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -nostdinc -D__DARWIN_UNIX03 -fPIC -w")
+ 
+ set(DYLIB_INSTALL_NAME "/usr/lib/system/libsystem_coreservices.dylib")
+ add_darling_library(system_coreservices SHARED dirhelper.c NSSystemDirectories.c sysdir.c)
+-target_link_libraries(system_coreservices PRIVATE system_c system_dyld platform system_pthread system_kernel)
++target_link_libraries(system_coreservices PRIVATE system_c system_dyld platform system_pthread system_kernel system_info)
+ make_fat(system_coreservices)
+ 
+ install(TARGETS system_coreservices DESTINATION libexec/darling/usr/lib/system)

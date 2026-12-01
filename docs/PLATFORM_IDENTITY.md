@@ -434,3 +434,28 @@ host's zone from its `/etc/localtime` link (or `/etc/timezone`) and points the
 prefix's `/etc/localtime` at `/var/db/timezone/zoneinfo/<zone>`. When the host
 has no zone name, or no zone file for it, the link stays on the host's own
 `/etc/localtime`.
+
+## Temporary and cache folders
+
+On macOS each account has a folder `/var/folders/<bucket>/<name>`, whose `T`,
+`C` and `0` subfolders are `confstr`'s `_CS_DARWIN_USER_TEMP_DIR`,
+`_CS_DARWIN_USER_CACHE_DIR` and `_CS_DARWIN_USER_DIR`, and a login's `TMPDIR`
+is the `T` folder. `NSTemporaryDirectory()` and Chromium use the temporary
+folder; on the reference Mac each Riot app also keeps a `com.riotgames.*`
+folder in `C`. The 32 characters of `<bucket><name>` are the
+account's UUID and big-endian uid in 5-bit characters from
+`0123456789_bcdfghjklmnpqrstvwxyz`; `/var/folders` and the bucket are 755, the
+account folder, `0` and `X` 755, and `T` and `C` 700.
+
+Darling's dirhelper returned `$TMPDIR` (`/private/tmp`, set by `darling`),
+`~/.cache` and the home folder instead. It now builds the macOS path from
+`mbr_uid_to_uuid` and creates the folders on first use, and shellspawn sets
+`TMPDIR` from `confstr` after it drops to the user, as launchd does for a
+login. The guest user has no account UUID yet, so Libinfo returns the
+compatibility UUID (`FFFFEEEE-DDDD-CCCC-BBBB-AAAA` and the uid), which macOS
+only uses for root; the folder is therefore
+`/var/folders/zz/zyxvpxvq6csfxvn_n00001ym0000gn` in every prefix. The
+launcher links the Discord sockets into its `T` folder when the host has no
+`XDG_RUNTIME_DIR`. Chromium still uses `/private/tmp` through
+`MAC_CHROMIUM_TMPDIR` (see TROUBLESHOOTING.md) until the client has been
+checked with the new folder.

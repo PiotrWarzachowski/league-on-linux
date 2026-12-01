@@ -506,12 +506,15 @@ fi
 mkdir -p -m 755 "$prefix_dir$guest_path/Library/LaunchAgents" 2>/dev/null ||
  echo 'run-riot-client: could not create the LaunchAgents folder' >&2
 # Discord Rich Presence: the client's Discord SDK looks for discord-ipc-N in the guest's
-# $XDG_RUNTIME_DIR (else TMPDIR, which Darling sets to /private/tmp). Those paths resolve
-# inside the prefix, so link them to the host sockets; vchroot follows /Volumes/SystemRoot
-# out to the host root. Discord itself picks XDG_RUNTIME_DIR, TMPDIR, TMP, TEMP, then /tmp;
-# Flatpak/Snap Discord and Vesktop keep the socket in a subdirectory.
+# $XDG_RUNTIME_DIR, else TMPDIR: the account's /var/folders/<bucket>/<name>/T, as on macOS.
+# Those paths resolve inside the prefix, so link them to the host sockets; vchroot follows
+# /Volumes/SystemRoot out to the host root. Discord itself picks XDG_RUNTIME_DIR, TMPDIR, TMP,
+# TEMP, then /tmp; Flatpak/Snap Discord and Vesktop keep the socket in a subdirectory.
 # RCLOL_DISCORD_RPC=0 removes links left by an earlier launch instead.
-guest_ipc="$prefix${XDG_RUNTIME_DIR:-/private/tmp}"
+# dirhelper names the folder after the account UUID and uid; the guest user (uid 501) has
+# the compatibility UUID, so the name is fixed (tests/test_guest_folders.py).
+guest_tmpdir=/private/var/folders/zz/zyxvpxvq6csfxvn_n00001ym0000gn/T
+guest_ipc="$prefix${XDG_RUNTIME_DIR:-$guest_tmpdir}"
 if [ "${RCLOL_DISCORD_RPC:-1}" != 0 ]; then
  # The Discord SDK registers each Riot product's launch command by writing
  # ~/Library/Application Support/discord/games/<application id>.json. That folder
@@ -543,7 +546,7 @@ if [ "${RCLOL_DISCORD_RPC:-1}" != 0 ]; then
   relayed=$(python3 "$runner_dir/discord-ipc-relay.py" --host-dir "$host_ipc" \
    --relay-dir "$relay_dir" --watch-pid "$$" $game_activity_flag) || relayed=''
  fi
- (mkdir -p "$guest_ipc" && for n in 0 1 2 3 4 5 6 7 8 9; do
+ (mkdir -p -m 700 "$guest_ipc" && for n in 0 1 2 3 4 5 6 7 8 9; do
   target=$host_ipc
   case " $relayed " in *" $n "*) target=$relay_dir ;; esac
   ln -sfn "/Volumes/SystemRoot$target/discord-ipc-$n" "$guest_ipc/discord-ipc-$n" || exit 1
@@ -551,7 +554,9 @@ if [ "${RCLOL_DISCORD_RPC:-1}" != 0 ]; then
 else
  # Only links this launcher made: they point through /Volumes/SystemRoot. The guest searches
  # its XDG_RUNTIME_DIR and TMPDIR, so links elsewhere (an old runtime dir) are unreachable.
- for link in "$guest_ipc"/discord-ipc-[0-9] "$prefix"/private/tmp/discord-ipc-[0-9]; do
+ # /private/tmp held them before the guest TMPDIR moved to /var/folders.
+ for link in "$guest_ipc"/discord-ipc-[0-9] "$prefix$guest_tmpdir"/discord-ipc-[0-9] \
+  "$prefix"/private/tmp/discord-ipc-[0-9]; do
   case $(readlink "$link" 2>/dev/null) in
    /Volumes/SystemRoot/*) rm -f "$link" ;;
   esac

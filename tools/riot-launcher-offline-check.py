@@ -152,8 +152,16 @@ with open({str(log)!r}, "a") as output:
         assert launch_agents.is_dir(), "LaunchAgents folder missing"
         assert launch_agents.stat().st_mode & 0o777 == 0o755, "LaunchAgents mode is not 755"
         assert launch_agents.stat().st_uid == os.getuid(), "LaunchAgents is not owned by the user"
-        # Opting out removes the links an earlier launch left behind, including the TMPDIR
-        # fallback (/private/tmp) left by a launch without XDG_RUNTIME_DIR.
+        # Without XDG_RUNTIME_DIR the guest searches its TMPDIR, the account's
+        # /var/folders/<bucket>/<name>/T as on macOS (700, like dirhelper makes it).
+        guest_tmp = prefix / "private/var/folders/zz/zyxvpxvq6csfxvn_n00001ym0000gn/T"
+        no_runtime_dir = {k: v for k, v in env.items() if k != "XDG_RUNTIME_DIR"}
+        subprocess.run(["sh", str(launcher)], env=no_runtime_dir, check=True, capture_output=True, text=True)
+        assert os.readlink(guest_tmp / "discord-ipc-0").startswith("/Volumes/SystemRoot/"), \
+            "Discord IPC link missing from the guest TMPDIR"
+        assert guest_tmp.stat().st_mode & 0o777 == 0o700, "guest TMPDIR is not 700"
+        # Opting out removes the links an earlier launch left behind, including those in the
+        # TMPDIR fallback and in /private/tmp, which held them before TMPDIR moved.
         (prefix / "private/tmp").mkdir(parents=True)
         (prefix / "private/tmp/discord-ipc-0").symlink_to("/Volumes/SystemRoot/tmp/discord-ipc-0")
         # LaunchAgents must also be created with Discord off, even under a restrictive umask.
@@ -163,7 +171,8 @@ with open({str(log)!r}, "a") as output:
         assert launch_agents.stat().st_mode & 0o777 == 0o755, "LaunchAgents mode depends on the umask"
         assert launch_agents.stat().st_uid == os.getuid(), "LaunchAgents is not owned by the user"
         assert not any(os.path.lexists(prefix / directory / f"discord-ipc-{n}")
-                       for directory in ("run/user/offline-check", "private/tmp") for n in range(10)), \
+                       for directory in ("run/user/offline-check", "private/tmp", guest_tmp.relative_to(prefix))
+                       for n in range(10)), \
             "stale Discord IPC link kept"
         # An inherited injection must also be absent for first-time installation.
         env["RIOT_LAUNCHER_HOST"] = str(folder / "Install Riot.app/Contents/MacOS/RiotClientServices")
