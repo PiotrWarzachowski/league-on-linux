@@ -16815,7 +16815,7 @@ index 00000000..b26f6db3
 +	}
 +}
 diff --git a/src/launchd/support/launchctl.c b/src/launchd/support/launchctl.c
-index 24c2ee29..2f5a14f5 100644
+index 24c2ee29..2c1f0f48 100644
 --- a/src/launchd/support/launchctl.c
 +++ b/src/launchd/support/launchctl.c
 @@ -226,6 +226,22 @@ static int managername_cmd(int argc __attribute__((unused)), char * const argv[]
@@ -17040,16 +17040,134 @@ index 24c2ee29..2f5a14f5 100644
  
  	if (argc != 2) {
  		launchctl_log(LOG_ERR, "usage: %s %s <job label>", getprogname(), argv[0]);
-@@ -2892,7 +3003,7 @@ start_stop_remove_cmd(int argc, char *const argv[])
+@@ -2891,8 +3002,12 @@ start_stop_remove_cmd(int argc, char *const argv[])
+ 		return 1;
  	} else if (launch_data_get_type(resp) == LAUNCH_DATA_ERRNO) {
  		if ((e = launch_data_get_errno(resp))) {
++#ifndef DARLING
  			launchctl_log(LOG_ERR, "%s %s error: %s", getprogname(), argv[0], strerror(e));
 -			r = 1;
++#endif
++			/* darling-lol: macOS says nothing here and only exits with the
++			 * error number (3 for an unknown label). */
 +			r = e;
  		}
  	} else {
  		launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
-@@ -3054,6 +3165,13 @@ list_cmd(int argc, char *const argv[])
+@@ -2913,6 +3028,20 @@ print_jobs(launch_data_t j, const char *key __attribute__((unused)), void *conte
+ 	const char *label = launch_data_get_string(lo);
+ 	size_t i;
+ 
++#ifdef DARLING
++	/* darling-lol: macOS always prints the last exit status, 0 before the
++	 * first exit and also while the job runs: "123\t0\tlabel". */
++	char pid[32] = "-";
++	if (pido) {
++		snprintf(pid, sizeof(pid), "%lld", launch_data_get_integer(pido));
++	}
++	int wstatus = stato ? (int)launch_data_get_integer(stato) : 0;
++	if (WIFSIGNALED(wstatus)) {
++		fprintf(stdout, "%s\t-%d\t%s\n", pid, WTERMSIG(wstatus), label);
++	} else {
++		fprintf(stdout, "%s\t%d\t%s\n", pid, WEXITSTATUS(wstatus), label);
++	}
++#else
+ 	if (pido) {
+ 		fprintf(stdout, "%lld\t-\t%s\n", launch_data_get_integer(pido), label);
+ 	} else if (stato) {
+@@ -2927,15 +3056,18 @@ print_jobs(launch_data_t j, const char *key __attribute__((unused)), void *conte
+ 	} else {
+ 		fprintf(stdout, "-\t-\t%s\n", label);
+ 	}
++#endif
+ 	for (i = 0; i < depth; i++) {
+ 		fprintf(stdout, "\t");
+ 	}
+ }
+ 
++static size_t print_obj_indent = 0;
++
+ void
+ print_obj(launch_data_t obj, const char *key, void *context __attribute__((unused)))
+ {
+-	static size_t indent = 0;
++#define indent print_obj_indent
+ 	size_t i, c;
+ 
+ 	for (i = 0; i < indent; i++) {
+@@ -2993,6 +3125,63 @@ print_obj(launch_data_t obj, const char *key, void *context __attribute__((unuse
+ 		break;
+ 	}
+ }
++#undef indent
++
++#ifdef DARLING
++/* darling-lol: `launchctl list <label>` as macOS prints it: these keys only,
++ * in this order (measured on macOS 15.5), Program always (from
++ * ProgramArguments[0] when the plist has no Program), and the login session
++ * a user's job runs in. Darling has one manager, named System, for every job. */
++static const char *const darling_list_keys[] = {
++	LAUNCH_JOBKEY_ENABLETRANSACTIONS,
++	LAUNCH_JOBKEY_SOCKETS,
++	LAUNCH_JOBKEY_STANDARDOUTPATH,
++	LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE,
++	LAUNCH_JOBKEY_STANDARDERRORPATH,
++	LAUNCH_JOBKEY_MACHSERVICES,
++	LAUNCH_JOBKEY_LABEL,
++	LAUNCH_JOBKEY_ONDEMAND,
++	LAUNCH_JOBKEY_LASTEXITSTATUS,
++	LAUNCH_JOBKEY_PID,
++	LAUNCH_JOBKEY_PROGRAM,
++	LAUNCH_JOBKEY_PROGRAMARGUMENTS,
++	LAUNCH_JOBKEY_PERJOBMACHSERVICES,
++};
++
++static void
++darling_print_list_job(launch_data_t job)
++{
++	size_t i;
++
++	fprintf(stdout, "{\n");
++	print_obj_indent = 1;
++	for (i = 0; i < sizeof(darling_list_keys) / sizeof(darling_list_keys[0]); i++) {
++		const char *key = darling_list_keys[i];
++		launch_data_t value = launch_data_dict_lookup(job, key);
++
++		if (strcmp(key, LAUNCH_JOBKEY_LIMITLOADTOSESSIONTYPE) == 0) {
++			const char *session = (value && launch_data_get_type(value) == LAUNCH_DATA_STRING)
++				? launch_data_get_string(value) : "System";
++			if (getuid() != 0 && strcasecmp(session, "System") == 0) {
++				session = "Aqua";
++			}
++			fprintf(stdout, "\t\"%s\" = \"%s\";\n", key, session);
++			continue;
++		}
++		if (!value && strcmp(key, LAUNCH_JOBKEY_PROGRAM) == 0) {
++			launch_data_t args = launch_data_dict_lookup(job, LAUNCH_JOBKEY_PROGRAMARGUMENTS);
++			if (args && launch_data_get_type(args) == LAUNCH_DATA_ARRAY && launch_data_array_get_count(args) > 0) {
++				value = launch_data_array_get_index(args, 0);
++			}
++		}
++		if (value) {
++			print_obj(value, key, NULL);
++		}
++	}
++	print_obj_indent = 0;
++	fprintf(stdout, "};\n");
++}
++#endif
+ 
+ int
+ list_cmd(int argc, char *const argv[])
+@@ -3050,10 +3239,21 @@ list_cmd(int argc, char *const argv[])
+ 					r = 0;
+ 				}
+ 			} else {
++#ifdef DARLING
++				darling_print_list_job(resp);
++#else
+ 				print_obj(resp, NULL, NULL);
++#endif
  				r = 0;
  			}
  			launch_data_free(resp);
@@ -17063,7 +17181,7 @@ index 24c2ee29..2f5a14f5 100644
  		} else {
  			launchctl_log(LOG_ERR, "%s %s returned unknown response", getprogname(), argv[0]);
  			r = 1;
-@@ -3477,6 +3595,9 @@ submit_cmd(int argc, char *const argv[])
+@@ -3477,6 +3677,9 @@ submit_cmd(int argc, char *const argv[])
  
  	launch_data_dict_insert(job, largv, LAUNCH_JOBKEY_PROGRAMARGUMENTS);
  
@@ -17073,7 +17191,7 @@ index 24c2ee29..2f5a14f5 100644
  	launch_data_dict_insert(msg, job, LAUNCH_KEY_SUBMITJOB);
  
  	resp = launch_msg(msg);
-@@ -3816,6 +3937,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
+@@ -3816,6 +4019,15 @@ manageruid_cmd(int argc __attribute__((unused)), char * const argv[] __attribute
  		return 1;
  	}
  
@@ -17089,7 +17207,7 @@ index 24c2ee29..2f5a14f5 100644
  	launchctl_log(LOG_NOTICE, "%lli", manager_uid);
  	return 0;
  }
-@@ -3830,6 +3960,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
+@@ -3830,6 +4042,22 @@ managername_cmd(int argc __attribute__((unused)), char * const argv[] __attribut
  		return 1;
  	}
  
@@ -17112,7 +17230,7 @@ index 24c2ee29..2f5a14f5 100644
  	launchctl_log(LOG_NOTICE, "%s", manager_name);
  	free(manager_name);
  
-@@ -4559,3 +4705,715 @@ do_file_init(void)
+@@ -4559,3 +4787,715 @@ do_file_init(void)
  		_launchctl_startup_debugging = true;
  	}
  }
