@@ -9879,7 +9879,7 @@ index 6fa2d088c..655554284 100644
  int sandbox_issue_fs_extension(const char *path, uint64_t flags, char **ext_token);
  int sandbox_issue_fs_rw_extension(const char *path, char **ext_token);
 diff --git a/src/shellspawn/shellspawn.c b/src/shellspawn/shellspawn.c
-index f5ba615b..ab3d5240 100644
+index f5ba615b..cec495c1 100644
 --- a/src/shellspawn/shellspawn.c
 +++ b/src/shellspawn/shellspawn.c
 @@ -33,10 +33,14 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -10036,7 +10036,16 @@ index f5ba615b..ab3d5240 100644
  	int rv;
  	struct pollfd pfd[2];
  	char** argv = NULL;
-@@ -143,6 +267,16 @@ void spawnShell(int fd)
+@@ -134,6 +258,8 @@ void spawnShell(int fd)
+ 	struct iovec iov;
+ 	char cmsgbuf[CMSG_SPACE(sizeof(int)) * 3];
+ 	int kq;
++	// darling-lol: true when this session took the terminal as its controlling tty.
++	bool owns_tty = false;
+ 
+ 	bool read_cmds = true;
+ 
+@@ -143,6 +269,16 @@ void spawnShell(int fd)
  
  	char* alloc_exec = NULL;
  
@@ -10053,7 +10062,7 @@ index f5ba615b..ab3d5240 100644
  	// Read commands from client
  	while (read_cmds)
  	{
-@@ -241,6 +375,8 @@ void spawnShell(int fd)
+@@ -241,6 +377,8 @@ void spawnShell(int fd)
  					break;
  				}
  
@@ -10062,7 +10071,7 @@ index f5ba615b..ab3d5240 100644
  				setuid(ids[0]);
  				setgid(ids[1]);
  				free(param);
-@@ -258,29 +394,27 @@ void spawnShell(int fd)
+@@ -258,29 +396,40 @@ void spawnShell(int fd)
  		}
  	}
  
@@ -10089,26 +10098,42 @@ index f5ba615b..ab3d5240 100644
 -	dup2(shellfd[1], STDOUT_FILENO);
 -	dup2(shellfd[2], STDERR_FILENO);
 -
- 	ioctl(STDIN_FILENO, TIOCSCTTY, STDIN_FILENO);
+-	ioctl(STDIN_FILENO, TIOCSCTTY, STDIN_FILENO);
++	owns_tty = ioctl(STDIN_FILENO, TIOCSCTTY, STDIN_FILENO) == 0;
  
  	shell_pid = fork();
 +	if (shell_pid < 0) goto err;
  	if (shell_pid == 0)
  	{
++		// darling-lol: on a terminal, run the program in its own foreground
++		// process group, as a macOS login shell runs a job. shellspawn leads the
++		// session, and when it exits Linux hangs up the terminal's foreground
++		// group: with the program in shellspawn's group, a process the program
++		// left running (the Riot Client relaunching itself after an update)
++		// died of SIGHUP. shellspawn takes the foreground back before it exits.
++		if (owns_tty)
++		{
++			setpgid(0, 0);
++			signal(SIGTTOU, SIG_IGN);
++			tcsetpgrp(STDIN_FILENO, getpid());
++			signal(SIGTTOU, SIG_DFL);
++		}
 +		shellspawn_close_streams(shellfd);
 +		close(pipefd[0]);
  		close(fd);
  
  		fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-@@ -296,6 +430,7 @@ void spawnShell(int fd)
+@@ -296,6 +445,9 @@ void spawnShell(int fd)
  		exit(EXIT_FAILURE);
  	}
  
++	if (owns_tty)
++		setpgid(shell_pid, shell_pid); // also here, so a signal never finds the old group
 +	shellspawn_close_streams(shellfd);
  	if (alloc_exec)
  	{
  		free(alloc_exec);
-@@ -304,12 +439,14 @@ void spawnShell(int fd)
+@@ -304,12 +456,14 @@ void spawnShell(int fd)
  
  	// Check that exec succeeded
  	close(pipefd[1]); // close the write end
@@ -10123,7 +10148,7 @@ index f5ba615b..ab3d5240 100644
  
  	// Now we start passing signals
  	// and check for child process exit
-@@ -372,7 +509,7 @@ void spawnShell(int fd)
+@@ -372,7 +526,7 @@ void spawnShell(int fd)
  
  					if (darwin_signal != 0)
  					{
@@ -10132,7 +10157,19 @@ index f5ba615b..ab3d5240 100644
  						if (fg_pid != -1)
  						{
  							if (DBG) printf("fg_pid = %d\n", fg_pid);
-@@ -394,11 +531,7 @@ void spawnShell(int fd)
+@@ -390,15 +544,19 @@ void spawnShell(int fd)
+ 		}
+ 	}
+ 
++	// darling-lol: give the terminal back to shellspawn's own group, so the
++	// hangup at its exit reaches only shellspawn and not what the program left.
++	if (owns_tty)
++	{
++		signal(SIGTTOU, SIG_IGN);
++		tcsetpgrp(STDIN_FILENO, getpgrp());
++	}
++
+ 	// Kill the child process in case it's still running
  	kill(shell_pid, SIGKILL);
  
  	// Close shell fds
@@ -10145,7 +10182,7 @@ index f5ba615b..ab3d5240 100644
  
  	// Reap the child
  	int wstatus;
-@@ -415,13 +548,11 @@ void spawnShell(int fd)
+@@ -415,13 +573,11 @@ void spawnShell(int fd)
  	reapAll();
  	return;
  err:
