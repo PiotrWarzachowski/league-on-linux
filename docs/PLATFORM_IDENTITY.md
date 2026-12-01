@@ -444,6 +444,19 @@ does (measured on the reference Mac, 2026-11-26):
   and the AIO, workqueue, tty and POSIX semaphore limits report macOS 15.5's
   values. `security.mac.*` and identifier keys (`kern.uuid`,
   `kern.bootsessionuuid`) are not presented.
+  The timer layer reports xnu-11417's x86_64 boot defaults: `kern.timer.*`
+  (long-term threshold 1000 ms), `kern.timer_coalesce_*`,
+  `kern.timer_resort_threshold_ns` and the Intel-only
+  `kern.interrupt_timer_coalescing_enabled` and
+  `kern.timer_coalesce_idle_entry_hard_deadline_max`, plus
+  `machdep.user_idle_level` 0. Its counters read 0, and writes get `EPERM`
+  because the guest cannot retune the host's timers.
+  `kern.monotonicclock_usecs` is `{ CLOCK_BOOTTIME µs, mach_absolute_time() }`
+  and `kern.monotoniclock_offset_usecs` is `CLOCK_REALTIME - CLOCK_BOOTTIME`, so
+  their sum is the time of day. `kern.monotonicclock` is 0 and the rate is 30,
+  as on Intel Macs. The sleep/wake keys (`kern.sleeptime`, `kern.waketime`,
+  `kern.*_abs_time`) read as on a Mac that has not slept since boot.
+  `tests/fixtures/sysctl-intel-macos-15.5-keys.txt` is the full list of names.
 - `KERN_PROCARGS2` returns argc, the executable path padded with NULs to
   8 bytes, argv and, for the caller's own uid or root, the environment, as
   XNU's `sysctl_procargsx()` does; `KERN_PROCARGS` adds the path after it.

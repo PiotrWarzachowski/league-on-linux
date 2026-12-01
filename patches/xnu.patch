@@ -4244,7 +4244,7 @@ index f273989..7cc2306 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..ac3ac40 100644
+index bd9cdc2..643318c 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -4269,7 +4269,7 @@ index bd9cdc2..ac3ac40 100644
  #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
  
  #include <darling-config.h>
-@@ -23,13 +28,67 @@
+@@ -23,13 +28,122 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -4313,6 +4313,61 @@ index bd9cdc2..ac3ac40 100644
 +	_KERN_MEMORYSTATUS_LEVEL,
 +	_KERN_PTHREAD_MUTEX_DEFAULT_POLICY,
 +	_KERN_SPECULATIVE_READS_DISABLED,
++	_KERN_TIMER,
++	_KERN_TIMER_RESORT_THRESHOLD_NS,
++	_KERN_TIMER_COALESCE_BG_SCALE,
++	_KERN_TIMER_COALESCE_BG_NS_MAX,
++	_KERN_TIMER_COALESCE_KT_SCALE,
++	_KERN_TIMER_COALESCE_KT_NS_MAX,
++	_KERN_TIMER_COALESCE_FP_SCALE,
++	_KERN_TIMER_COALESCE_FP_NS_MAX,
++	_KERN_TIMER_COALESCE_TS_SCALE,
++	_KERN_TIMER_COALESCE_TS_NS_MAX,
++	_KERN_TIMER_COALESCE_TIER0_SCALE,
++	_KERN_TIMER_COALESCE_TIER0_NS_MAX,
++	_KERN_TIMER_COALESCE_TIER1_SCALE,
++	_KERN_TIMER_COALESCE_TIER1_NS_MAX,
++	_KERN_TIMER_COALESCE_TIER2_SCALE,
++	_KERN_TIMER_COALESCE_TIER2_NS_MAX,
++	_KERN_TIMER_COALESCE_TIER3_SCALE,
++	_KERN_TIMER_COALESCE_TIER3_NS_MAX,
++	_KERN_TIMER_COALESCE_TIER4_SCALE,
++	_KERN_TIMER_COALESCE_TIER4_NS_MAX,
++	_KERN_TIMER_COALESCE_TIER5_SCALE,
++	_KERN_TIMER_COALESCE_TIER5_NS_MAX,
++	_KERN_INTERRUPT_TIMER_COALESCING_ENABLED,
++	_KERN_TIMER_COALESCE_IDLE_ENTRY_HARD_DEADLINE_MAX,
++	_KERN_MONOTONICCLOCK,
++	_KERN_MONOTONICCLOCK_USECS,
++	_KERN_MONOTONICCLOCK_RATE_USECS,
++	_KERN_MONOTONICLOCK_OFFSET_USECS,
++	_KERN_SLEEPTIME,
++	_KERN_WAKETIME,
++	_KERN_WAKE_ABS_TIME,
++	_KERN_SLEEP_ABS_TIME,
++	_KERN_USERACTIVE_ABS_TIME,
++	_KERN_USERINACTIVE_ABS_TIME,
++};
++
++/* darling-lol: kern.timer children in XNU's registration order
++ * (bsd/kern/kern_sysctl.c), and kern.timer.longterm's */
++enum {
++	_KTIMER_COALESCING_ENABLED = 100,
++	_KTIMER_DEADLINE_TRACKING_BIN_1,
++	_KTIMER_DEADLINE_TRACKING_BIN_2,
++	_KTIMER_LONGTERM,
++	_KTIMER_SCAN_LIMIT,
++	_KTIMER_SCAN_INTERVAL,
++	_KTIMER_SCAN_PAUSES,
++	_KTIMER_SCAN_POSTPONES,
++};
++
++enum {
++	_KTIMER_LONGTERM_THRESHOLD = 100,
++	_KTIMER_LONGTERM_SCAN_LIMIT,
++	_KTIMER_LONGTERM_SCAN_INTERVAL,
++	_KTIMER_LONGTERM_QLEN,
++	_KTIMER_LONGTERM_SCAN_PAUSES,
 +};
  
 -	_KERN_SEMMNS = 1000,
@@ -4339,7 +4394,7 @@ index bd9cdc2..ac3ac40 100644
  static sysctl_handler(handle_argmax);
  static sysctl_handler(handle_boottime);
  static sysctl_handler(handle_ostype);
-@@ -38,7 +97,6 @@ static sysctl_handler(handle_domainname);
+@@ -38,7 +152,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -4347,7 +4402,7 @@ index bd9cdc2..ac3ac40 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,37 +104,225 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,37 +159,428 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -4482,6 +4537,173 @@ index bd9cdc2..ac3ac40 100644
 +const struct known_sysctl sysctls_kern_ipc[] = {
 +	{ .oid = KIPC_MAXSOCKBUF, .type = CTLTYPE_INT, .exttype = "IU", .name = "maxsockbuf", .handler = handle_ipc_maxsockbuf },
 +	{ .oid = KIPC_SOMAXCONN, .type = CTLTYPE_INT, .exttype = "I", .name = "somaxconn", .handler = handle_ipc_somaxconn },
++	{ .oid = -1 }
++};
++
++/* darling-lol: XNU's timer layer as an Intel Mac on macOS 15.5 reports it.
++ * Every value is the x86_64 boot default of xnu-11417 (macOS 15.5):
++ * tcoal_prio_params_init in osfmk/i386/i386_timer.c, TIMER_LONGTERM_* and the
++ * timer_scan_*_us tunables in osfmk/kern/timer_call.c and
++ * TIMER_DEADLINE_TRACKING_BIN_*_DEFAULT in osfmk/kern/sched_prim.c. On Intel a
++ * mach absolute time unit is a nanosecond, so the _ns keys are exactly the
++ * defaults. The guest has no XNU timer queue, so its counters (qlen,
++ * scan_pauses, scan_postpones) stay 0. */
++#define NUMBER_INT sizeof(int)
++#define NUMBER_QUAD sizeof(long long)
++#define NSEC_PER_USEC 1000LL
++#define NSEC_PER_MSEC 1000000LL
++
++/* A write is EPERM (sysctl_copyout_fixed_number): root may retune these on a
++ * Mac, but the guest cannot retune the host's timers. */
++#define tunable_handler(_hname, _value, _size) \
++	static sysctl_handler(_hname) { return sysctl_copyout_fixed_number(_value, _size, old, oldlen, _new); }
++
++tunable_handler(handle_timer_coalescing_enabled, 1, NUMBER_INT)
++tunable_handler(handle_timer_deadline_tracking_bin_1, 2000000, NUMBER_QUAD)
++tunable_handler(handle_timer_deadline_tracking_bin_2, 5000000, NUMBER_QUAD)
++tunable_handler(handle_timer_scan_limit, 400 * NSEC_PER_USEC, NUMBER_QUAD)
++tunable_handler(handle_timer_scan_interval, 40 * NSEC_PER_USEC, NUMBER_QUAD)
++tunable_handler(handle_timer_scan_pauses, 0, NUMBER_QUAD)
++tunable_handler(handle_timer_scan_postpones, 0, NUMBER_QUAD)
++/* threshold is reported in milliseconds: 1 s on x86_64 (arm64 disables it) */
++tunable_handler(handle_timer_longterm_threshold, 1000, NUMBER_QUAD)
++tunable_handler(handle_timer_longterm_scan_limit, 100 * NSEC_PER_USEC, NUMBER_QUAD)
++tunable_handler(handle_timer_longterm_scan_interval, 100 * NSEC_PER_USEC, NUMBER_QUAD)
++tunable_handler(handle_timer_longterm_qlen, 0, NUMBER_QUAD)
++tunable_handler(handle_timer_longterm_scan_pauses, 0, NUMBER_QUAD)
++tunable_handler(handle_timer_resort_threshold_ns, 50 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_bg_scale, -5, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_bg_ns_max, 100 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_kt_scale, 3, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_kt_ns_max, 1 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_fp_scale, 3, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_fp_ns_max, 1 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_ts_scale, 3, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_ts_ns_max, 1 * NSEC_PER_MSEC, NUMBER_QUAD)
++/* latency_qos_scale {3, 2, 1, -2, -15, -15} and latency_qos_ns_max */
++tunable_handler(handle_timer_coalesce_tier0_scale, 3, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_tier0_ns_max, 1 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_tier1_scale, 2, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_tier1_ns_max, 5 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_tier2_scale, 1, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_tier2_ns_max, 20 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_tier3_scale, -2, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_tier3_ns_max, 75 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_tier4_scale, -15, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_tier4_ns_max, 10000 * NSEC_PER_MSEC, NUMBER_QUAD)
++tunable_handler(handle_timer_coalesce_tier5_scale, -15, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_tier5_ns_max, 10000 * NSEC_PER_MSEC, NUMBER_QUAD)
++/* x86_64 only (bsd/dev/i386/sysctl.c): interrupt_timer_coalescing_enabled
++ * (osfmk/i386/trap.c) and idle_entry_timer_processing_hdeadline_threshold
++ * (osfmk/i386/pmCPU.c), 5 ms in abstime, which is nanoseconds on Intel */
++tunable_handler(handle_interrupt_timer_coalescing_enabled, 1, NUMBER_INT)
++tunable_handler(handle_timer_coalesce_idle_entry_hard_deadline_max, 5000 * NSEC_PER_USEC, NUMBER_INT)
++
++/* darling-lol: the platform monotonic clock. On an Intel Mac a platform driver
++ * registers kern.monotonicclock_usecs, which xnu's legacy clock code
++ * (osfmk/kern/clock.c, built for x86_64 with no continuous hardware clock)
++ * reads at boot and wake: a latched pair { clock in microseconds, the
++ * mach_absolute_time() it was read at }. The clock keeps running through sleep;
++ * kern.monotoniclock_offset_usecs (sic) is the Unix time of its zero, so their
++ * sum is the time of day, and kern.monotonicclock_rate_usecs is its 30 us
++ * (32 kHz) tick. Intel Macs report kern.monotonicclock (whole seconds) as 0.
++ * The guest's clock is Linux's CLOCK_BOOTTIME, which counts from host boot
++ * through suspend just as mach_continuous_time() does here; its zero is
++ * CLOCK_REALTIME - CLOCK_BOOTTIME. CLOCK_BOOTTIME is read before
++ * mach_absolute_time() (CLOCK_MONOTONIC), so the pair never shows less time
++ * asleep than mach_continuous_time() - mach_absolute_time(). */
++#define DARLING_LINUX_CLOCK_REALTIME 0
++#define DARLING_LINUX_CLOCK_BOOTTIME 7
++#define XNU_MONOTONICCLOCK_RATE_USECS 30
++
++extern unsigned long long __darling_linux_clock_ns(int linux_clockid);
++extern unsigned long long mach_absolute_time(void);
++
++struct darling_latched_time
++{
++	unsigned long long monotonic_time_usec;
++	unsigned long long mach_time;
++};
++
++static void monotonic_clock_latch(unsigned long long boot_ns, unsigned long long mach_time, struct darling_latched_time* out)
++{
++	out->monotonic_time_usec = boot_ns / 1000;
++	out->mach_time = mach_time;
++}
++
++// The Unix time, in microseconds, at which the monotonic clock read 0.
++static unsigned long long monotonic_clock_offset_usecs(unsigned long long real_ns, unsigned long long boot_ns)
++{
++	unsigned long long real_usec = real_ns / 1000, boot_usec = boot_ns / 1000;
++
++	return (real_usec > boot_usec) ? real_usec - boot_usec : 0;
++}
++
++static sysctl_handler(handle_monotonicclock_usecs)
++{
++	struct darling_latched_time latched;
++	unsigned long long boot_ns;
++
++	if (_new != NULL)
++		return -EPERM;
++	sysctl_handle_size(sizeof(latched));
++	boot_ns = __darling_linux_clock_ns(DARLING_LINUX_CLOCK_BOOTTIME);
++	monotonic_clock_latch(boot_ns, mach_absolute_time(), &latched);
++	__builtin_memcpy(old, &latched, sizeof(latched));
++	return 0;
++}
++
++static sysctl_handler(handle_monotoniclock_offset_usecs)
++{
++	unsigned long long boot_ns = __darling_linux_clock_ns(DARLING_LINUX_CLOCK_BOOTTIME);
++	unsigned long long real_ns = __darling_linux_clock_ns(DARLING_LINUX_CLOCK_REALTIME);
++
++	return sysctl_copyout_fixed_number((long long) monotonic_clock_offset_usecs(real_ns, boot_ns),
++		NUMBER_QUAD, old, oldlen, _new);
++}
++
++tunable_handler(handle_monotonicclock, 0, NUMBER_INT)
++tunable_handler(handle_monotonicclock_rate_usecs, XNU_MONOTONICCLOCK_RATE_USECS, NUMBER_INT)
++
++/* darling-lol: IOPMrootDomain's sleep and wake record (iokit/Kernel/
++ * IOPMrootDomain.cpp). The guest never sleeps or wakes the machine and keeps no
++ * user-activity record, so every key reads as on a Mac with none recorded since
++ * boot: { 0, 0 } and 0. */
++static sysctl_handler(handle_sleepwaketime)
++{
++	struct bsd_timeval* tv = (struct bsd_timeval*) old;
++
++	if (_new != NULL)
++		return -EPERM;
++	sysctl_handle_size(sizeof(*tv));
++	tv->tv_sec = 0;
++	tv->tv_usec = 0;
++	return 0;
++}
++
++tunable_handler(handle_wake_abs_time, 0, NUMBER_QUAD)
++tunable_handler(handle_sleep_abs_time, 0, NUMBER_QUAD)
++tunable_handler(handle_useractive_abs_time, 0, NUMBER_QUAD)
++tunable_handler(handle_userinactive_abs_time, 0, NUMBER_QUAD)
++
++static const struct known_sysctl sysctls_kern_timer_longterm[] = {
++	{ .oid = _KTIMER_LONGTERM_THRESHOLD, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "threshold", .handler = handle_timer_longterm_threshold, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_LONGTERM_SCAN_LIMIT, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_limit", .handler = handle_timer_longterm_scan_limit, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_LONGTERM_SCAN_INTERVAL, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_interval", .handler = handle_timer_longterm_scan_interval, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_LONGTERM_QLEN, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "qlen", .handler = handle_timer_longterm_qlen },
++	{ .oid = _KTIMER_LONGTERM_SCAN_PAUSES, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_pauses", .handler = handle_timer_longterm_scan_pauses },
++	{ .oid = -1 }
++};
++
++static const struct known_sysctl sysctls_kern_timer[] = {
++	{ .oid = _KTIMER_COALESCING_ENABLED, .type = CTLTYPE_INT, .exttype = "I", .name = "coalescing_enabled", .handler = handle_timer_coalescing_enabled, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_DEADLINE_TRACKING_BIN_1, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "deadline_tracking_bin_1", .handler = handle_timer_deadline_tracking_bin_1, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_DEADLINE_TRACKING_BIN_2, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "deadline_tracking_bin_2", .handler = handle_timer_deadline_tracking_bin_2, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_LONGTERM, .type = CTLTYPE_NODE, .exttype = "", .name = "longterm", .subctls = sysctls_kern_timer_longterm },
++	{ .oid = _KTIMER_SCAN_LIMIT, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_limit", .handler = handle_timer_scan_limit, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_SCAN_INTERVAL, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_interval", .handler = handle_timer_scan_interval, .flags = CTLFLAG_RW },
++	{ .oid = _KTIMER_SCAN_PAUSES, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_pauses", .handler = handle_timer_scan_pauses },
++	{ .oid = _KTIMER_SCAN_POSTPONES, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "scan_postpones", .handler = handle_timer_scan_postpones },
  	{ .oid = -1 }
  };
  
@@ -4580,10 +4802,46 @@ index bd9cdc2..ac3ac40 100644
 +	{ .oid = _KERN_SERVERPERFMODE, .type = CTLTYPE_INT, .exttype = "I", .name = "serverperfmode", .handler = handle_serverperfmode },
 +	{ .oid = _KERN_MEMORYSTATUS_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_level", .handler = handle_memorystatus_level },
 +	{ .oid = _KERN_PTHREAD_MUTEX_DEFAULT_POLICY, .type = CTLTYPE_INT, .exttype = "I", .name = "pthread_mutex_default_policy", .handler = handle_pthread_mutex_default_policy },
++	/* darling-lol: the timer layer (see sysctls_kern_timer) */
++	{ .oid = _KERN_TIMER, .type = CTLTYPE_NODE, .exttype = "", .name = "timer", .subctls = sysctls_kern_timer },
++	{ .oid = _KERN_TIMER_RESORT_THRESHOLD_NS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_resort_threshold_ns", .handler = handle_timer_resort_threshold_ns, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_BG_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_bg_scale", .handler = handle_timer_coalesce_bg_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_BG_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_bg_ns_max", .handler = handle_timer_coalesce_bg_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_KT_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_kt_scale", .handler = handle_timer_coalesce_kt_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_KT_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_kt_ns_max", .handler = handle_timer_coalesce_kt_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_FP_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_fp_scale", .handler = handle_timer_coalesce_fp_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_FP_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_fp_ns_max", .handler = handle_timer_coalesce_fp_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TS_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_ts_scale", .handler = handle_timer_coalesce_ts_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TS_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_ts_ns_max", .handler = handle_timer_coalesce_ts_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER0_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_tier0_scale", .handler = handle_timer_coalesce_tier0_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER0_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_tier0_ns_max", .handler = handle_timer_coalesce_tier0_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER1_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_tier1_scale", .handler = handle_timer_coalesce_tier1_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER1_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_tier1_ns_max", .handler = handle_timer_coalesce_tier1_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER2_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_tier2_scale", .handler = handle_timer_coalesce_tier2_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER2_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_tier2_ns_max", .handler = handle_timer_coalesce_tier2_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER3_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_tier3_scale", .handler = handle_timer_coalesce_tier3_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER3_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_tier3_ns_max", .handler = handle_timer_coalesce_tier3_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER4_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_tier4_scale", .handler = handle_timer_coalesce_tier4_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER4_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_tier4_ns_max", .handler = handle_timer_coalesce_tier4_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER5_SCALE, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_tier5_scale", .handler = handle_timer_coalesce_tier5_scale, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_TIER5_NS_MAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "timer_coalesce_tier5_ns_max", .handler = handle_timer_coalesce_tier5_ns_max, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_INTERRUPT_TIMER_COALESCING_ENABLED, .type = CTLTYPE_INT, .exttype = "I", .name = "interrupt_timer_coalescing_enabled", .handler = handle_interrupt_timer_coalescing_enabled, .flags = CTLFLAG_RW },
++	{ .oid = _KERN_TIMER_COALESCE_IDLE_ENTRY_HARD_DEADLINE_MAX, .type = CTLTYPE_INT, .exttype = "I", .name = "timer_coalesce_idle_entry_hard_deadline_max", .handler = handle_timer_coalesce_idle_entry_hard_deadline_max, .flags = CTLFLAG_RW },
++	/* darling-lol: the platform monotonic clock and IOPMrootDomain's sleep/wake record */
++	{ .oid = _KERN_MONOTONICCLOCK, .type = CTLTYPE_INT, .exttype = "I", .name = "monotonicclock", .handler = handle_monotonicclock },
++	{ .oid = _KERN_MONOTONICCLOCK_USECS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "monotonicclock_usecs", .handler = handle_monotonicclock_usecs },
++	{ .oid = _KERN_MONOTONICCLOCK_RATE_USECS, .type = CTLTYPE_INT, .exttype = "I", .name = "monotonicclock_rate_usecs", .handler = handle_monotonicclock_rate_usecs },
++	{ .oid = _KERN_MONOTONICLOCK_OFFSET_USECS, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "monotoniclock_offset_usecs", .handler = handle_monotoniclock_offset_usecs },
++	{ .oid = _KERN_SLEEPTIME, .type = CTLTYPE_STRUCT, .exttype = "S,timeval", .name = "sleeptime", .handler = handle_sleepwaketime },
++	{ .oid = _KERN_WAKETIME, .type = CTLTYPE_STRUCT, .exttype = "S,timeval", .name = "waketime", .handler = handle_sleepwaketime },
++	{ .oid = _KERN_WAKE_ABS_TIME, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "wake_abs_time", .handler = handle_wake_abs_time },
++	{ .oid = _KERN_SLEEP_ABS_TIME, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "sleep_abs_time", .handler = handle_sleep_abs_time },
++	{ .oid = _KERN_USERACTIVE_ABS_TIME, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "useractive_abs_time", .handler = handle_useractive_abs_time },
++	{ .oid = _KERN_USERINACTIVE_ABS_TIME, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "userinactive_abs_time", .handler = handle_userinactive_abs_time },
  	{ .oid = -1 }
  };
  
-@@ -111,25 +357,30 @@ sysctl_handler(handle_proc)
+@@ -111,25 +615,30 @@ sysctl_handler(handle_proc)
  	return _sysctl_proc(name[2], name[3], (struct kinfo_proc*) old, oldlen);
  }
  
@@ -4596,15 +4854,15 @@ index bd9cdc2..ac3ac40 100644
 -	return _sysctl_procargs(name[2], (char*) old, oldlen);
 +		return -EINVAL;
 +	return _sysctl_procargs(name[2], (char*) old, oldlen, 1);
-+}
-+
+ }
+ 
 +sysctl_handler(handle_procargs)
 +{
 +	if (nlen < 3)
 +		return -EINVAL;
 +	return _sysctl_procargs(name[2], (char*) old, oldlen, 0);
- }
- 
++}
++
 +/* darling-lol: macOS has a fixed ARG_MAX of 1 MiB (kern.argmax 1048576 on
 + * macOS 15.5); a quarter of RLIMIT_STACK is the Linux rule. */
 +#define XNU_ARG_MAX (1024 * 1024)
@@ -4624,7 +4882,7 @@ index bd9cdc2..ac3ac40 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +390,37 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +648,37 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -4668,7 +4926,7 @@ index bd9cdc2..ac3ac40 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -208,21 +478,255 @@ struct linux_utsname* need_uname(void)
+@@ -208,21 +736,255 @@ struct linux_utsname* need_uname(void)
  	return &lu;
  }
  
@@ -4935,7 +5193,7 @@ index bd9cdc2..ac3ac40 100644
  }
  
  sysctl_handler(handle_domainname)
-@@ -230,7 +734,13 @@ sysctl_handler(handle_domainname)
+@@ -230,7 +992,13 @@ sysctl_handler(handle_domainname)
  	int rv = 0;
  	
  	need_uname();
@@ -4950,7 +5208,7 @@ index bd9cdc2..ac3ac40 100644
  	
  	if (_new && newlen > 0)
  	{
-@@ -242,49 +752,397 @@ sysctl_handler(handle_domainname)
+@@ -242,49 +1010,397 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -5235,11 +5493,11 @@ index bd9cdc2..ac3ac40 100644
 +	int stathz;
 +	int profhz;
 +};
- 
++
 +static sysctl_handler(handle_clockrate)
 +{
 +	struct darling_clockinfo* info = (struct darling_clockinfo*) old;
-+
+ 
 +	sysctl_handle_size(sizeof(*info));
 +	info->hz = 100;
 +	info->tick = 1000000 / 100;
@@ -5373,7 +5631,7 @@ index bd9cdc2..ac3ac40 100644
  {
  	int* ovalue = (int*) old;
  	if (!oldlen)
-@@ -297,17 +1155,38 @@ sysctl_handler(handle_safeboot)
+@@ -297,17 +1413,38 @@ sysctl_handler(handle_safeboot)
  	return 0;
  }
  
@@ -5414,7 +5672,7 @@ index bd9cdc2..ac3ac40 100644
  sysctl_handler(handle_usrstack32)
  {
  	unsigned int* ovalue = (unsigned int*) old;
-@@ -342,3 +1221,39 @@ static sysctl_handler(handle_osrevision) {
+@@ -342,3 +1479,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -5455,10 +5713,10 @@ index bd9cdc2..ac3ac40 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
-index 4319355..e8f4b1d 100644
+index 4319355..7e046b6 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
-@@ -2,18 +2,32 @@
+@@ -2,18 +2,33 @@
  
  #include <sys/errno.h>
  #include <alloca.h>
@@ -5484,6 +5742,7 @@ index 4319355..e8f4b1d 100644
  	_MACHDEP_CPU = 1000,
 +	_MACHDEP_VIRTUAL_ADDRESS_SIZE,
 +	_MACHDEP_TSC,
++	_MACHDEP_USER_IDLE_LEVEL,
 +};
 +
 +enum {
@@ -5491,7 +5750,7 @@ index 4319355..e8f4b1d 100644
  };
  
  enum {
-@@ -25,6 +39,28 @@ enum {
+@@ -25,6 +40,28 @@ enum {
  	_CPU_BRAND_STRING,
  	_CPU_FEATURES,
  	_CPU_CORE_COUNT,
@@ -5520,7 +5779,7 @@ index 4319355..e8f4b1d 100644
  };
  
  static sysctl_handler(handle_vendor);
-@@ -32,24 +68,194 @@ static sysctl_handler(handle_max_basic);
+@@ -32,24 +69,203 @@ static sysctl_handler(handle_max_basic);
  static sysctl_handler(handle_family);
  static sysctl_handler(handle_model);
  static sysctl_handler(handle_stepping);
@@ -5714,14 +5973,23 @@ index 4319355..e8f4b1d 100644
  	{ .oid = -1 }
  };
  
++/* darling-lol: the timer layer's user idle level (0-128; bsd/kern/kern_sysctl.c),
++ * which powerd raises once the user is idle; 0 at boot and while the user is
++ * active. The guest has no powerd to raise it, and a write is EPERM. */
++static sysctl_handler(handle_user_idle_level)
++{
++	return sysctl_copyout_fixed_number(0, sizeof(int), old, oldlen, _new);
++}
++
  const struct known_sysctl sysctls_machdep[] = {
  	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
 +	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
 +	{ .oid = _MACHDEP_TSC, .type = CTLTYPE_NODE, .exttype = "", .name = "tsc", .subctls = sysctls_machdep_tsc },
++	{ .oid = _MACHDEP_USER_IDLE_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "user_idle_level", .handler = handle_user_idle_level, .flags = CTLFLAG_RW },
  	{ .oid = -1 }
  };
  
-@@ -70,31 +276,109 @@ const struct known_sysctl sysctls_machdep[] = {
+@@ -70,31 +286,109 @@ const struct known_sysctl sysctls_machdep[] = {
  #endif
  
  
@@ -5841,7 +6109,7 @@ index 4319355..e8f4b1d 100644
  	v.name[12] = 0;
  	copyout_string(v.name, (char*) old, oldlen);
  
-@@ -103,219 +387,595 @@ sysctl_handler(handle_vendor)
+@@ -103,219 +397,595 @@ sysctl_handler(handle_vendor)
  
  sysctl_handler(handle_max_basic)
  {
@@ -5900,8 +6168,7 @@ index 4319355..e8f4b1d 100644
 +{
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
- 
--    return 0;
++
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
 +	else
@@ -5909,7 +6176,8 @@ index 4319355..e8f4b1d 100644
 +		cpuid_leaf(1, &eax, &ebx, &ecx, &edx);
 +		signature = eax;
 +	}
-+
+ 
+-    return 0;
 +	return copyout_int32(signature & 0xfu, old, oldlen);
  }
  
@@ -5925,16 +6193,15 @@ index 4319355..e8f4b1d 100644
 +		char name[49];
 +	} v;
 +	unsigned int eax, ebx, ecx, edx;
- 
--    __cpuid(level, eax, ebx, ecx, edx);
++
 +	__asm__("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx) : "0" (0x80000000u), "2" (0));
  
--    eax = eax >> 3;
--    eax &= 15;
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	if (eax < 0x80000004) // the information is not implemented
 +		return -ENOENT;
  
--    copyout_int(eax,(char*)old, oldlen);
+-    eax = eax >> 3;
+-    eax &= 15;
 +	for (unsigned int i = 0; i < 3; i++)
 +	{
 +		__asm__("cpuid" : "=a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx) : "0" (0x80000002u + i), "2" (0));
@@ -5943,7 +6210,8 @@ index 4319355..e8f4b1d 100644
 +		v.brand[i * 4 + 2] = ecx;
 +		v.brand[i * 4 + 3] = edx;
 +	}
-+
+ 
+-    copyout_int(eax,(char*)old, oldlen);
 +	v.name[48] = 0;
 +	copyout_string(v.name, (char*) old, oldlen);
  
@@ -6085,7 +6353,9 @@ index 4319355..e8f4b1d 100644
 +			break;
  		}
 +	}
-+
+ 
+-    v.name[48] = 0;
+-    copyout_string(v.name, (char*) old, oldlen);
 +out:
 +	if (infofd >= 0)
 +		close_internal(infofd);
@@ -6096,14 +6366,12 @@ index 4319355..e8f4b1d 100644
 +	return 0;
 +}
  
--    v.name[48] = 0;
--    copyout_string(v.name, (char*) old, oldlen);
+-    return 0;
 +// The host's online logical CPU count (machdep.cpu.thread_count on macOS).
 +sysctl_handler(handle_thread_count) {
 +	const struct darling_cpu_topology* topo = darling_host_cpu_topology();
 +	size_t thread_count = (topo->detected && !topo->fixed) ? topo->online : 0;
- 
--    return 0;
++
 +	if (thread_count == 0) {
 +		// Detection failed or the opt-out is active: fall back to the same
 +		// fixed value the hw.* handlers use.
@@ -6174,18 +6442,18 @@ index 4319355..e8f4b1d 100644
 +static long cpuid_field(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf, int reg, int lo, int hi)
 +{
 +	unsigned int regs[4];
++
++	if (!cpuid_has_leaf(leaf))
++		return -ENOENT;
++	darling_sysctl_cpuid(leaf, subleaf, regs);
++	return copyout_int32(bitfield(regs[reg], lo, hi), old, oldlen);
++}
  
 -            if ( (edx & (1<<i)) && current_length < *oldlen)
 -            {
 -                if (current_length)
 -                {
 -                    outsr[current_length] = ' ';
-+	if (!cpuid_has_leaf(leaf))
-+		return -ENOENT;
-+	darling_sysctl_cpuid(leaf, subleaf, regs);
-+	return copyout_int32(bitfield(regs[reg], lo, hi), old, oldlen);
-+}
-+
 +// machdep.cpu.xsave.extended_state(1): the four leaf 0xd words
 +static long cpuid_leaf_words(void* old, unsigned long* oldlen, unsigned int leaf, unsigned int subleaf)
 +{
@@ -6407,9 +6675,7 @@ index 4319355..e8f4b1d 100644
 +	unsigned long long mask;
 +	const char* name;
 +};
- 
--		core_count = __simple_atoi(line, NULL);
--		break;
++
 +// XNU's extfeature_map, leaf7_feature_map and leaf7_extfeature_map
 +static const struct cpuid_name extfeature_names[] = {
 +	{ 1ULL << 11, "SYSCALL" }, { 1ULL << 20, "XD" }, { 1ULL << 26, "1GBPAGE" },
@@ -6444,7 +6710,9 @@ index 4319355..e8f4b1d 100644
 +	{ 1ULL << 30, "CCAPMSR" }, { 1ULL << 31, "SSBD" },
 +	{ 0, 0 }
 +};
-+
+ 
+-		core_count = __simple_atoi(line, NULL);
+-		break;
 +// cpuid_get_names(): the names of the set bits in table order, space separated
 +static int cpuid_names(const struct cpuid_name* map, unsigned long long bits, char* buf, int length, int size)
 +{
@@ -8090,10 +8358,10 @@ index 0a8f1e4..9651453 100644
  
  	if (cmd != NULL)
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
-index 10f39a5..9647640 100644
+index 10f39a5..866adea 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
-@@ -42,16 +42,48 @@ const struct known_sysctl sysctls_root = {
+@@ -42,16 +42,55 @@ const struct known_sysctl sysctls_root = {
  
  void copyout_string(const char* str, char* out, unsigned long* out_len)
  {
@@ -8143,10 +8411,17 @@ index 10f39a5..9647640 100644
 +	return 0;
 +}
 +
++long sysctl_copyout_fixed_number(long long value, unsigned long value_size, void* old, unsigned long* oldlen, const void* _new)
++{
++	if (_new != NULL)
++		return -EPERM;
++	return sysctl_copyout_number(value, value_size, old, oldlen);
++}
++
  long sys_sysctl(int* name, unsigned int nlen, void* old,
  		unsigned long* oldlen, void* _new, unsigned long newlen)
  {
-@@ -130,7 +162,10 @@ long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsign
+@@ -130,7 +169,10 @@ long sys_sysctlbyname(const char* name, unsigned long namelen, void* old, unsign
  		}
  
  		if (next == NULL)
@@ -21572,7 +21847,7 @@ index de6e6b4..24df82a 100644
 +
  #endif // _SYSCTL_MACHDEP_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h
-index 0f7645c..a5ecb8c 100644
+index 0f7645c..953c7fb 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h
 @@ -6,12 +6,14 @@
@@ -21591,7 +21866,7 @@ index 0f7645c..a5ecb8c 100644
  	else \
  		*oldlen = size;
  
-@@ -20,12 +22,22 @@ typedef long (*sysctl_handler_t)(const int* name, int nlen, void* old, unsigned
+@@ -20,12 +22,29 @@ typedef long (*sysctl_handler_t)(const int* name, int nlen, void* old, unsigned
  #define sysctl_handler(_hname) long _hname(const int* name, int nlen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
  void copyout_string(const char* str, char* out, unsigned long* out_len);
  
@@ -21600,6 +21875,13 @@ index 0f7645c..a5ecb8c 100644
 +// (ERANGE when it does not fit), a NULL buffer asks for the size, a short
 +// buffer is ENOMEM.
 +long sysctl_copyout_number(long long value, unsigned long value_size, void* old, unsigned long* oldlen);
++
++// darling-lol: a number the guest reports but never changes (an XNU boot
++// default or a live reading). XNU's sysctl_root() refuses a write before the
++// handler runs: EPERM for a read-only key and, for a CTLFLAG_RW key, for anyone
++// but root. A guest cannot retune the host kernel, so a write is EPERM for root
++// too; otherwise sysctl_copyout_number().
++long sysctl_copyout_fixed_number(long long value, unsigned long value_size, void* old, unsigned long* oldlen, const void* _new);
 +
  struct known_sysctl
  {

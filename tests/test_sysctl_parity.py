@@ -1118,5 +1118,312 @@ int main(void)
         run_harness(self, harness)
 
 
+NSEC_PER_USEC = 1000
+NSEC_PER_MSEC = 1000 * 1000
+
+
+def sysctl_handler_body(source, name):
+    """The text of `static sysctl_handler(name)` in source, to its closing brace."""
+    start = source.find('sysctl_handler(' + name + ')\n{\n')
+    if start == -1:
+        raise AssertionError(name + ' not found')
+    return source[start:source.index('\n}\n', start) + 3]
+
+
+def tunable_handlers(source):
+    """{handler: (value, size)} from the tunable_handler(...) lines of source."""
+    found = {}
+    for handler, expr, size in re.findall(r'^tunable_handler\((\w+), ([^,]+), (NUMBER_INT|NUMBER_QUAD)\)$',
+                                          source, re.M):
+        expr = expr.replace('NSEC_PER_USEC', str(NSEC_PER_USEC)).replace('NSEC_PER_MSEC', str(NSEC_PER_MSEC))
+        expr = expr.replace('XNU_MONOTONICCLOCK_RATE_USECS', '30')
+        if not re.fullmatch(r'[-0-9 *]+', expr):
+            raise AssertionError('unexpected value expression for ' + handler + ': ' + expr)
+        found[handler] = (eval(expr), 4 if size == 'NUMBER_INT' else 8)  # digits, spaces, * and - only
+    return found
+
+
+class KernTimerSysctlTests(unittest.TestCase):
+    """kern.timer.*, kern.timer_coalesce_* and the Intel-only timer keys, with
+    the x86_64 boot defaults of xnu-11417.121.6 (macOS 15.5):
+    tcoal_prio_params_init (osfmk/i386/i386_timer.c), TIMER_LONGTERM_* and the
+    timer_scan_*_us tunables (osfmk/kern/timer_call.c), the deadline tracking
+    bins (osfmk/kern/sched_prim.c), interrupt_timer_coalescing_enabled
+    (osfmk/i386/trap.c) and idle_entry_timer_processing_hdeadline_threshold
+    (osfmk/i386/pmCPU.c). On Intel an abstime unit is a nanosecond."""
+
+    # name: (handler, CTLTYPE, exttype, writable, value)
+    TIMER = {
+        'coalescing_enabled': ('handle_timer_coalescing_enabled', 'CTLTYPE_INT', 'I', True, 1),
+        'deadline_tracking_bin_1': ('handle_timer_deadline_tracking_bin_1', 'CTLTYPE_QUAD', 'Q', True, 2000000),
+        'deadline_tracking_bin_2': ('handle_timer_deadline_tracking_bin_2', 'CTLTYPE_QUAD', 'Q', True, 5000000),
+        'scan_limit': ('handle_timer_scan_limit', 'CTLTYPE_QUAD', 'Q', True, 400000),
+        'scan_interval': ('handle_timer_scan_interval', 'CTLTYPE_QUAD', 'Q', True, 40000),
+        'scan_pauses': ('handle_timer_scan_pauses', 'CTLTYPE_QUAD', 'Q', False, 0),
+        'scan_postpones': ('handle_timer_scan_postpones', 'CTLTYPE_QUAD', 'Q', False, 0),
+    }
+    LONGTERM = {
+        # threshold is in milliseconds; 1 s on x86_64, disabled (0) on arm64
+        'threshold': ('handle_timer_longterm_threshold', 'CTLTYPE_QUAD', 'Q', True, 1000),
+        'scan_limit': ('handle_timer_longterm_scan_limit', 'CTLTYPE_QUAD', 'Q', True, 100000),
+        'scan_interval': ('handle_timer_longterm_scan_interval', 'CTLTYPE_QUAD', 'Q', True, 100000),
+        'qlen': ('handle_timer_longterm_qlen', 'CTLTYPE_QUAD', 'Q', False, 0),
+        'scan_pauses': ('handle_timer_longterm_scan_pauses', 'CTLTYPE_QUAD', 'Q', False, 0),
+    }
+    KERN = {
+        'timer_resort_threshold_ns': ('CTLTYPE_QUAD', 'Q', 50000000),
+        'timer_coalesce_bg_scale': ('CTLTYPE_INT', 'I', -5),
+        'timer_coalesce_bg_ns_max': ('CTLTYPE_QUAD', 'Q', 100000000),
+        'timer_coalesce_kt_scale': ('CTLTYPE_INT', 'I', 3),
+        'timer_coalesce_kt_ns_max': ('CTLTYPE_QUAD', 'Q', 1000000),
+        'timer_coalesce_fp_scale': ('CTLTYPE_INT', 'I', 3),
+        'timer_coalesce_fp_ns_max': ('CTLTYPE_QUAD', 'Q', 1000000),
+        'timer_coalesce_ts_scale': ('CTLTYPE_INT', 'I', 3),
+        'timer_coalesce_ts_ns_max': ('CTLTYPE_QUAD', 'Q', 1000000),
+        'timer_coalesce_tier0_scale': ('CTLTYPE_INT', 'I', 3),
+        'timer_coalesce_tier0_ns_max': ('CTLTYPE_QUAD', 'Q', 1000000),
+        'timer_coalesce_tier1_scale': ('CTLTYPE_INT', 'I', 2),
+        'timer_coalesce_tier1_ns_max': ('CTLTYPE_QUAD', 'Q', 5000000),
+        'timer_coalesce_tier2_scale': ('CTLTYPE_INT', 'I', 1),
+        'timer_coalesce_tier2_ns_max': ('CTLTYPE_QUAD', 'Q', 20000000),
+        'timer_coalesce_tier3_scale': ('CTLTYPE_INT', 'I', -2),
+        'timer_coalesce_tier3_ns_max': ('CTLTYPE_QUAD', 'Q', 75000000),
+        'timer_coalesce_tier4_scale': ('CTLTYPE_INT', 'I', -15),
+        'timer_coalesce_tier4_ns_max': ('CTLTYPE_QUAD', 'Q', 10000000000),
+        'timer_coalesce_tier5_scale': ('CTLTYPE_INT', 'I', -15),
+        'timer_coalesce_tier5_ns_max': ('CTLTYPE_QUAD', 'Q', 10000000000),
+        'interrupt_timer_coalescing_enabled': ('CTLTYPE_INT', 'I', 1),
+        'timer_coalesce_idle_entry_hard_deadline_max': ('CTLTYPE_INT', 'I', 5000000),
+    }
+
+    def setUp(self):
+        self.source = added_file(MISC + 'sysctl_kern.c')
+        self.values = tunable_handlers(self.source)
+
+    def table(self, name):
+        match = re.search(r'known_sysctl ' + name + r'\[\] = \{\n(.*?)\n\};', self.source, re.S)
+        self.assertIsNotNone(match, name)
+        return match.group(1)
+
+    def check(self, table, name, handler, ctltype, exttype, writable, value):
+        self.assertEqual(table_entry(table, name)[1:], (ctltype, exttype, handler), name)
+        self.assertEqual(table_flags(table, name), 'CTLFLAG_RW' if writable else None, name)
+        self.assertEqual(self.values[handler], (value, 4 if ctltype == 'CTLTYPE_INT' else 8), name)
+
+    def test_kern_timer_node(self):
+        self.assertIn('.oid = _KERN_TIMER, .type = CTLTYPE_NODE, .exttype = "", .name = "timer", '
+                      '.subctls = sysctls_kern_timer }', self.table('sysctls_kern'))
+        timer = self.table('sysctls_kern_timer')
+        self.assertIn('.name = "longterm", .subctls = sysctls_kern_timer_longterm }', timer)
+        for name, spec in self.TIMER.items():
+            self.check(timer, name, *spec)
+        longterm = self.table('sysctls_kern_timer_longterm')
+        for name, spec in self.LONGTERM.items():
+            self.check(longterm, name, *spec)
+
+    def test_timer_coalescing_keys(self):
+        kern = self.table('sysctls_kern')
+        for name, (ctltype, exttype, value) in self.KERN.items():
+            self.check(kern, name, 'handle_' + name, ctltype, exttype, True, value)
+
+    def test_every_tunable_is_registered_once(self):
+        for handler in self.values:
+            self.assertEqual(len(re.findall(r'\.handler = ' + handler + r'\b', self.source)), 1, handler)
+
+
+class FixedNumberCopyoutTests(unittest.TestCase):
+    """A fixed key reads like XNU's sysctl_io_number() and refuses writes with
+    EPERM, as sysctl_root() does before any handler runs."""
+
+    def test_reads_and_refused_writes(self):
+        source = added_file('darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c')
+        header = added_file('darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/sysctl.h')
+        self.assertIn('long sysctl_copyout_fixed_number(long long value, unsigned long value_size, void* old, '
+                      'unsigned long* oldlen, const void* _new);', header)
+        harness = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stddef.h>
+@FUNCTIONS@
+int main(void)
+{
+	long long q = 7; int i = 7; unsigned long len = 0; int v = 1;
+	/* size queries */
+	assert(sysctl_copyout_fixed_number(-5, 4, NULL, &len, NULL) == 0 && len == 4);
+	assert(sysctl_copyout_fixed_number(10000000000LL, 8, NULL, &len, NULL) == 0 && len == 8);
+	/* a negative int scale and a quad that does not fit in an int */
+	len = 4; assert(sysctl_copyout_fixed_number(-15, 4, &i, &len, NULL) == 0 && i == -15 && len == 4);
+	len = 8; assert(sysctl_copyout_fixed_number(10000000000LL, 8, &q, &len, NULL) == 0 && q == 10000000000LL);
+	len = 4; assert(sysctl_copyout_fixed_number(10000000000LL, 8, &i, &len, NULL) == -ERANGE);
+	len = 4; assert(sysctl_copyout_fixed_number(50000000, 8, &i, &len, NULL) == 0 && i == 50000000);
+	len = 3; assert(sysctl_copyout_fixed_number(1, 4, &i, &len, NULL) == -ENOMEM);
+	/* a write is EPERM and copies nothing out */
+	q = 7; len = 8;
+	assert(sysctl_copyout_fixed_number(1000, 8, &q, &len, &v) == -EPERM && q == 7 && len == 8);
+	assert(sysctl_copyout_fixed_number(1000, 8, NULL, &len, &v) == -EPERM);
+	return 0;
+}
+""".replace('@FUNCTIONS@', c_function(source, 'sysctl_copyout_number') + '\n'
+            + c_function(source, 'sysctl_copyout_fixed_number'))
+        run_harness(self, harness)
+
+
+class MonotonicClockSysctlTests(unittest.TestCase):
+    """kern.monotonicclock* and IOPMrootDomain's sleep/wake keys, as an Intel
+    Mac reports them: kern.monotonicclock 0, kern.monotonicclock_usecs a
+    latched { usecs, mach_absolute_time } pair, kern.monotonicclock_rate_usecs
+    30 and kern.monotoniclock_offset_usecs (sic) the Unix time of the clock's
+    zero, so offset + usecs is the time of day."""
+
+    def setUp(self):
+        self.source = added_file(MISC + 'sysctl_kern.c')
+
+    def test_entries(self):
+        expected = {
+            'monotonicclock': ('CTLTYPE_INT', 'I', 'handle_monotonicclock'),
+            'monotonicclock_usecs': ('CTLTYPE_QUAD', 'Q', 'handle_monotonicclock_usecs'),
+            'monotonicclock_rate_usecs': ('CTLTYPE_INT', 'I', 'handle_monotonicclock_rate_usecs'),
+            'monotoniclock_offset_usecs': ('CTLTYPE_QUAD', 'Q', 'handle_monotoniclock_offset_usecs'),
+            'sleeptime': ('CTLTYPE_STRUCT', 'S,timeval', 'handle_sleepwaketime'),
+            'waketime': ('CTLTYPE_STRUCT', 'S,timeval', 'handle_sleepwaketime'),
+            'wake_abs_time': ('CTLTYPE_QUAD', 'Q', 'handle_wake_abs_time'),
+            'sleep_abs_time': ('CTLTYPE_QUAD', 'Q', 'handle_sleep_abs_time'),
+            'useractive_abs_time': ('CTLTYPE_QUAD', 'Q', 'handle_useractive_abs_time'),
+            'userinactive_abs_time': ('CTLTYPE_QUAD', 'Q', 'handle_userinactive_abs_time'),
+        }
+        for name, want in expected.items():
+            self.assertEqual(table_entry(self.source, name)[1:], want, name)
+            self.assertIsNone(table_flags(self.source, name), name + ' is read-only')
+
+    def test_fixed_values(self):
+        values = tunable_handlers(self.source)
+        self.assertEqual(values['handle_monotonicclock'], (0, 4))
+        self.assertEqual(values['handle_monotonicclock_rate_usecs'], (30, 4))
+        for name in ('wake_abs_time', 'sleep_abs_time', 'useractive_abs_time', 'userinactive_abs_time'):
+            self.assertEqual(values['handle_' + name], (0, 8), name)
+        sleepwake = sysctl_handler_body(self.source, 'handle_sleepwaketime')
+        self.assertIn('return -EPERM;', sleepwake)
+        self.assertIn('sysctl_handle_size(sizeof(*tv));', sleepwake)
+        self.assertIn('tv->tv_sec = 0;\n\ttv->tv_usec = 0;', sleepwake)
+
+    def test_clocks_come_from_linux(self):
+        self.assertIn('#define DARLING_LINUX_CLOCK_REALTIME 0', self.source)
+        self.assertIn('#define DARLING_LINUX_CLOCK_BOOTTIME 7', self.source)
+        usecs = sysctl_handler_body(self.source, 'handle_monotonicclock_usecs')
+        self.assertIn('return -EPERM;', usecs)
+        self.assertIn('sysctl_handle_size(sizeof(latched));', usecs)
+        # CLOCK_BOOTTIME is read before mach_absolute_time(), so the pair never
+        # shows less time asleep than mach_continuous_time() does.
+        self.assertLess(usecs.index('__darling_linux_clock_ns(DARLING_LINUX_CLOCK_BOOTTIME)'),
+                        usecs.index('mach_absolute_time()'))
+        offset = sysctl_handler_body(self.source, 'handle_monotoniclock_offset_usecs')
+        self.assertIn('sysctl_copyout_fixed_number(', offset)
+        self.assertIn('NUMBER_QUAD, old, oldlen, _new);', offset)
+
+    def test_latch_and_offset(self):
+        harness = r"""
+#include <assert.h>
+struct darling_latched_time
+{
+	unsigned long long monotonic_time_usec;
+	unsigned long long mach_time;
+};
+@FUNCTIONS@
+int main(void)
+{
+	struct darling_latched_time t;
+	/* 12 days of boot time (3 h of it asleep), mach time stopped while asleep */
+	monotonic_clock_latch(1036800123456789ULL, 1026000000000000ULL, &t);
+	assert(t.monotonic_time_usec == 1036800123456ULL && t.mach_time == 1026000000000000ULL);
+	assert(sizeof(t) == 16);
+	/* offset + monotonic usecs is the Unix time in microseconds */
+	unsigned long long real_ns = 1764590400123456789ULL, boot_ns = 1036800123456789ULL;
+	unsigned long long offset = monotonic_clock_offset_usecs(real_ns, boot_ns);
+	assert(offset + boot_ns / 1000 == real_ns / 1000);
+	assert(offset == 1763553600000000ULL);
+	/* a clock set before the boot time never goes negative */
+	assert(monotonic_clock_offset_usecs(5000, 9000000) == 0);
+	return 0;
+}
+""".replace('@FUNCTIONS@', c_function(self.source, 'monotonic_clock_latch') + '\n'
+            + c_function(self.source, 'monotonic_clock_offset_usecs'))
+        run_harness(self, harness)
+
+
+class MachdepUserIdleLevelTests(unittest.TestCase):
+    def test_entry_and_value(self):
+        source = added_file(MISC + 'sysctl_machdep.c')
+        self.assertEqual(table_entry(source, 'user_idle_level'),
+                         ('_MACHDEP_USER_IDLE_LEVEL', 'CTLTYPE_INT', 'I', 'handle_user_idle_level'))
+        self.assertEqual(table_flags(source, 'user_idle_level'), 'CTLFLAG_RW')
+        self.assertIn('return sysctl_copyout_fixed_number(0, sizeof(int), old, oldlen, _new);',
+                      sysctl_handler_body(source, 'handle_user_idle_level'))
+
+
+INTEL_KEYS = ROOT / 'tests/fixtures/sysctl-intel-macos-15.5-keys.txt'
+SYSCTL_TABLE_FILES = ('sysctl_hw.c', 'sysctl_kern.c', 'sysctl_machdep.c', 'sysctl_net.c', 'sysctl_proc.c',
+                      'sysctl_sysctl.c', 'sysctl_unspec.c', 'sysctl_vm.c')
+ENTRY_RE = re.compile(r'\{\s*\.oid\s*=\s*[^,]+,\s*\.type\s*=\s*\w+,\s*\.exttype\s*=\s*"[^"]*",\s*'
+                      r'\.name\s*=\s*"([^"]+)",\s*\.(handler|subctls)\s*=\s*(\w+)([^}]*)\}')
+
+
+def sysctl_tables():
+    """{table name: [(name, kind, target, rest)]} from the patched sysctl sources."""
+    tables = {}
+    for source in (added_file(MISC + name) for name in SYSCTL_TABLE_FILES):
+        for match in re.finditer(r'known_sysctl\s+(\w+)\[\]\s*=\s*\{(.*?)\n\};', source, re.S):
+            tables[match.group(1)] = ENTRY_RE.findall(match.group(2))
+    return tables
+
+
+def listed_sysctl_names():
+    """The leaf names `sysctl -a` walks: every table leaf under the top-level
+    nodes but CTL_UNSPEC, without CTLFLAG_MASKED leaves."""
+    tables = sysctl_tables()
+    names = []
+
+    def walk(table, prefix):
+        for name, kind, target, rest in tables[table]:
+            if kind == 'subctls':
+                walk(target, prefix + name + '.')
+            elif 'CTLFLAG_MASKED' not in rest:
+                names.append(prefix + name)
+
+    # sysctls_global in impl/misc/sysctl.c (upstream, so not in the patch)
+    for name in ('hw', 'kern', 'machdep', 'sysctl', 'net', 'vm'):
+        walk('sysctls_' + name, name + '.')
+    return names
+
+
+class SysctlKeyListParityTests(unittest.TestCase):
+    """The guest's sysctl tree lists exactly the checked-in Intel macOS 15.5 names."""
+
+    def expected(self):
+        return [line for line in INTEL_KEYS.read_text().splitlines() if line and not line.startswith('#')]
+
+    def test_tree_lists_the_intel_keys(self):
+        listed = listed_sysctl_names()
+        self.assertEqual(len(listed), len(set(listed)), 'a key is registered twice')
+        expected = self.expected()
+        self.assertEqual(expected, sorted(set(expected)), 'keep the fixture sorted and unique')
+        self.assertEqual(sorted(set(expected) - set(listed)), [], 'Intel keys the guest lacks')
+        self.assertEqual(sorted(set(listed) - set(expected)), [], 'guest keys not in the Intel list')
+
+    def test_added_timer_and_clock_keys_are_listed(self):
+        expected = set(self.expected())
+        for name in ('kern.timer.coalescing_enabled', 'kern.timer.longterm.threshold', 'kern.timer.scan_postpones',
+                     'kern.timer_resort_threshold_ns', 'kern.timer_coalesce_tier5_ns_max',
+                     'kern.interrupt_timer_coalescing_enabled', 'kern.timer_coalesce_idle_entry_hard_deadline_max',
+                     'kern.monotonicclock', 'kern.monotonicclock_usecs', 'kern.monotonicclock_rate_usecs',
+                     'kern.monotoniclock_offset_usecs', 'kern.sleeptime', 'kern.waketime', 'kern.wake_abs_time',
+                     'machdep.user_idle_level'):
+            self.assertIn(name, expected)
+
+    def test_no_apple_silicon_only_keys(self):
+        arm = re.compile(r'^(hw\.optional\.arm|hw\.optional\.(AdvSIMD|neon)|machdep\.ptrauth'
+                         r'|kern\.hv\.|kern\.pmcallouttimer|hw\.targettype)')
+        self.assertEqual([name for name in self.expected() if arm.match(name)], [])
+
+
 if __name__ == '__main__':
     unittest.main()
