@@ -406,12 +406,14 @@ no devices, volumes or data.
   its libsysmon was a stub; libsysmon now answers process requests from the
   `KERN_PROC_ALL` and `KERN_PROCARGS2` sysctls. `/usr/bin/caffeinate` is
   Apple's PowerManagement caffeinate and takes its power assertions through
-  iokitd (`-d`, `-i`, `-s`; iokitd does not accept the `-m` PreventDiskIdle
-  and `-u` UserIsActive assertion types, so those report "Failed to create").
-  `/usr/bin/pmset` answers only queries (`-g`, `-g live`, `-g custom`,
-  `-g cap`, `-g ps`, `-g batt`, `-g assertions`) in Apple's pmset format from
-  IOKit; it changes no setting, and `-g` lists no settings until iokitd's
-  root domain publishes "Supported Features". `/usr/sbin/scutil` answers
+  iokitd (`-d`, `-i`, `-m`, `-s`, `-u`). `/usr/bin/pmset` answers only
+  queries (`-g`, `-g live`, `-g custom`, `-g cap`, `-g ps`, `-g batt`,
+  `-g assertions`) in Apple's pmset format from IOKit and changes no setting.
+  iokitd's root domain publishes the Supported Features, energy defaults and
+  platform defaults of an Intel MacBookPro16,1, so `pmset -g` lists that
+  model's settings with Apple's defaults on AC. A host without a System-scope
+  battery reports no power source, as a Mac without an internal battery does
+  (peripheral batteries such as a Bluetooth keyboard's are never listed). `/usr/sbin/scutil` answers
   `--get ComputerName`, `--get LocalHostName`, `--get HostName`, `--dns` and
   `--proxy` in configd's scutil format from the same SystemConfiguration
   calls guest programs use, so it reports the names the guest already

@@ -44956,10 +44956,10 @@ index 00000000..5f8a2577
 +install(TARGETS pmset DESTINATION libexec/darling/usr/bin)
 diff --git a/src/pmset/pmset.c b/src/pmset/pmset.c
 new file mode 100644
-index 00000000..4c85a3ad
+index 00000000..7579fdc8
 --- /dev/null
 +++ b/src/pmset/pmset.c
-@@ -0,0 +1,1278 @@
+@@ -0,0 +1,1285 @@
 +/*
 + * This file is part of Darling.
 + *
@@ -46201,9 +46201,16 @@ index 00000000..4c85a3ad
 +		}
 +	}
 +
-+	/* Apple's pmset stops with "internal error!" when the energy preferences
-+	 * cannot be loaded. Darling has no powerd to provide them, so the getters
-+	 * below run regardless and print only what IOKit returns. */
++	/* Apple's pmset loads the energy preferences first and stops with
++	 * "internal error!" when it cannot. Loading them also lets IOKit see the
++	 * root domain's platform overrides, without which "-g cap" leaves out
++	 * hibernatemode. Darling has no powerd, so the getters below run even
++	 * when nothing loads and print only what IOKit returns. */
++	{
++		CFDictionaryRef prefs = IOPMCopyPMPreferences();
++		if (prefs)
++			CFRelease(prefs);
++	}
 +
 +	for (i = 1; i < argc; i++) {
 +		char* p;

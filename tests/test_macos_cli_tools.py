@@ -313,6 +313,12 @@ class PowerToolsTests(unittest.TestCase):
         main = definition(source, '\nint main(')
         # The getters do not depend on an energy-preferences store Darling lacks.
         self.assertNotIn('IOPMCopyActivePMPreferences', main)
+        # Like Apple's pmset, the preferences are loaded before any getter, so
+        # "-g cap" sees the root domain's overrides (hibernatemode); nothing
+        # stops when they cannot be loaded.
+        load = main.index('IOPMCopyPMPreferences();')
+        self.assertLess(load, main.index('return run_getter('))
+        self.assertNotIn('internal error', main[load:])
 
 
 class ScutilTests(unittest.TestCase):

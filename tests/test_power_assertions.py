@@ -27,6 +27,13 @@ queue and are turned off (TurnOff, Log, unknown actions), released or have
 their owner signalled when it fires, and DeclareUserActivity holds a
 UserIsActive assertion released after 600 s and restarts the desktop's idle
 timer. The timer tests drive the bookkeeping with a fake clock.
+
+iokitd also refused every other type macOS grants an ordinary user, so
+`caffeinate -m` (PreventDiskIdle) and `caffeinate -u` (UserIsActive) printed
+"Failed to create ... assertion". It now grants all 23 types the reference
+Mac grants, reports the AssertionTrueType the Mac reports for each, answers
+kIOReturnNotPrivileged for the two entitled types and kIOReturnBadArgument
+for unknown ones, as powerd does.
 """
 from pathlib import Path
 import re
@@ -298,8 +305,58 @@ REFERENCE_STATUS_KEYS = [
     'PreventUserIdleSystemSleep', 'SystemIsActive', 'UserIsActive',
 ]
 
+# Every type IOPMAssertionCreateWithName grants an ordinary user on the
+# reference Mac, with the AssertionTrueType IOPMCopyAssertionsByProcess
+# reports for it, and whether AllowsDeviceRestart is reported true when the
+# client sets none.
+REFERENCE_GRANTED_TYPES = {
+    'PreventUserIdleSystemSleep': ('PreventUserIdleSystemSleep', True),
+    'NoIdleSleepAssertion': ('PreventUserIdleSystemSleep', True),
+    'AwakeOnReservePower': ('PreventUserIdleSystemSleep', False),
+    'SystemIsActive': ('SystemIsActive', True),
+    'NetworkClientActive': ('NetworkClientActive', False),
+    'BackgroundTask': ('BackgroundTask', False),
+    'ApplePushServiceTask': ('BackgroundTask', False),
+    'InternalPreventSleep': ('InternalPreventSleep', False),
+    'MaintenanceWake': ('InternalPreventSleep', False),
+    'PreventUserIdleDisplaySleep': ('PreventUserIdleDisplaySleep', False),
+    'NoDisplaySleepAssertion': ('PreventUserIdleDisplaySleep', False),
+    'InternalPreventDisplaySleep': ('InternalPreventDisplaySleep', False),
+    'RequiresDisplayAudio': ('InternalPreventDisplaySleep', False),
+    'PreventSystemSleep': ('PreventSystemSleep', False),
+    'DenySystemSleep': ('PreventSystemSleep', False),
+    'UserIsActive': ('UserIsActive', False),
+    'PreventDiskIdle': ('PreventDiskIdle', False),
+    'ExternalMedia': ('ExternalMedia', False),
+    'CPUBoundAssertion': ('CPUBoundAssertion', False),
+    'DisableInflow': ('DisableInflow', False),
+    'ChargeInhibit': ('ChargeInhibit', False),
+    'DisableLowPowerBatteryWarnings': ('DisableLowPowerBatteryWarnings', False),
+    'EnableIdleSleep': ('EnableIdleSleep', False),
+}
+
+# Refused on the reference Mac: 0xe00002c1 (kIOReturnNotPrivileged) for the
+# entitled types, 0xe00002c2 (kIOReturnBadArgument) for PreventDisplaySleep,
+# RemoteAccess and made-up names.
+REFERENCE_PRIVILEGED_TYPES = ['DisplayWake', 'InteractivePushServiceTask']
+
+# What each type asks of the host. caffeinate -m and -u map to
+# PreventDiskIdle (nothing to inhibit) and UserIsActive (idle-timer reset).
+EXPECTED_HOLDS = {
+    'IdleSleep': ['PreventUserIdleSystemSleep', 'NoIdleSleepAssertion', 'AwakeOnReservePower',
+                  'SystemIsActive', 'NetworkClientActive', 'BackgroundTask', 'ApplePushServiceTask',
+                  'InternalPreventSleep', 'MaintenanceWake'],
+    'DisplaySleep': ['PreventUserIdleDisplaySleep', 'NoDisplaySleepAssertion',
+                     'InternalPreventDisplaySleep', 'RequiresDisplayAudio'],
+    'SystemSleep': ['PreventSystemSleep', 'DenySystemSleep'],
+    'UserActivity': ['UserIsActive'],
+    'Nothing': ['PreventDiskIdle', 'ExternalMedia', 'CPUBoundAssertion', 'DisableInflow',
+                'ChargeInhibit', 'DisableLowPowerBatteryWarnings', 'EnableIdleSleep'],
+}
+
 # Keys of one assertion in IOPMCopyAssertionsByProcess on the reference Mac.
-# Details and AllowsDeviceRestart are echoed only when the client set them.
+# Details is echoed only when the client set it, AllowsDeviceRestart when the
+# client set it or the type defaults it to true.
 REFERENCE_ASSERTION_KEYS = [
     'kIOPMAssertionTypeKey', 'kIOPMAssertionTrueTypeKey', 'kIOPMAssertionNameKey',
     'kIOPMAssertionLevelKey', 'kIOPMAssertionPIDKey', 'kIOPMAssertionIdKey',
@@ -460,6 +517,45 @@ int main()
 	assert(timeoutEffect(action) == TimeoutEffect::TurnOff);
 	action.timeoutAction = "Bogus";
 	assert(timeoutEffect(action) == TimeoutEffect::TurnOff);
+	// Every type the reference Mac grants, with its reported true type.
+	assert(std::string(canonicalType("PreventDiskIdle")) == "PreventDiskIdle");
+	assert(std::string(canonicalType("UserIsActive")) == "UserIsActive");
+	assert(std::string(canonicalType("ApplePushServiceTask")) == "BackgroundTask");
+	assert(std::string(canonicalType("MaintenanceWake")) == "InternalPreventSleep");
+	assert(std::string(canonicalType("RequiresDisplayAudio")) == "InternalPreventDisplaySleep");
+	assert(std::string(canonicalType("AwakeOnReservePower")) == "PreventUserIdleSystemSleep");
+	assert(findType("PreventDiskIdle") && findType("PreventDiskIdle")->hold == HostHold::Nothing);
+	assert(findType("UserIsActive")->hold == HostHold::UserActivity);
+	assert(findType("PreventUserIdleSystemSleep")->allowsDeviceRestart);
+	assert(!findType("PreventUserIdleDisplaySleep")->allowsDeviceRestart);
+	assert(!findType("DisplayWake") && isPrivilegedType("DisplayWake"));
+	assert(!findType("InteractivePushServiceTask") && isPrivilegedType("InteractivePushServiceTask"));
+	assert(!findType("PreventDisplaySleep") && !isPrivilegedType("PreventDisplaySleep"));
+	assert(!findType("RemoteAccess") && !findType(nullptr) && !isPrivilegedType(nullptr));
+	// Each granted type raises its true type's status key (caffeinate -m, -u).
+	for (const auto& type : kGrantedTypes)
+	{
+		bool listed = false;
+		for (size_t i = 0; i < kStatusTypeCount; i++)
+			listed = listed || std::string(kStatusTypes[i]) == type.trueType;
+		assert(listed);
+	}
+	AssertionRecord disk = record("PreventDiskIdle");
+	AssertionRecord user = record("UserIsActive");
+	AssertionRecord push = record("ApplePushServiceTask");
+	AssertionRecord enableIdle = record("EnableIdleSleep");
+	std::vector<AssertionView> typed = {{5, 1, true, &disk}, {5, 2, true, &user}, {5, 3, true, &push},
+		{5, 4, true, &enableIdle}};
+	assert(status(typed, "PreventDiskIdle") == 1 && status(typed, "UserIsActive") == 1);
+	assert(status(typed, "BackgroundTask") == 1 && status(typed, "ApplePushServiceTask") == 0);
+	assert(selectByType(typed, "ApplePushServiceTask").size() == 1);
+	// EnableIdleSleep is left out of the per-process lists, kept by type.
+	auto perProcess = groupByProcess(typed, true);
+	assert(perProcess.size() == 1 && perProcess[0].second.size() == 3);
+	assert(selectByType(typed, "EnableIdleSleep").size() == 1);
+	typed[3].enabled = false;
+	assert(groupByProcess(typed, false).empty());
+
 	// DeclareUserActivity's assertion, as the reference Mac reports it.
 	assert(std::string(kUserActivityType) == "UserIsActive");
 	assert(std::string(kUserActivityTimeoutAction) == "TimeoutActionRelease");
@@ -842,11 +938,55 @@ class PowerAssertionChecks(unittest.TestCase):
         for macro in ('None', 'Status', 'Bool', 'True', 'False', 'Success', 'Always'):
             self.assertIsNone(re.search(r'\b%s\b' % macro, code), macro)
 
-    def test_system_sleep_and_timed_assertions_are_granted(self):
+    def granted_types(self):
+        header = self.patched('src/PowerAssertionReport.h')
+        block = re.search(r'kGrantedTypes\[\] = \{(.*?)\n\};', header, re.S).group(1)
+        return {m.group(1): (m.group(2), m.group(3), m.group(4) == 'true') for m in re.finditer(
+            r'\{"(\w+)", "(\w+)", HostHold::(\w+), (true|false)\}', block)}
+
+    def test_every_type_macos_grants_is_granted(self):
+        granted = self.granted_types()
+        self.assertEqual({name: (true_type, restart) for name, (true_type, _, restart) in granted.items()},
+                         REFERENCE_GRANTED_TYPES)
+        holds = {}
+        for name, (_, hold, _) in granted.items():
+            holds.setdefault(hold, []).append(name)
+        self.assertEqual({hold: sorted(names) for hold, names in holds.items()},
+                         {hold: sorted(names) for hold, names in EXPECTED_HOLDS.items()})
+        header = self.patched('src/PowerAssertionReport.h')
+        privileged = re.search(r'kPrivilegedTypes\[\] = \{(.*?)\};', header, re.S).group(1)
+        self.assertEqual(re.findall(r'"(\w+)"', privileged), REFERENCE_PRIVILEGED_TYPES)
+        # The table drives the backends: one shared backend per host hold.
         source = self.patched('src/PowerAssertions.mm')
         init = compat.function(source, 'initPM')
-        for type_name in ('kIOPMAssertionTypePreventSystemSleep', 'kIOPMAssertionTypeDenySystemSleep'):
-            self.assertIn('{[(NSString*)' + type_name + ' UTF8String], &systemSleep}', init)
+        self.assertIn('for (const auto& type : iokitd_pm::kGrantedTypes)', init)
+        for hold, backend in (('IdleSleep', '&idle'), ('DisplaySleep', '&display'),
+                              ('SystemSleep', '&systemSleep'), ('UserActivity', '&g_userActivity')):
+            self.assertIn('case iokitd_pm::HostHold::%s: backend = %s; break;' % (hold, backend), init)
+        self.assertIn('PowerAssertion* backend = &reportOnly;', init)
+        report_only = source[source.index('class PowerAssertionReportOnly'):]
+        report_only = report_only[:report_only.index('};')]
+        self.assertIn('IOReturn activate() override { return kIOReturnSuccess; }', report_only)
+        # Refusals answer what powerd answers, not kIOReturnUnsupported.
+        create = compat.function(source, '_io_pm_assertion_create')
+        self.assertIn('iokitd_pm::isPrivilegedType(typeName) ? kIOReturnNotPrivileged : kIOReturnBadArgument',
+                      create)
+        self.assertNotIn('kIOReturnUnsupported', create)
+        # caffeinate -u: a UserIsActive assertion restarts the host's idle timer.
+        self.assertIn('it->second == &g_userActivity)\n\t\t\t\tdeclareHostUserActivity();', create)
+        self.assertIn('held->assertion == &g_userActivity)\n\t\t\t\tdeclareHostUserActivity();',
+                      compat.function(source, '_io_pm_assertion_set_properties'))
+        # AllowsDeviceRestart: the client's value, else the type's default.
+        record = function(source, 'assertionRecord')
+        self.assertIn('record.hasAllowsDeviceRestart = known->allowsDeviceRestart;', record)
+        self.assertIn('record.allowsDeviceRestart = CFBooleanGetValue((CFBooleanRef)restart);', record)
+        properties = compat.function(source, 'copyAssertionProperties')
+        self.assertIn('record.allowsDeviceRestart ? kCFBooleanTrue : kCFBooleanFalse', properties)
+
+    def test_system_sleep_and_timed_assertions_are_granted(self):
+        source = self.patched('src/PowerAssertions.mm')
+        for type_name in ('PreventSystemSleep', 'DenySystemSleep'):
+            self.assertEqual(self.granted_types()[type_name][1], 'SystemSleep')
         activate = source[source.index('class PowerAssertionPreventSystemSleep'):]
         activate = activate[:activate.index('};')]
         self.assertIn('iokitd_power_inhibit_create(api, IOKITD_INHIBIT_SLEEP, &m_host)', activate)

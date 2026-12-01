@@ -491,10 +491,10 @@ index d7e6fab..f47889f 100644
  IOSurfaceRoot* IOSurfaceRoot::instance()
 diff --git a/src/PowerSources.mm b/src/PowerSources.mm
 new file mode 100644
-index 0000000..70ca9bd
+index 0000000..c01515d
 --- /dev/null
 +++ b/src/PowerSources.mm
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,133 @@
 +extern "C" {
 +#include "powermanagementServer.h"
 +}
@@ -504,105 +504,98 @@ index 0000000..70ca9bd
 +#import <Foundation/NSString.h>
 +#import <Foundation/NSData.h>
 +#import <Foundation/NSPropertyList.h>
-+#include <fstream>
-+#include <string>
++#include "PowerSources.h"
++#include "PowerSourceState.h"
 +#include <cstring>
-+#include <dirent.h>
++#include <dispatch/dispatch.h>
 +#include <mach/mach.h>
-+#include <vector>
++#include <notify.h>
++#include <IOKit/ps/IOPowerSources.h>
++#include <IOKit/ps/IOPowerSourcesPrivate.h>
 +
 +// The guest has no /sys; the host's is exposed under the system root
 +static const char* const kPowerSupplyDir = "/Volumes/SystemRoot/sys/class/power_supply";
 +
-+static bool readSysfs(const std::string& dir, const char* name, std::string& value)
++// The keys powerd reports for an internal battery on macOS 15.5. On AC
++// "Time to Empty" is 0; on battery "Time to Full Charge" is 0; "Is Charged"
++// only appears once the battery is full.
++static NSArray* copyInternalBatteries(const iokitd_ps::PowerState& state)
 +{
-+	std::ifstream file(dir + "/" + name);
-+	if (!file || !std::getline(file, value))
-+		return false;
-+	return true;
-+}
-+
-+static bool readSysfsLong(const std::string& dir, const char* name, long long& value)
-+{
-+	std::string text;
-+	if (!readSysfs(dir, name, text))
-+		return false;
-+	char* end = nullptr;
-+	value = strtoll(text.c_str(), &end, 10);
-+	return end != text.c_str();
-+}
-+
-+static std::vector<std::string> powerSupplies(const char* wantedType)
-+{
-+	std::vector<std::string> result;
-+	DIR* d = opendir(kPowerSupplyDir);
-+	if (!d)
-+		return result;
-+
-+	while (struct dirent* e = readdir(d))
-+	{
-+		if (e->d_name[0] == '.')
-+			continue;
-+		std::string dir = std::string(kPowerSupplyDir) + "/" + e->d_name;
-+		std::string type;
-+		if (readSysfs(dir, "type", type) && type == wantedType)
-+			result.push_back(dir);
-+	}
-+	closedir(d);
-+	return result;
-+}
-+
-+static NSArray* copyInternalBatteries()
-+{
-+	bool onAC = false;
-+	for (const std::string& ac : powerSupplies("Mains"))
-+	{
-+		long long online;
-+		if (readSysfsLong(ac, "online", online) && online)
-+			onAC = true;
-+	}
-+
 +	NSMutableArray* sources = [NSMutableArray array];
-+	for (const std::string& dir : powerSupplies("Battery"))
++	for (const iokitd_ps::Battery& battery : state.batteries)
 +	{
-+		long long present = 1, capacity, energyNow, energyFull, powerNow, voltage;
-+		std::string status;
-+		readSysfsLong(dir, "present", present);
-+		if (!present || !readSysfs(dir, "status", status) || !readSysfsLong(dir, "capacity", capacity))
-+			continue;
-+
 +		NSMutableDictionary* ps = [NSMutableDictionary dictionary];
 +		ps[@"Name"] = [NSString stringWithFormat: @"InternalBattery-%lu", (unsigned long) [sources count]];
 +		ps[@"Type"] = @"InternalBattery";
 +		ps[@"Transport Type"] = @"Internal";
 +		ps[@"Power Source ID"] = @((int) [sources count]);
 +		ps[@"Is Present"] = @YES;
-+		ps[@"Current Capacity"] = @((int) capacity);
++		ps[@"Current Capacity"] = @(battery.capacity);
 +		ps[@"Max Capacity"] = @100;
-+		ps[@"Power Source State"] = onAC ? @"AC Power" : @"Battery Power";
-+		ps[@"Is Charging"] = @(status == "Charging");
-+		ps[@"Is Charged"] = @(status == "Full");
-+
-+		if (readSysfsLong(dir, "voltage_now", voltage))
-+			ps[@"Voltage"] = @((int) (voltage / 1000)); // uV -> mV
-+
-+		// Remaining time in minutes from the energy and power draw reported by the host; -1 when unknown
-+		long long minutes = -1;
-+		if (readSysfsLong(dir, "power_now", powerNow) && powerNow > 0)
-+		{
-+			if (status == "Discharging" && readSysfsLong(dir, "energy_now", energyNow))
-+				minutes = energyNow * 60 / powerNow;
-+			else if (status == "Charging" && readSysfsLong(dir, "energy_now", energyNow) && readSysfsLong(dir, "energy_full", energyFull))
-+				minutes = (energyFull - energyNow) * 60 / powerNow;
-+		}
-+		if (status == "Charging")
-+			ps[@"Time to Full Charge"] = @((int) minutes);
-+		else
-+			ps[@"Time to Empty"] = @((int) minutes);
-+
++		ps[@"Power Source State"] = state.onAC ? @"AC Power" : @"Battery Power";
++		ps[@"Is Charging"] = @(battery.charging);
++		if (battery.charged)
++			ps[@"Is Charged"] = @YES;
++		if (battery.hasVoltage)
++			ps[@"Voltage"] = @(battery.voltage);
++		ps[@"Time to Empty"] = @(battery.timeToEmpty);
++		ps[@"Time to Full Charge"] = @(battery.timeToFullCharge);
 +		[sources addObject: ps];
 +	}
 +	return [sources copy];
++}
++
++// powerd's notify(3) state: IOPSGetProvidingPowerSourceType,
++// IOPSGetSupportedPowerSources and IOPSGetPercentRemaining read these words,
++// and energy preferences keep a "Battery Power" profile only when the
++// battery support bit is set.
++static void publishState(const char* name, uint64_t value, bool* changed)
++{
++	static int timeToken = -1, percentToken = -1;
++	int* token = std::strcmp(name, kIOPSTimeRemainingNotificationKey) == 0 ? &timeToken : &percentToken;
++	if (*token == -1 && notify_register_check(name, token) != NOTIFY_STATUS_OK)
++	{
++		*token = -1;
++		return;
++	}
++	uint64_t old = 0;
++	notify_get_state(*token, &old);
++	if (old == value) return;
++	if (notify_set_state(*token, value) == NOTIFY_STATUS_OK)
++	{
++		notify_post(name);
++		*changed = true;
++	}
++}
++
++static iokitd_ps::PowerState refreshPowerSources()
++{
++	iokitd_ps::PowerState state = iokitd_ps::readPowerState(kPowerSupplyDir);
++	static bool known = false, wasOnAC = true;
++	bool changed = false;
++	publishState(kIOPSTimeRemainingNotificationKey, iokitd_ps::timeRemainingState(state), &changed);
++	publishState(kIOPSNotifyPercentChange, iokitd_ps::percentState(state), &changed);
++	if (known && wasOnAC != state.onAC)
++		notify_post(kIOPSNotifyPowerSource);
++	if (changed)
++		notify_post(kIOPSNotifyAnyPowerSource);
++	known = true;
++	wasOnAC = state.onAC;
++	return state;
++}
++
++void initPowerSources()
++{
++	// powerd re-reads the batteries about once a minute.
++	static dispatch_source_t timer;
++	refreshPowerSources();
++	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
++	if (!timer)
++		return;
++	dispatch_source_set_event_handler(timer, ^{ refreshPowerSources(); });
++	dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC),
++		60 * NSEC_PER_SEC, 5 * NSEC_PER_SEC);
++	dispatch_resume(timer);
 +}
 +
 +kern_return_t _io_ps_copy_powersources_info
@@ -619,8 +612,9 @@ index 0000000..70ca9bd
 +	*powersourcesCnt = 0;
 +	*return_code = 0;
 +
-+	// The host only exposes internal batteries; there is no UPS data to report
-+	NSArray* sources = copyInternalBatteries();
++	// The host only exposes internal batteries; there is no UPS data to report.
++	// A desktop (no System-scope battery) reports an empty list, as a Mac does.
++	NSArray* sources = copyInternalBatteries(refreshPowerSources());
 +	NSData* data = [NSPropertyListSerialization dataWithPropertyList: sources
 +		format: NSPropertyListBinaryFormat_v1_0 options: 0 error: nil];
 +	if (!data)
@@ -770,12 +764,14 @@ index aaed046..7a190c3 100644
 +	}
 +}
 diff --git a/src/main.mm b/src/main.mm
-index 37ce9b8..6c19332 100644
+index 37ce9b8..c5cce46 100644
 --- a/src/main.mm
 +++ b/src/main.mm
-@@ -32,6 +32,11 @@
+@@ -31,7 +31,13 @@
+ #include "IOObject.h"
  #include "IODisplayConnectX11.h"
  #include "PowerAssertions.h"
++#include "PowerSources.h"
  #include "IOSurfaceRoot.h"
 +#include "IOGraphicsAccelerator.h"
 +#include "IOEthernetInterface.h"
@@ -785,7 +781,15 @@ index 37ce9b8..6c19332 100644
  
  extern "C" {
  #include "iokitmigServer.h"
-@@ -127,6 +132,8 @@ int main(int argc, const char** argv)
+@@ -75,6 +81,7 @@ int main(int argc, const char** argv)
+ 	// Build IOKit registry here
+ 	discoverAllDevices();
+ 	initPM();
++	initPowerSources();
+ 
+ 	dispatch_queue_t queue = dispatch_get_main_queue();
+ 
+@@ -127,6 +134,8 @@ int main(int argc, const char** argv)
  	dispatch_resume(deathSource);
  	dispatch_resume(pwrMgmtPortSource);
  
@@ -794,7 +798,7 @@ index 37ce9b8..6c19332 100644
  	os_log(OS_LOG_DEFAULT, "iokitd up and running.");
  
  	dispatch_main();
-@@ -146,5 +153,10 @@ static void discoverAllDevices()
+@@ -146,5 +155,10 @@ static void discoverAllDevices()
  	// Trick to make sure the root object gets instantiated first and gets the lowest ID
  	IORegistryEntry::root();
  	IODisplayConnectX11::discoverDevices(registry);
@@ -1871,10 +1875,10 @@ index 0000000..9f9fc95
 +#endif
 diff --git a/src/IOPMrootDomain.mm b/src/IOPMrootDomain.mm
 new file mode 100644
-index 0000000..9b6d30b
+index 0000000..a8e082b
 --- /dev/null
 +++ b/src/IOPMrootDomain.mm
-@@ -0,0 +1,342 @@
+@@ -0,0 +1,399 @@
 +/*
 + This file is part of Darling.
 +
@@ -1905,6 +1909,9 @@ index 0000000..9b6d30b
 +#include <os/log.h>
 +#include <cstdlib>
 +#include <cstring>
++#import <Foundation/NSArray.h>
++#import <Foundation/NSDictionary.h>
++#import <Foundation/NSNumber.h>
 +#import <Foundation/NSString.h>
 +
 +extern "C" struct elf_calls* _elfcalls;
@@ -1946,12 +1953,66 @@ index 0000000..9b6d30b
 +	};
 +}
 +
++// What powerd and pmset read from an Intel MacBookPro16,1's root domain.
++// Each "Supported Features" entry is the feature's ID in the upper half and
++// the power sources it applies to (AC 1, battery 2, UPS 4) in the lower one,
++// as macOS 15.5 publishes it. IOKitUser keeps an energy setting only when
++// its feature is listed, so these decide which settings pmset -g shows:
++// womp and networkoversleep (WakeOnMagicPacket), hibernatemode and
++// hibernatefile, standby and its delays (DeepSleep), powernap, proximitywake,
++// gpuswitch (the 16,1 switches between its Intel and AMD GPUs), halfdim
++// (DisplayDims), lidwake, acwake and lowpowermode, besides displaysleep,
++// disksleep, sleep and ttyskeepawake, which are always available. A laptop
++// has no autorestart (Automatic Restart On Power Loss).
++static NSDictionary* supportedFeatures()
++{
++	NSArray* names = @[
++		@"AdaptiveDimming", @"DeepSleep", @"DisplayDims", @"GPUSwitch", @"Hibernation",
++		@"LowPowerMode", @"MaintenanceWakeCalendarDate", @"PowerByCalendarDate", @"PowerNap",
++		@"PowerRelativeToShutdown", @"ProximityWake", @"SleepServiceWakeCalendarKey",
++		@"Wake On AC Change", @"Wake On Clamshell Open", @"WakeByCalendarDate",
++		@"WakeOnMagicPacket", @"WakeRelativeToSleep",
++	];
++	NSMutableDictionary* features = [NSMutableDictionary dictionary];
++	uint32_t featureID = 0x1f5;
++	for (NSString* name in names)
++		features[name] = @((featureID++ << 16) | 0x7);
++	return features;
++}
++
 +NSDictionary* IOPMrootDomain::getProperties()
 +{
-+	return @{
++	static NSDictionary* properties = [@{
 +		@"IOClass": @"IOPMrootDomain",
 +		@"IOUserClientClass": @"RootDomainUserClient",
-+	};
++		@"IOSleepSupported": @YES,
++		@"SleepDisabled": @NO,
++		@"Supported Features": supportedFeatures(),
++		// The platform plugin's energy defaults for a MacBookPro16,1, merged
++		// by IOKitUser over its own built-in defaults (sleep 10, hibernatemode
++		// 0 on Intel). Its presence also lets hibernatemode be listed.
++		@"SystemPowerProfileOverrideDict": @{
++			@"System Sleep Timer": @1,
++			@"Hibernate Mode": @3,
++			@"Standby Enabled": @1,
++			@"Standby Delay": @10800,
++			@"High Standby Delay": @86400,
++			@"Standby Battery Threshold": @50,
++			@"LowPowerMode": @0,
++		},
++		// IOPlatformCopyFeatureDefault: tcpkeepalive is offered only when
++		// TCPKeepAliveDuringSleep is true.
++		@"IOPlatformFeatureDefaults": @{
++			@"TCPKeepAliveDuringSleep": @YES,
++			@"Wake On LAN": @YES,
++			@"NotificationWake": @YES,
++			@"TCPKeepAliveExpirationTimeout": @(88 * 60 * 60),
++		},
++		@"Hibernate Mode": @3,
++		@"Hibernate File": @"/var/vm/sleepimage",
++		@"Standby Enabled": @1,
++	} retain];
++	return properties;
 +}
 +
 +bool IOPMrootDomain::conformsTo(const char* className)
@@ -3410,7 +3471,7 @@ index 1e4a975..2b906a4 100644
 +
  #endif
 diff --git a/src/PowerAssertions.mm b/src/PowerAssertions.mm
-index fa55d2f..3265d9a 100644
+index fa55d2f..cccb872 100644
 --- a/src/PowerAssertions.mm
 +++ b/src/PowerAssertions.mm
 @@ -19,10 +19,20 @@
@@ -3434,7 +3495,7 @@ index fa55d2f..3265d9a 100644
  #include <bsm/libbsm.h>
  #import <Foundation/NSString.h>
  
-@@ -30,73 +40,192 @@ extern "C" {
+@@ -30,73 +40,209 @@ extern "C" {
  #include "powermanagementServer.h"
  }
  
@@ -3473,12 +3534,22 @@ index fa55d2f..3265d9a 100644
 +	}
 +};
 +
-+// UserIsActive (IOPMAssertionDeclareUserActivity) holds nothing on the host:
-+// declaring the activity restarts the desktop's own idle timer instead.
++// UserIsActive (IOPMAssertionDeclareUserActivity, or the type itself) holds
++// nothing on the host: declaring the activity restarts the desktop's own
++// idle timer instead.
 +class PowerAssertionUserActivity : public PowerAssertion
 +{
 +	IOReturn activate() override { return kIOReturnSuccess; }
 +	const char* name() const override { return "user activity"; }
++	void deactivate() override {}
++};
++
++// PreventDiskIdle and the charging, warning and accounting types: the host has
++// nothing to inhibit, so the assertion is only held and reported.
++class PowerAssertionReportOnly : public PowerAssertion
++{
++	IOReturn activate() override { return kIOReturnSuccess; }
++	const char* name() const override { return "report-only assertion"; }
 +	void deactivate() override {}
 +};
 +
@@ -3490,29 +3561,31 @@ index fa55d2f..3265d9a 100644
  {
 -	NSString* str = (NSString*) kIOPMAssertPreventUserIdleDisplaySleep;
 -	g_assertionKinds.insert(std::make_pair([str UTF8String], new PowerAssertionPreventDisplaySleep));
-+	// Legacy and modern spellings share one backend and one hold count.
++	// Spellings that share a host hold share one backend and one hold count.
 +	static PowerAssertionPreventIdleSleep idle;
 +	static PowerAssertionPreventDisplaySleep display;
 +	static PowerAssertionPreventSystemSleep systemSleep;
-+	g_assertionKinds = {
-+		{[(NSString*)kIOPMAssertionTypeNoIdleSleep UTF8String], &idle},
-+		{[(NSString*)kIOPMAssertPreventUserIdleSystemSleep UTF8String], &idle},
-+		{[(NSString*)kIOPMAssertionTypeNoDisplaySleep UTF8String], &display},
-+		{[(NSString*)kIOPMAssertPreventUserIdleDisplaySleep UTF8String], &display},
-+		{[(NSString*)kIOPMAssertionTypePreventSystemSleep UTF8String], &systemSleep},
-+		{[(NSString*)kIOPMAssertionTypeDenySystemSleep UTF8String], &systemSleep},
-+	};
- }
- 
--static PowerAssertion* getByType(NSString* type)
++	static PowerAssertionReportOnly reportOnly;
++	g_assertionKinds.clear();
++	for (const auto& type : iokitd_pm::kGrantedTypes)
++	{
++		PowerAssertion* backend = &reportOnly;
++		switch (type.hold)
++		{
++		case iokitd_pm::HostHold::IdleSleep: backend = &idle; break;
++		case iokitd_pm::HostHold::DisplaySleep: backend = &display; break;
++		case iokitd_pm::HostHold::SystemSleep: backend = &systemSleep; break;
++		case iokitd_pm::HostHold::UserActivity: backend = &g_userActivity; break;
++		case iokitd_pm::HostHold::Nothing: break;
++		}
++		g_assertionKinds[type.type] = backend;
++	}
++}
++
 +namespace
 +{
 +struct TimerContext
- {
--	auto it = g_assertionKinds.find([type UTF8String]);
--	if (it != g_assertionKinds.end())
--		return it->second;
--	return nullptr;
++{
 +	int pid;
 +	int assertionId;
 +};
@@ -3521,11 +3594,10 @@ index fa55d2f..3265d9a 100644
 +{
 +	auto* timer = static_cast<TimerContext*>(context);
 +	AppAssertions::timeoutExpired(timer->pid, timer->assertionId);
- }
- 
--void PowerAssertion::addRef()
++}
++
 +void timerCancelled(void* context)
- {
++{
 +	delete static_cast<TimerContext*>(context);
 +}
 +}
@@ -3564,15 +3636,21 @@ index fa55d2f..3265d9a 100644
 +double pmNow()
 +{
 +	return CFAbsoluteTimeGetCurrent();
-+}
-+
+ }
+ 
+-static PowerAssertion* getByType(NSString* type)
 +void pmKillProcess(int pid)
-+{
+ {
+-	auto it = g_assertionKinds.find([type UTF8String]);
+-	if (it != g_assertionKinds.end())
+-		return it->second;
+-	return nullptr;
 +	if (pid > 0) kill(pid, SIGTERM);
-+}
-+
+ }
+ 
+-void PowerAssertion::addRef()
 +IOReturn PowerAssertion::addRef()
-+{
+ {
 +	// macOS always grants a valid assertion; whether the host stays awake is
 +	// best effort. Without logind (no system bus, no libsystemd) or a desktop
 +	// inhibitor, the assertion is still held and reported, and released as
@@ -3660,7 +3738,7 @@ index fa55d2f..3265d9a 100644
  	}
  	catch (const std::exception& e)
  	{
-@@ -108,126 +237,572 @@ AppAssertions* AppAssertions::get(int pid)
+@@ -108,126 +254,595 @@ AppAssertions* AppAssertions::get(int pid)
  AppAssertions::HeldAssertion* AppAssertions::getAssertion(int assertionId)
  {
  	auto it = m_heldAssertions.find(assertionId);
@@ -3721,16 +3799,10 @@ index fa55d2f..3265d9a 100644
 +	updateHold(*held, wasActive);
 +	applyTimer(assertionId, plan);
 +	return kIOReturnSuccess;
- }
- 
--int AppAssertions::createAssertion(PowerAssertion* which)
++}
++
 +void AppAssertions::applyTimer(int assertionId, iokitd_pm::TimerPlan plan)
- {
--	int number = m_nextAssertionNumber++;
--	HeldAssertion held = { 1, which };
--	m_heldAssertions.insert(std::make_pair(number, held));
--	which->addRef();
--	return number;
++{
 +	HeldAssertion* held = getAssertion(assertionId);
 +	if (!held) return;
 +	pmCancelTimer(held->timer);
@@ -3752,10 +3824,16 @@ index fa55d2f..3265d9a 100644
 +	os_log(OS_LOG_DEFAULT, "iokitd: power assertion %d timed out", assertionId);
 +	if (effect == iokitd_pm::TimeoutEffect::Release) killAssertion(assertionId);
 +	else if (effect == iokitd_pm::TimeoutEffect::KillProcess) pmKillProcess(m_pid);
-+}
-+
+ }
+ 
+-int AppAssertions::createAssertion(PowerAssertion* which)
 +void AppAssertions::timeoutExpired(int pid, int assertionId)
-+{
+ {
+-	int number = m_nextAssertionNumber++;
+-	HeldAssertion held = { 1, which };
+-	m_heldAssertions.insert(std::make_pair(number, held));
+-	which->addRef();
+-	return number;
 +	AppAssertions* app = get(pid, false);
 +	if (app) app->expire(assertionId);
  }
@@ -3848,31 +3926,33 @@ index fa55d2f..3265d9a 100644
 +	text->clear();
 +	if (!value) return;
 +	if (CFGetTypeID(value) == CFNumberGetTypeID())
- 	{
--		std::cerr << "Unexpected properties data type\n";
--		CFRelease(properties);
--		return KERN_INVALID_ARGUMENT;
++	{
 +		double number = 0;
 +		CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &number);
 +		if (number != number) return; // NaN
 +		*kind = CFNumberIsFloatType((CFNumberRef)value) ? iokitd_pm::TimeoutValue::Real
 +			: iokitd_pm::TimeoutValue::Integer;
 +		*seconds = number;
- 	}
++	}
 +	else if (CFGetTypeID(value) == CFStringGetTypeID())
-+	{
+ 	{
+-		std::cerr << "Unexpected properties data type\n";
+-		CFRelease(properties);
+-		return KERN_INVALID_ARGUMENT;
 +		*kind = iokitd_pm::TimeoutValue::Text;
 +		*text = sanitizedString(value);
-+	}
+ 	}
 +}
-+
+ 
+-	CFStringRef cftype = (CFStringRef) CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
 +// powerd keeps any TimeoutAction string and acts on the ones it knows.
 +static void setTimeoutAction(iokitd_pm::AssertionRecord& record, CFTypeRef value)
 +{
 +	record.hasTimeoutAction = value && CFGetTypeID(value) == CFStringGetTypeID();
 +	record.timeoutAction = record.hasTimeoutAction ? sanitizedString(value) : std::string();
 +}
-+
+ 
+-	if (!cftype || CFStringGetTypeID() != CFGetTypeID(cftype))
 +// What IOPMAssertionCopyProperties and the per-process lists report later.
 +static iokitd_pm::AssertionRecord assertionRecord(CFDictionaryRef properties, const char* type, pid_t pid)
 +{
@@ -3881,9 +3961,22 @@ index fa55d2f..3265d9a 100644
 +	record.trueType = iokitd_pm::canonicalType(record.type.c_str());
 +	record.name = sanitizedString(CFDictionaryGetValue(properties, kIOPMAssertionNameKey));
 +	record.details = sanitizedString(CFDictionaryGetValue(properties, kIOPMAssertionDetailsKey));
++	// The client's AllowsDeviceRestart is echoed, true or false; without one
++	// the idle-sleep types report true, as on the reference Mac.
 +	CFTypeRef restart = CFDictionaryGetValue(properties, kIOPMAssertionAllowsDeviceRestart);
-+	record.allowsDeviceRestart = restart && CFGetTypeID(restart) == CFBooleanGetTypeID() &&
-+		CFBooleanGetValue((CFBooleanRef)restart);
++	if (restart && CFGetTypeID(restart) == CFBooleanGetTypeID())
+ 	{
+-		std::cerr << "kIOPMAssertionTypeKey is not a string\n";
+-		CFRelease(properties);
+-		return KERN_INVALID_ARGUMENT;
++		record.hasAllowsDeviceRestart = true;
++		record.allowsDeviceRestart = CFBooleanGetValue((CFBooleanRef)restart);
+ 	}
++	else if (const iokitd_pm::AssertionType* known = iokitd_pm::findType(type))
++	{
++		record.hasAllowsDeviceRestart = known->allowsDeviceRestart;
++		record.allowsDeviceRestart = known->allowsDeviceRestart;
++	}
 +	record.createdAt = pmNow();
 +	timeoutValue(CFDictionaryGetValue(properties, kIOPMAssertionTimeoutKey),
 +		&record.timeoutValue, &record.timeoutSeconds, &record.timeoutText);
@@ -3894,7 +3987,8 @@ index fa55d2f..3265d9a 100644
 +	return record;
 +}
  
--	CFStringRef cftype = (CFStringRef) CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
+-	PowerAssertion* pa = getByType((NSString*) cftype);
+-	if (pa == nullptr)
 +static bool assertionLevel(CFDictionaryRef properties, bool* enabled)
 +{
 +	CFTypeRef number = CFDictionaryGetValue(properties, kIOPMAssertionLevelKey);
@@ -3906,8 +4000,9 @@ index fa55d2f..3265d9a 100644
 +	*enabled = level == kIOPMAssertionLevelOn;
 +	return true;
 +}
- 
--	if (!cftype || CFStringGetTypeID() != CFGetTypeID(cftype))
++
++static void declareHostUserActivity();
++
 +kern_return_t _io_pm_assertion_create(mach_port_t server, audit_token_t token,
 +	vm_offset_t props, mach_msg_type_number_t propsCnt, int* assertion_id,
 +	int* disableAppSleep, int* enTrIntensity, int* return_code)
@@ -3923,12 +4018,15 @@ index fa55d2f..3265d9a 100644
 +	// A TimeoutSeconds/TimeoutAction pair is armed by createAssertion.
 +	if (type && CFGetTypeID(type) == CFStringGetTypeID() && assertionLevel(properties, &enabled))
  	{
--		std::cerr << "kIOPMAssertionTypeKey is not a string\n";
+-		std::cerr << "Unsupported assertion type\n";
 -		CFRelease(properties);
 -		return KERN_INVALID_ARGUMENT;
 +		const char* typeName = [(NSString*)type UTF8String];
-+		auto it = g_assertionKinds.find(typeName);
-+		if (it == g_assertionKinds.end()) *return_code = kIOReturnUnsupported;
++		auto it = typeName ? g_assertionKinds.find(typeName) : g_assertionKinds.end();
++		// powerd: an entitled type is kIOReturnNotPrivileged, any other
++		// unknown type (PreventDisplaySleep, RemoteAccess...) a bad argument.
++		if (it == g_assertionKinds.end())
++			*return_code = iokitd_pm::isPrivilegedType(typeName) ? kIOReturnNotPrivileged : kIOReturnBadArgument;
 +		else
 +		{
 +			pid_t callerPid;
@@ -3936,14 +4034,15 @@ index fa55d2f..3265d9a 100644
 +			AppAssertions* app = AppAssertions::get(callerPid);
 +			*return_code = app ? app->createAssertion(it->second, enabled,
 +				assertionRecord(properties, typeName, callerPid), assertion_id) : kIOReturnNoResources;
++			// A UserIsActive assertion (caffeinate -u) is user activity too.
++			if (*return_code == kIOReturnSuccess && enabled && it->second == &g_userActivity)
++				declareHostUserActivity();
 +		}
  	}
 +	CFRelease(properties);
 +	return KERN_SUCCESS;
 +}
  
--	PowerAssertion* pa = getByType((NSString*) cftype);
--	if (pa == nullptr)
 +kern_return_t _io_pm_assertion_retain_release(mach_port_t server, audit_token_t token,
 +	int assertion_id, int action, int* retainCnt, int* disableAppSleep,
 +	int* enableAppSleep, int* return_code)
@@ -3951,19 +4050,16 @@ index fa55d2f..3265d9a 100644
 +	*retainCnt = *disableAppSleep = *enableAppSleep = 0;
 +	// powerd answers an unknown or already released ID with kIOReturnBadArgument.
 +	*return_code = kIOReturnBadArgument;
-+	pid_t callerPid;
-+	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
+ 	pid_t callerPid;
+ 	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
 +	AppAssertions* app = AppAssertions::get(callerPid, false);
 +	auto* held = app ? app->getAssertion(assertion_id) : nullptr;
 +	if (!held) return KERN_SUCCESS;
 +	if (action == kIOPMAssertionMIGDoRetain)
- 	{
--		std::cerr << "Unsupported assertion type\n";
--		CFRelease(properties);
--		return KERN_INVALID_ARGUMENT;
++	{
 +		if (held->refcount == INT_MAX) { *return_code = kIOReturnNoResources; return KERN_SUCCESS; }
 +		*retainCnt = ++held->refcount;
- 	}
++	}
 +	else if (action == kIOPMAssertionMIGDoRelease)
 +	{
 +		*retainCnt = --held->refcount;
@@ -3974,10 +4070,28 @@ index fa55d2f..3265d9a 100644
 +	return KERN_SUCCESS;
 +}
  
+-	// std::cout << "Creating assertion for PID " << callerPid << std::endl;
+-	*assertion_id = AppAssertions::get(callerPid)->createAssertion(pa);
+-	*return_code = 0;
+-	
+-    return KERN_SUCCESS;
+-}
+-
+-kern_return_t _io_pm_assertion_retain_release
+-(
+-	mach_port_t server,
+-	audit_token_t token,
+-	int assertion_id,
+-	int action,
+-	int *retainCnt,
+-	int *disableAppSleep,
+-	int *enableAppSleep,
+-	int *return_code
+-)
 +kern_return_t _io_pm_assertion_set_properties(mach_port_t server, audit_token_t token,
 +	int assertion_id, vm_offset_t props, mach_msg_type_number_t propsCnt,
 +	int* disableAppSleep, int* enableAppSleep, int* enTrIntensity, int* return_code)
-+{
+ {
 +	*disableAppSleep = *enableAppSleep = 0;
 +	*enTrIntensity = -1;
 +	*return_code = kIOReturnBadArgument;
@@ -4001,7 +4115,11 @@ index fa55d2f..3265d9a 100644
 +			setTimeoutAction(held->record, CFDictionaryGetValue(properties, kIOPMAssertionTimeoutActionKey));
 +		*return_code = kIOReturnSuccess;
 +		if (CFDictionaryContainsKey(properties, kIOPMAssertionLevelKey))
++		{
 +			*return_code = app->setEnabled(assertion_id, enabled);
++			if (*return_code == kIOReturnSuccess && enabled && held->assertion == &g_userActivity)
++				declareHostUserActivity();
++		}
 +		if (*return_code == kIOReturnSuccess && CFDictionaryContainsKey(properties, kIOPMAssertionTimeoutKey))
 +		{
 +			// IOPMAssertionSetTimeout: re-arms the assertion, or clears its timeout with 0.
@@ -4016,28 +4134,12 @@ index fa55d2f..3265d9a 100644
 +	return KERN_SUCCESS;
 +}
  
--	// std::cout << "Creating assertion for PID " << callerPid << std::endl;
--	*assertion_id = AppAssertions::get(callerPid)->createAssertion(pa);
--	*return_code = 0;
--	
--    return KERN_SUCCESS;
--}
--
--kern_return_t _io_pm_assertion_retain_release
--(
--	mach_port_t server,
--	audit_token_t token,
--	int assertion_id,
--	int action,
--	int *retainCnt,
--	int *disableAppSleep,
--	int *enableAppSleep,
--	int *return_code
--)
+-	AppAssertions* appAssertions = AppAssertions::get(callerPid);
+-	AppAssertions::HeldAssertion* ha = appAssertions->getAssertion(assertion_id);
 +// The local user is active: restart the desktop's idle timer, at most every
 +// few seconds since every call is a synchronous session-bus round trip.
 +static void declareHostUserActivity()
- {
++{
 +	static double last = 0;
 +	double now = pmNow();
 +	if (last != 0 && now >= last && now - last < 10) return;
@@ -4045,7 +4147,8 @@ index fa55d2f..3265d9a 100644
 +	const auto* api = iokitd_host_power_api();
 +	if (api) iokitd_host_user_activity(api);
 +}
-+
+ 
+-	if (!ha)
 +// IOPMAssertionDeclareUserActivity: a UserIsActive assertion released after
 +// the display sleep timer. A caller passing its own live UserIsActive ID gets
 +// the same ID back, renamed and re-armed, as on powerd.
@@ -4059,12 +4162,14 @@ index fa55d2f..3265d9a 100644
 +	*assertion_id = kIOPMNullAssertionID;
 +	CFDictionaryRef properties = copyProperties(props, propsCnt);
 +	if (!properties) return KERN_SUCCESS;
- 	pid_t callerPid;
- 	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	pid_t callerPid;
++	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
 +	AppAssertions* app = AppAssertions::get(callerPid);
 +	if (!app) *return_code = kIOReturnNoResources;
 +	else
-+	{
+ 	{
+-		std::cerr << "_io_pm_assertion_retain_release() cannot find assertion " << assertion_id << std::endl;
+-		return KERN_INVALID_ARGUMENT;
 +		iokitd_pm::AssertionRecord record = assertionRecord(properties, iokitd_pm::kUserActivityType, callerPid);
 +		record.hasTimeoutAction = true;
 +		record.timeoutAction = iokitd_pm::kUserActivityTimeoutAction;
@@ -4088,11 +4193,13 @@ index fa55d2f..3265d9a 100644
 +		}
 +		if (*return_code == kIOReturnSuccess && user_type == kIOPMUserActiveLocal)
 +			declareHostUserActivity();
-+	}
+ 	}
 +	CFRelease(properties);
 +	return KERN_SUCCESS;
 +}
-+
+ 
+-	*return_code = 0;
+-	if (action == kIOPMAssertionMIGDoRetain)
 +static void setString(CFMutableDictionaryRef dict, CFStringRef key, const std::string& value)
 +{
 +	CFStringRef string = CFStringCreateWithCString(nullptr, value.c_str(), kCFStringEncodingUTF8);
@@ -4100,9 +4207,7 @@ index fa55d2f..3265d9a 100644
 +	CFDictionarySetValue(dict, key, string);
 +	CFRelease(string);
 +}
- 
--	AppAssertions* appAssertions = AppAssertions::get(callerPid);
--	AppAssertions::HeldAssertion* ha = appAssertions->getAssertion(assertion_id);
++
 +static void setNumber(CFMutableDictionaryRef dict, CFStringRef key, CFNumberType type, const void* value)
 +{
 +	CFNumberRef number = CFNumberCreate(nullptr, type, value);
@@ -4110,8 +4215,7 @@ index fa55d2f..3265d9a 100644
 +	CFDictionarySetValue(dict, key, number);
 +	CFRelease(number);
 +}
- 
--	if (!ha)
++
 +static void setDate(CFMutableDictionaryRef dict, CFStringRef key, double absoluteTime)
 +{
 +	CFDateRef date = CFDateCreate(nullptr, absoluteTime);
@@ -4139,20 +4243,21 @@ index fa55d2f..3265d9a 100644
 +	setNumber(dict, kIOPMAssertionPIDKey, kCFNumberIntType, &view.pid);
 +	setNumber(dict, kIOPMAssertionIdKey, kCFNumberIntType, &view.id);
 +	setNumber(dict, kIOPMAssertionGlobalUniqueIDKey, kCFNumberSInt64Type, &globalId);
-+	if (record.allowsDeviceRestart)
-+		CFDictionarySetValue(dict, kIOPMAssertionAllowsDeviceRestart, kCFBooleanTrue);
++	if (record.hasAllowsDeviceRestart)
++		CFDictionarySetValue(dict, kIOPMAssertionAllowsDeviceRestart,
++			record.allowsDeviceRestart ? kCFBooleanTrue : kCFBooleanFalse);
 +	setDate(dict, kIOPMAssertionCreateDateKey, record.createdAt);
 +	switch (record.timeoutValue)
- 	{
--		std::cerr << "_io_pm_assertion_retain_release() cannot find assertion " << assertion_id << std::endl;
--		return KERN_INVALID_ARGUMENT;
-+	case iokitd_pm::TimeoutValue::Integer:
 +	{
++	case iokitd_pm::TimeoutValue::Integer:
+ 	{
+-		*retainCnt = ++ha->refcount;
 +		int64_t seconds = record.timeoutSeconds >= 9.2e18 ? INT64_MAX
 +			: record.timeoutSeconds <= -9.2e18 ? INT64_MIN : (int64_t)record.timeoutSeconds;
 +		setNumber(dict, kIOPMAssertionTimeoutKey, kCFNumberSInt64Type, &seconds);
 +		break;
-+	}
+ 	}
+-	else if (action == kIOPMAssertionMIGDoRelease)
 +	case iokitd_pm::TimeoutValue::Real:
 +		setNumber(dict, kIOPMAssertionTimeoutKey, kCFNumberFloat64Type, &record.timeoutSeconds);
 +		break;
@@ -4161,7 +4266,7 @@ index fa55d2f..3265d9a 100644
 +		break;
 +	case iokitd_pm::TimeoutValue::Unset:
 +		break;
- 	}
++	}
 +	if (record.hasTimeoutAction) setString(dict, kIOPMAssertionTimeoutActionKey, record.timeoutAction);
 +	if (record.hasTimeLeft)
 +		setNumber(dict, kIOPMAssertionTimeoutTimeLeftKey, kCFNumberSInt64Type, &record.timeLeft);
@@ -4169,16 +4274,16 @@ index fa55d2f..3265d9a 100644
 +	if (record.hasTimedOutAt) setDate(dict, kIOPMAssertionTimedOutDateKey, record.timedOutAt);
 +	return dict;
 +}
- 
--	*return_code = 0;
--	if (action == kIOPMAssertionMIGDoRetain)
++
 +static CFArrayRef copyAssertionArray(const std::vector<iokitd_pm::AssertionView>& views)
 +{
 +	CFMutableArrayRef array = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
 +	if (!array) return nullptr;
 +	for (const auto& view : views)
  	{
--		*retainCnt = ++ha->refcount;
+-		*retainCnt = --ha->refcount;
+-		if (ha->refcount == 0)
+-			appAssertions->killAssertion(assertion_id);
 +		CFDictionaryRef dict = copyAssertionProperties(view);
 +		if (!dict)
 +		{
@@ -4188,7 +4293,8 @@ index fa55d2f..3265d9a 100644
 +		CFArrayAppendValue(array, dict);
 +		CFRelease(dict);
  	}
--	else if (action == kIOPMAssertionMIGDoRelease)
+-	else
+-		return KERN_INVALID_ARGUMENT;
 +	return array;
 +}
 +
@@ -4201,21 +4307,15 @@ index fa55d2f..3265d9a 100644
 +		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 +	if (!dict) return nullptr;
 +	for (size_t i = 0; i < iokitd_pm::kStatusTypeCount; i++)
- 	{
--		*retainCnt = --ha->refcount;
--		if (ha->refcount == 0)
--			appAssertions->killAssertion(assertion_id);
++	{
 +		CFStringRef key = CFStringCreateWithCString(nullptr, iokitd_pm::kStatusTypes[i], kCFStringEncodingUTF8);
 +		if (!key) continue;
 +		setNumber(dict, key, kCFNumberIntType, &values[i]);
 +		CFRelease(key);
- 	}
--	else
--		return KERN_INVALID_ARGUMENT;
++	}
 +	return dict;
 +}
- 
--    return KERN_NOT_SUPPORTED;
++
 +// IOPMCopyAssertionsByProcess and IOPMCopyInactiveAssertionsByProcess. A
 +// dictionary keyed by PID cannot be serialized, so powerd sends an array of
 +// {AssertPID, PerTaskAssertions} and IOKitUser rebuilds the dictionary.
@@ -4246,7 +4346,8 @@ index fa55d2f..3265d9a 100644
 +	*collection = array;
 +	return kIOReturnSuccess;
 +}
-+
+ 
+-    return KERN_NOT_SUPPORTED;
 +static IOReturn copyDetails(pid_t callerPid, int assertionId, int whichData,
 +	CFTypeRef selectorData, CFTypeRef* collection)
 +{
@@ -5551,10 +5652,10 @@ index 0000000..63b5175
 +}
 diff --git a/src/PowerAssertionReport.h b/src/PowerAssertionReport.h
 new file mode 100644
-index 0000000..d16ef7e
+index 0000000..4ed3c05
 --- /dev/null
 +++ b/src/PowerAssertionReport.h
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,364 @@
 +/*
 + This file is part of Darling.
 +
@@ -5629,15 +5730,85 @@ index 0000000..d16ef7e
 +	return std::strcmp(type, "EnableIdleSleep") == 0;
 +}
 +
-+// The legacy spellings report their modern type as AssertionTrueType and are
-+// listed under it by IOPMCopyAssertionsByType.
++// What the host is asked to do while an assertion of a type is active.
++// Nothing, not None: X11/X.h defines None as a macro.
++enum class HostHold { Nothing, IdleSleep, DisplaySleep, SystemSleep, UserActivity };
++
++struct AssertionType
++{
++	const char* type;      // AssertType
++	const char* trueType;  // AssertionTrueType, the status key it raises
++	HostHold hold;
++	bool allowsDeviceRestart; // AllowsDeviceRestart when the client sets none
++};
++
++// Every type IOPMAssertionCreate grants an ordinary user on macOS 15.5
++// (24F74), with the AssertionTrueType the reference Mac reports for it.
++// UserIsActive holds the display awake and restarts the host's idle timer;
++// the background, maintenance and network types keep the system awake as on
++// AC power; PreventDiskIdle and the charging, warning and accounting types
++// have no host counterpart and are only held and reported.
++constexpr AssertionType kGrantedTypes[] = {
++	{"PreventUserIdleSystemSleep", "PreventUserIdleSystemSleep", HostHold::IdleSleep, true},
++	{"NoIdleSleepAssertion", "PreventUserIdleSystemSleep", HostHold::IdleSleep, true},
++	{"AwakeOnReservePower", "PreventUserIdleSystemSleep", HostHold::IdleSleep, false},
++	{"SystemIsActive", "SystemIsActive", HostHold::IdleSleep, true},
++	{"NetworkClientActive", "NetworkClientActive", HostHold::IdleSleep, false},
++	{"BackgroundTask", "BackgroundTask", HostHold::IdleSleep, false},
++	{"ApplePushServiceTask", "BackgroundTask", HostHold::IdleSleep, false},
++	{"InternalPreventSleep", "InternalPreventSleep", HostHold::IdleSleep, false},
++	{"MaintenanceWake", "InternalPreventSleep", HostHold::IdleSleep, false},
++	{"PreventUserIdleDisplaySleep", "PreventUserIdleDisplaySleep", HostHold::DisplaySleep, false},
++	{"NoDisplaySleepAssertion", "PreventUserIdleDisplaySleep", HostHold::DisplaySleep, false},
++	{"InternalPreventDisplaySleep", "InternalPreventDisplaySleep", HostHold::DisplaySleep, false},
++	{"RequiresDisplayAudio", "InternalPreventDisplaySleep", HostHold::DisplaySleep, false},
++	{"PreventSystemSleep", "PreventSystemSleep", HostHold::SystemSleep, false},
++	{"DenySystemSleep", "PreventSystemSleep", HostHold::SystemSleep, false},
++	{"UserIsActive", "UserIsActive", HostHold::UserActivity, false},
++	{"PreventDiskIdle", "PreventDiskIdle", HostHold::Nothing, false},
++	{"ExternalMedia", "ExternalMedia", HostHold::Nothing, false},
++	{"CPUBoundAssertion", "CPUBoundAssertion", HostHold::Nothing, false},
++	{"DisableInflow", "DisableInflow", HostHold::Nothing, false},
++	{"ChargeInhibit", "ChargeInhibit", HostHold::Nothing, false},
++	{"DisableLowPowerBatteryWarnings", "DisableLowPowerBatteryWarnings", HostHold::Nothing, false},
++	{"EnableIdleSleep", "EnableIdleSleep", HostHold::Nothing, false},
++};
++
++// Types that need an entitlement: kIOReturnNotPrivileged on the reference
++// Mac. Any other unknown type is kIOReturnBadArgument.
++constexpr const char* kPrivilegedTypes[] = {"DisplayWake", "InteractivePushServiceTask"};
++
++inline const AssertionType* findType(const char* type)
++{
++	if (!type) return nullptr;
++	for (const auto& known : kGrantedTypes)
++		if (std::strcmp(type, known.type) == 0) return &known;
++	return nullptr;
++}
++
++inline bool isPrivilegedType(const char* type)
++{
++	if (!type) return false;
++	for (const char* privileged : kPrivilegedTypes)
++		if (std::strcmp(type, privileged) == 0) return true;
++	return false;
++}
++
++// The legacy and alias spellings report their modern type as
++// AssertionTrueType and are listed under it by IOPMCopyAssertionsByType.
 +inline const char* canonicalType(const char* type)
 +{
 +	if (!type) return "";
-+	if (std::strcmp(type, "NoIdleSleepAssertion") == 0) return "PreventUserIdleSystemSleep";
-+	if (std::strcmp(type, "NoDisplaySleepAssertion") == 0) return "PreventUserIdleDisplaySleep";
-+	if (std::strcmp(type, "DenySystemSleep") == 0) return "PreventSystemSleep";
-+	return type;
++	const AssertionType* known = findType(type);
++	return known ? known->trueType : type;
++}
++
++// IOPMCopyAssertionsByProcess and its inactive variant leave EnableIdleSleep
++// out on the reference Mac; IOPMCopyAssertionsByType and
++// IOPMAssertionCopyProperties still report it.
++inline bool listedByProcess(const char* trueType)
++{
++	return std::strcmp(trueType, "EnableIdleSleep") != 0;
 +}
 +
 +// IOPMAssertionDeclareUserActivity holds a UserIsActive assertion that powerd
@@ -5687,6 +5858,7 @@ index 0000000..d16ef7e
 +	std::string name;          // AssertName, sanitized
 +	std::string details;       // Details, sanitized; omitted when empty
 +	std::string processName;   // Process Name, sanitized; omitted when empty
++	bool hasAllowsDeviceRestart = false; // set by the client or the type's default
 +	bool allowsDeviceRestart = false;
 +	double createdAt = 0;      // AssertStartWhen, CFAbsoluteTime
 +	uint64_t globalId = 0;     // GlobalUniqueID
@@ -5819,15 +5991,15 @@ index 0000000..d16ef7e
 +}
 +
 +// The enabled (active) or disabled (inactive) assertions per process, in the
-+// order of `views` (sortViews: by PID, then ID). Processes with none are left
-+// out.
++// order of `views` (sortViews: by PID, then ID), without EnableIdleSleep.
++// Processes with none are left out.
 +inline std::vector<std::pair<int, std::vector<AssertionView>>>
 +groupByProcess(const std::vector<AssertionView>& views, bool enabled)
 +{
 +	std::vector<std::pair<int, std::vector<AssertionView>>> groups;
 +	for (const auto& view : views)
 +	{
-+		if (view.enabled != enabled) continue;
++		if (view.enabled != enabled || !listedByProcess(view.record->trueType.c_str())) continue;
 +		if (groups.empty() || groups.back().first != view.pid)
 +			groups.emplace_back(view.pid, std::vector<AssertionView>());
 +		groups.back().second.push_back(view);
@@ -5846,5 +6018,294 @@ index 0000000..d16ef7e
 +}
 +
 +} // namespace iokitd_pm
++
++#endif
+diff --git a/src/PowerSourceState.h b/src/PowerSourceState.h
+new file mode 100644
+index 0000000..be0e1b6
+--- /dev/null
++++ b/src/PowerSourceState.h
+@@ -0,0 +1,250 @@
++/*
++ This file is part of Darling.
++
++ Copyright (C) 2026 Darling developers
++
++ Darling is free software: you can redistribute it and/or modify
++ it under the terms of the GNU General Public License as published by
++ the Free Software Foundation, either version 3 of the License, or
++ (at your option) any later version.
++
++ Darling is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ GNU General Public License for more details.
++
++ You should have received a copy of the GNU General Public License
++ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++// CoreFoundation-free part of the power sources iokitd reports: the host's
++// internal batteries and AC state from a sysfs power_supply tree, and the
++// notify(3) state words powerd publishes for IOPSGetProvidingPowerSourceType,
++// IOPSGetSupportedPowerSources and IOPSGetPercentRemaining. PowerSources.mm
++// turns the batteries into IOPSCopyPowerSourcesInfo dictionaries; this header
++// is also compiled on the host by tests/test_power_sources.py.
++
++#ifndef POWERSOURCESTATE_H
++#define POWERSOURCESTATE_H
++#include <cstdint>
++#include <cstdlib>
++#include <dirent.h>
++#include <fstream>
++#include <string>
++#include <vector>
++
++namespace iokitd_ps
++{
++
++struct Battery
++{
++	int capacity = 0;            // Current Capacity, percent (Max Capacity is 100)
++	bool charging = false;       // Is Charging
++	bool charged = false;        // Is Charged, only reported when true
++	bool hasVoltage = false;
++	int voltage = 0;             // Voltage, mV
++	int timeToEmpty = 0;         // minutes; -1 while unknown, 0 on AC
++	int timeToFullCharge = 0;    // minutes; -1 while unknown, 0 unless charging
++};
++
++struct PowerState
++{
++	bool onAC = true;            // AC Power, else Battery Power
++	std::vector<Battery> batteries;
++};
++
++inline bool readLine(const std::string& dir, const char* name, std::string& value)
++{
++	std::ifstream file(dir + "/" + name);
++	return file && std::getline(file, value);
++}
++
++inline bool readNumber(const std::string& dir, const char* name, long long& value)
++{
++	std::string text;
++	if (!readLine(dir, name, text)) return false;
++	char* end = nullptr;
++	value = std::strtoll(text.c_str(), &end, 10);
++	return end != text.c_str();
++}
++
++// Linux marks the batteries of peripherals (Bluetooth keyboards, mice,
++// headsets, game pads) with scope "Device"; only a System-scope or scope-less
++// battery powers the computer. A Mac without an internal battery reports no
++// power source at all.
++inline bool isSystemSupply(const std::string& dir)
++{
++	std::string scope;
++	return !readLine(dir, "scope", scope) || scope != "Device";
++}
++
++struct Supply
++{
++	std::string dir;
++	std::string type;
++};
++
++inline std::vector<Supply> systemSupplies(const std::string& root)
++{
++	std::vector<Supply> result;
++	DIR* d = opendir(root.c_str());
++	if (!d) return result;
++	while (struct dirent* e = readdir(d))
++	{
++		if (e->d_name[0] == '.') continue;
++		Supply supply{root + "/" + e->d_name, std::string()};
++		if (readLine(supply.dir, "type", supply.type) && isSystemSupply(supply.dir))
++			result.push_back(supply);
++	}
++	closedir(d);
++	// readdir order is arbitrary: number the batteries by name, as the kernel does.
++	for (size_t i = 1; i < result.size(); i++)
++		for (size_t j = i; j > 0 && result[j].dir < result[j - 1].dir; j--)
++			std::swap(result[j], result[j - 1]);
++	return result;
++}
++
++// Minutes from an energy (uWh) or charge (uAh) amount at a power (uW) or
++// current (uA) draw; -1 when the host gives no usable rate.
++inline int minutesAt(long long amount, long long rate)
++{
++	if (rate < 0) rate = -rate;
++	if (amount < 0 || rate == 0) return -1;
++	long long minutes = amount * 60 / rate;
++	return minutes > 0xffff ? 0xffff : (int)minutes;
++}
++
++inline int remainingMinutes(const std::string& dir, bool toFull)
++{
++	long long now, full, rate;
++	if (readNumber(dir, "energy_now", now) && readNumber(dir, "power_now", rate))
++	{
++		if (!toFull) return minutesAt(now, rate);
++		if (readNumber(dir, "energy_full", full)) return minutesAt(full - now, rate);
++	}
++	if (readNumber(dir, "charge_now", now) && readNumber(dir, "current_now", rate))
++	{
++		if (!toFull) return minutesAt(now, rate);
++		if (readNumber(dir, "charge_full", full)) return minutesAt(full - now, rate);
++	}
++	return -1;
++}
++
++// The host's power state as macOS reports it. On AC a battery is charging,
++// charged (Full), or attached and not charging; "Time to Empty" counts only
++// on battery and "Time to Full Charge" only while charging.
++inline PowerState readPowerState(const std::string& root)
++{
++	PowerState state;
++	std::vector<Supply> supplies = systemSupplies(root);
++	bool sawAdapter = false, adapterOnline = false;
++	for (const Supply& supply : supplies)
++	{
++		if (supply.type != "Mains" && supply.type != "USB") continue;
++		long long online = 0;
++		if (!readNumber(supply.dir, "online", online)) continue;
++		sawAdapter = true;
++		adapterOnline = adapterOnline || online != 0;
++	}
++
++	std::vector<std::string> statuses;
++	for (const Supply& supply : supplies)
++	{
++		if (supply.type != "Battery") continue;
++		long long present = 1, capacity = 0, voltage = 0;
++		std::string status;
++		readNumber(supply.dir, "present", present);
++		if (!present || !readLine(supply.dir, "status", status) || !readNumber(supply.dir, "capacity", capacity))
++			continue;
++		Battery battery;
++		battery.capacity = capacity < 0 ? 0 : capacity > 100 ? 100 : (int)capacity;
++		if (readNumber(supply.dir, "voltage_now", voltage))
++		{
++			battery.hasVoltage = true;
++			battery.voltage = (int)(voltage / 1000); // uV -> mV
++		}
++		statuses.push_back(status);
++		// Keep the directory's rate data until the AC state is known.
++		battery.timeToEmpty = remainingMinutes(supply.dir, false);
++		battery.timeToFullCharge = remainingMinutes(supply.dir, true);
++		state.batteries.push_back(battery);
++	}
++
++	// Without an adapter entry, a battery that is not discharging is on AC.
++	if (sawAdapter)
++		state.onAC = adapterOnline;
++	else
++	{
++		state.onAC = true;
++		for (const std::string& status : statuses)
++			if (status == "Discharging") state.onAC = false;
++	}
++
++	for (size_t i = 0; i < state.batteries.size(); i++)
++	{
++		Battery& battery = state.batteries[i];
++		const std::string& status = statuses[i];
++		if (state.onAC)
++		{
++			battery.charging = status == "Charging";
++			battery.charged = status == "Full";
++			battery.timeToEmpty = 0;
++			if (!battery.charging) battery.timeToFullCharge = 0;
++		}
++		else
++		{
++			battery.timeToFullCharge = 0;
++		}
++	}
++	return state;
++}
++
++// The notify(3) bits of IOPowerSourcesPrivate.h.
++constexpr uint64_t kExternalBit = 1 << 16;
++constexpr uint64_t kChargingBit = 1 << 17;
++constexpr uint64_t kUnknownBit = 1 << 18;
++constexpr uint64_t kValidBit = 1 << 19;
++constexpr uint64_t kFullyChargedBit = 1 << 21;
++constexpr uint64_t kBatterySupportBit = 1 << 22;
++constexpr uint64_t kRawExternalBit = 1 << 26;
++constexpr int kActiveSourceShift = 56;
++constexpr uint64_t kProvidedByAC = 1, kProvidedByBattery = 2;
++
++// com.apple.system.powersources.timeremaining: the providing source in the
++// top byte, battery support, and the minutes left on battery. The reference
++// Mac on battery publishes Valid | BattSupport | minutes, Battery providing.
++inline uint64_t timeRemainingState(const PowerState& state)
++{
++	uint64_t bits = kValidBit;
++	bits |= (state.onAC ? kProvidedByAC : kProvidedByBattery) << kActiveSourceShift;
++	if (state.onAC) bits |= kExternalBit | kRawExternalBit;
++	if (state.batteries.empty()) return bits;
++	const Battery& battery = state.batteries[0];
++	bits |= kBatterySupportBit;
++	if (battery.charging) bits |= kChargingBit;
++	if (!state.onAC)
++	{
++		if (battery.timeToEmpty < 0) bits |= kUnknownBit;
++		else bits |= (uint64_t)battery.timeToEmpty & 0xffff;
++	}
++	return bits;
++}
++
++// com.apple.system.powersources.percent: the percent left, as the reference
++// Mac publishes it (Valid | 82 on battery). Without a battery nothing is
++// valid: IOPSGetPercentRemaining answers its 100% fallback and
++// IOPSDrawingUnlimitedPower true.
++inline uint64_t percentState(const PowerState& state)
++{
++	if (state.batteries.empty()) return 0;
++	uint64_t bits = kValidBit;
++	if (state.onAC) bits |= kExternalBit | kRawExternalBit;
++	const Battery& battery = state.batteries[0];
++	if (battery.charging) bits |= kChargingBit;
++	if (battery.charged) bits |= kFullyChargedBit;
++	return bits | (uint64_t)battery.capacity;
++}
++
++} // namespace iokitd_ps
++
++#endif
+diff --git a/src/PowerSources.h b/src/PowerSources.h
+new file mode 100644
+index 0000000..c7b5d60
+--- /dev/null
++++ b/src/PowerSources.h
+@@ -0,0 +1,27 @@
++/*
++ This file is part of Darling.
++
++ Copyright (C) 2026 Darling developers
++
++ Darling is free software: you can redistribute it and/or modify
++ it under the terms of the GNU General Public License as published by
++ the Free Software Foundation, either version 3 of the License, or
++ (at your option) any later version.
++
++ Darling is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ GNU General Public License for more details.
++
++ You should have received a copy of the GNU General Public License
++ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#ifndef IOKITD_POWERSOURCES_H
++#define IOKITD_POWERSOURCES_H
++
++// Publishes the power source notify(3) state now and about once a minute.
++// Call on the main queue.
++void initPowerSources();
 +
 +#endif
