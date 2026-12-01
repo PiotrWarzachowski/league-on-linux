@@ -14186,7 +14186,7 @@ index 1e9ec25..0114e25 100644
  				break;
  			}
 diff --git a/src/launchd/src/core.c b/src/launchd/src/core.c
-index a68739ff..da0da1de 100644
+index a68739ff..a9802d2f 100644
 --- a/src/launchd/src/core.c
 +++ b/src/launchd/src/core.c
 @@ -463,6 +463,9 @@ static job_t job_mig_intran2(jobmgr_t jm, mach_port_t mport, pid_t upid);
@@ -14208,7 +14208,32 @@ index a68739ff..da0da1de 100644
  		} else if (kev->ident == (uintptr_t)&jm->reboot_flags) {
  			jobmgr_do_garbage_collection(jm);
  		} else if (kev->ident == (uintptr_t)&launchd_runtime_busy_time) {
-@@ -6702,6 +6707,65 @@ jobmgr_do_garbage_collection(jobmgr_t jm)
+@@ -4769,10 +4774,20 @@ jobmgr_export_env_from_other_jobs(jobmgr_t jm, launch_data_t dict)
+ 		char **tmpenviron = environ;
+ 		for (; *tmpenviron; tmpenviron++) {
+ 			char envkey[1024];
+-			launch_data_t s = launch_data_alloc(LAUNCH_DATA_STRING);
+-			launch_data_set_string(s, strchr(*tmpenviron, '=') + 1);
+-			strncpy(envkey, *tmpenviron, sizeof(envkey));
+-			*(strchr(envkey, '=')) = '\0';
++			const char *eq = strchr(*tmpenviron, '=');
++			size_t keylen;
++			launch_data_t s;
++
++			// Darling: an entry without "=", or a name too long for envkey,
++			// made this dereference NULL + 1 and `launchctl getenv` crashed
++			// launchd. Skip such entries.
++			if (eq == NULL || (keylen = (size_t)(eq - *tmpenviron)) == 0 || keylen >= sizeof(envkey)) {
++				continue;
++			}
++			memcpy(envkey, *tmpenviron, keylen);
++			envkey[keylen] = '\0';
++			s = launch_data_alloc(LAUNCH_DATA_STRING);
++			launch_data_set_string(s, eq + 1);
+ 			launch_data_dict_insert(dict, s, envkey);
+ 		}
+ 	}
+@@ -6702,6 +6717,65 @@ jobmgr_do_garbage_collection(jobmgr_t jm)
  	return jm;
  }
  
@@ -14274,7 +14299,7 @@ index a68739ff..da0da1de 100644
  void
  jobmgr_kill_stray_children(jobmgr_t jm, pid_t *p, size_t np)
  {
-@@ -7601,6 +7665,49 @@ semaphoreitem_setup(launch_data_t obj, const char *key, void *context)
+@@ -7601,6 +7675,49 @@ semaphoreitem_setup(launch_data_t obj, const char *key, void *context)
  	}
  }
  
@@ -14324,7 +14349,7 @@ index a68739ff..da0da1de 100644
  bool
  externalevent_new(job_t j, struct eventsystem *sys, const char *evname, xpc_object_t event, uint64_t flags)
  {
-@@ -7639,6 +7746,16 @@ externalevent_new(job_t j, struct eventsystem *sys, const char *evname, xpc_obje
+@@ -7639,6 +7756,16 @@ externalevent_new(job_t j, struct eventsystem *sys, const char *evname, xpc_obje
  
  	job_log(j, LOG_DEBUG, "New event: %s/%s", sys->name, evname);
  
@@ -14341,7 +14366,7 @@ index a68739ff..da0da1de 100644
  	eventsystem_ping();
  	return true;
  }
-@@ -11796,6 +11913,7 @@ jobmgr_init(bool sflag)
+@@ -11796,6 +11923,7 @@ jobmgr_init(bool sflag)
  		}
  	}
  	s_no_hang_fd = _fd(s_no_hang_fd);
