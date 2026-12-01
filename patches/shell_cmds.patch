@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 6268d9c..f45d911 100644
+index 6268d9c..8ce646b 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -76,6 +76,20 @@ add_darling_executable(logname logname/logname.c)
@@ -11,7 +11,7 @@ index 6268d9c..f45d911 100644
 +add_darling_executable(lockf lockf/lockf.c)
 +add_darling_executable(w w/w.c w/fmt.c w/pr_time.c w/proc_compare.c)
 +target_compile_definitions(w PRIVATE HAVE_UTMPX=1 HAVE_KVM=0)
-+target_link_libraries(w util resolv)
++target_link_libraries(w util resolv-darwin)
 +add_darling_executable(locate locate/locate/locate.c locate/locate/util.c)
 +add_darling_executable(locate.bigram locate/bigram/locate.bigram.c)
 +add_darling_executable(locate.code locate/code/locate.code.c)

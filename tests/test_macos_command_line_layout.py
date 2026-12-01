@@ -289,7 +289,7 @@ class LayoutTests(unittest.TestCase):
     def test_tools_get_the_libraries_they_link_on_macos(self):
         text = '\n'.join(t for _, _, t in cmake_texts())
         self.assertIn('target_link_libraries(bsdgrep bz2 lzma z)', text)
-        self.assertIn('target_link_libraries(w util resolv)', text)
+        self.assertIn('target_link_libraries(w util resolv-darwin)', text)
         self.assertIn('target_link_libraries(truncate util)', text)
         self.assertIn('target_link_libraries(xmllint xml2)', text)
         self.assertIn('target_link_libraries(iconv-bin iconv)', text)
