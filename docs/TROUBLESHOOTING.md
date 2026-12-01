@@ -582,6 +582,13 @@ tree running. The supervisor:
   process is only stopped when it carries this prefix's `__mldr_sockpath` and
   the same user, and a namespace equal to the host's is refused, so another
   prefix or a host process is never touched.
+- before it shuts the runtime down, sends SIGTERM to the Riot Client and
+  League client main processes (`RiotClientServices`, `LeagueClient`, not
+  their helpers or the game) and waits up to 10 seconds for them to exit, as
+  macOS asks an application to quit. `darling shutdown` kills the guest at
+  once, so without this the clients never wrote their shutdown state: the Riot
+  Client's `Data/ShutdownData.yaml` was missing, and its lockfiles and
+  crash-handler `*.run` markers were left for the next start.
 - shuts the runtime down after the loader exits normally. If a second launch
   attached to a runtime that was already running, that runtime is left alone.
 - stops the Toolbox container when the launcher was started by `toolbox run`

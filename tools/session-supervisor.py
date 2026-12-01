@@ -8,6 +8,12 @@ namespace. That covers the two ways a session leaks: the Riot Client stays
 resident after its window closes, and a killed loader leaves launchd/mldr and
 the client tree behind.
 
+Before that shutdown it sends SIGTERM to the Riot Client and League client
+main processes (RiotClientServices, LeagueClient; not their helpers or the
+game) and waits up to QUIT_GRACE seconds, as macOS asks an application to quit.
+`darling shutdown` SIGKILLs the guest at once, so without this the clients
+never wrote their shutdown state.
+
 The guest namespace is captured while the session runs, from a process that
 carries this prefix's `__mldr_sockpath`; without that evidence cleanup never
 touches a process. If the namespace cannot be read, only processes that carry
@@ -82,6 +88,12 @@ CLIENT_CLASSES = ('leagueclientux', 'riot client')
 POLL_SECONDS = 2.0
 TERM_GRACE = 5.0
 KILL_GRACE = 5.0
+# macOS asks an application to quit (Quit, logout) and waits for it. `darling
+# shutdown` SIGKILLs launchd and the guest init at once, so the clients are
+# asked first: without it they never wrote their shutdown state, and the next
+# start found their lockfiles and crash-handler run markers.
+QUIT_APPS = frozenset((RIOT_CLIENT_NAME, 'LeagueClient'))
+QUIT_GRACE = 10.0
 # Toolbox leaves the first marker inside its containers; Podman writes the
 # engine metadata, including the container ID that names its systemd scope, to
 # the second one. A shell that started the launcher means `toolbox enter`: the
@@ -330,16 +342,62 @@ def stop_processes(members, kill=os.kill, sleep=time.sleep, proc_root=Path('/pro
             if present(pid, proc)]
 
 
+def client_applications(members):
+    """The Riot Client and League client main processes among `members`.
+
+    Their Chromium/CEF helpers (`--type=...`) and the game are left out: the
+    helpers exit with their application, and the game is never asked to quit.
+    """
+    apps = []
+    for pid, proc in members:
+        argv = command_line(proc)
+        if (any(os.path.basename(part) in QUIT_APPS for part in argv[:2])
+                and not any(part.startswith('--type=') for part in argv[1:])):
+            apps.append((pid, proc))
+    return apps
+
+
+def quit_applications(members, identities, kill=os.kill, sleep=time.sleep,
+                      clock=time.monotonic, out=sys.stdout, grace=QUIT_GRACE):
+    """SIGTERM the client applications and wait up to `grace` for them to exit."""
+    apps = client_applications(members)
+    if not apps or grace <= 0:
+        return
+
+    def alive(pid, proc):
+        info = process_info(proc)
+        return (identities.get(pid) is not None
+                and process_identity(proc) == identities[pid]
+                and info is not None and info[0] != 'Z')
+
+    log('asking %d client process(es) to quit' % len(apps), out)
+    for pid, proc in apps:
+        try:
+            signal_process(pid, proc, identities[pid], signal.SIGTERM, kill)
+        except OSError:
+            pass
+    remaining = [(pid, proc) for pid, proc in apps if alive(pid, proc)]
+    deadline = clock() + grace
+    while remaining and clock() < deadline:
+        sleep(POLL_SECONDS)
+        remaining = [(pid, proc) for pid, proc in remaining if alive(pid, proc)]
+    if remaining:
+        log('%d client process(es) did not quit within %gs' % (len(remaining), grace), out)
+
+
 def cleanup(prefix, darling, namespace, proc_root=Path('/proc'), run=subprocess.run,
             kill=os.kill, sleep=time.sleep, out=sys.stdout, own_namespace=None,
             term_grace=TERM_GRACE, kill_grace=KILL_GRACE, clock=time.monotonic,
-            note=''):
-    """Shut down the runtime, then stop anything left in the guest namespace."""
+            note='', quit_grace=QUIT_GRACE):
+    """Ask the clients to quit, shut down the runtime, then stop what is left."""
     if namespace is None:
         namespace = prefix_namespace(prefix, proc_root)
     own_namespace = own_namespace or os.readlink('/proc/self/ns/pid')
     members = namespace_members(namespace, proc_root, own_namespace)
     identities = {pid: process_identity(proc) for pid, proc in members}
+    if members:
+        quit_applications(members, identities, kill=kill, sleep=sleep, clock=clock,
+                          out=out, grace=quit_grace)
     if members and darling:
         try:
             run([darling, 'shutdown'], stdout=subprocess.DEVNULL,

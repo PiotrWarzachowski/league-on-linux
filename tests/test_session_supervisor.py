@@ -120,6 +120,72 @@ class CleanupTests(unittest.TestCase):
                                   (10, supervisor.signal.SIGTERM)])
         self.assertIn('guest session stopped', self.output.getvalue())
 
+    def client(self, pid, argv, ppid=1):
+        proc = self.process(pid, ppid=ppid)
+        (proc / 'cmdline').write_bytes(b'\0'.join(part.encode() for part in argv) + b'\0')
+        return proc
+
+    def test_clients_are_asked_to_quit_before_the_runtime_shuts_down(self):
+        services = '/Users/Shared/Riot Games/Riot Client.app/Contents/MacOS/RiotClientServices'
+        league = '/Applications/League of Legends.app/Contents/LoL/LeagueClient.app/Contents/MacOS/LeagueClient'
+        self.process(10)                                             # launchd
+        self.client(20, ['/usr/libexec/darling/mldr', services, '--launch-product=league_of_legends'])
+        self.client(21, [services, '--type=renderer'], ppid=20)      # helper
+        self.client(30, [league, '--riotclient-app-port=1'])
+        self.client(40, ['/Applications/League of Legends.app/Contents/LoL/Game/'
+                         'LeagueofLegends.app/Contents/MacOS/LeagueofLegends'])
+        events = []
+
+        def kill(pid, signum):
+            events.append(('signal', pid, signum))
+            if pid in (20, 30):
+                shutil.rmtree(self.root / str(pid))
+
+        def run(command, **_kwargs):
+            events.append(('run', command))
+
+        supervisor.cleanup(
+            self.prefix, '/usr/bin/darling', self.ns, proc_root=self.root,
+            run=run, kill=kill, sleep=lambda _s: None, out=self.output,
+            own_namespace=self.own, term_grace=0, kill_grace=0)
+        shutdown = events.index(('run', ['/usr/bin/darling', 'shutdown']))
+        quits = events[:shutdown]
+        self.assertEqual(sorted(quits), [('signal', 20, signal.SIGTERM),
+                                         ('signal', 30, signal.SIGTERM)])
+        self.assertIn('asking 2 client process(es) to quit', self.output.getvalue())
+
+    def test_quit_waits_for_the_clients_and_gives_up_after_the_grace(self):
+        proc = self.client(20, ['RiotClientServices'])
+        now = [0.0]
+        slept = []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        identities = {20: supervisor.process_identity(proc)}
+        supervisor.quit_applications([(20, proc)], identities, kill=lambda *_a: None,
+                                     sleep=sleep, clock=lambda: now[0], out=self.output,
+                                     grace=1.0)
+        self.assertGreaterEqual(now[0], 1.0)
+        self.assertLess(now[0], 1.0 + 2 * supervisor.POLL_SECONDS)
+        self.assertIn('did not quit within 1s', self.output.getvalue())
+
+        slept.clear()
+        def exits(pid, _signum):
+            shutil.rmtree(self.root / str(pid))
+        supervisor.quit_applications([(20, proc)], identities, kill=exits,
+                                     sleep=sleep, clock=lambda: now[0], out=self.output)
+        self.assertEqual(slept, [])
+
+    def test_quit_skips_sessions_without_clients(self):
+        self.process(10)
+        supervisor.quit_applications([(10, self.root / '10')], {10: None},
+                                     kill=lambda *_a: self.fail('must not signal'),
+                                     sleep=lambda _s: self.fail('must not wait'),
+                                     out=self.output)
+        self.assertEqual(self.output.getvalue(), '')
+
     def test_pid_reused_during_shutdown_is_never_signalled(self):
         proc = self.process(10)
         def shutdown(*_args, **_kwargs):
