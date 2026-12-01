@@ -506,17 +506,107 @@ fi
 # (drwx------, like ~/Library and its other folders on macOS 15.5).
 mkdir -p -m 700 "$prefix_dir$guest_path/Library/LaunchAgents" 2>/dev/null ||
  echo 'run-riot-client: could not create the LaunchAgents folder' >&2
-# Darling copies its user template with 755 folders. On macOS 15.5 ~/Library and
-# nearly all of its folders are drwx------; Keychains, Cookies, WebKit, Calendars
-# and Developer are drwxr-xr-x. Only Darling's default 755 is tightened, and the
-# Keychains folder an earlier build created as 700 gets the macOS 755.
+# Darling copies its user template with 755 folders. On macOS 15.5 ~/Library, the
+# folders /System/Library/User Template gives a new account (Audio's subfolders too)
+# and the containers made at the first login are drwx------; the folders system
+# services make at the first login are drwxr-xr-x (measured on macOS 15.5).
+# Only Darling's default 755 is tightened, and the Keychains folder an earlier build
+# created as 700 gets the macOS 755. Missing folders are created empty with the
+# macOS mode; Darling's empty Documentation folder, which macOS 15.5 has no longer, goes.
+library_700='Application Scripts
+Application Support
+Assistants
+Audio
+Autosave Information
+Caches
+ColorPickers
+Colors
+Compositions
+Containers
+Daemon Containers
+Favorites
+FontCollections
+Fonts
+Group Containers
+HTTPStorages
+Input Methods
+Internet Plug-Ins
+Keyboard Layouts
+Logs
+PreferencePanes
+Preferences
+Printers
+Saved Application State
+Screen Savers
+Services
+Sounds
+Spelling'
+library_755='Accounts
+Calendars
+CallServices
+Contacts
+Cookies
+CoreFollowUp
+DoNotDisturb
+IdentityServices
+Keychains
+LanguageModeling
+Metadata
+PersonalizationPortrait
+Photos
+Reminders
+Safari
+ScreenRecordings
+Sharing
+Shortcuts
+Suggestions
+Trial
+Weather
+WebKit'
+library_audio='Audio/MIDI Drivers
+Audio/Plug-Ins
+Audio/Plug-Ins/Components
+Audio/Plug-Ins/Digidesign
+Audio/Plug-Ins/VST
+Audio/Sounds
+Audio/Sounds/Alerts
+Audio/Sounds/Banks'
 library="$prefix_dir$guest_path/Library"
 if [ -d "$library" ] && [ ! -L "$library" ]; then
- find "$library" -maxdepth 1 -type d -perm 755 ! -name Keychains ! -name Cookies ! -name WebKit \
-  ! -name Calendars ! -name Developer -exec chmod 700 {} + 2>/dev/null || true
+ find "$library" -maxdepth 0 -perm 755 -exec chmod 700 {} + 2>/dev/null || true
+ for entry in "$library"/*; do
+  [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+  # Developer (Xcode) is 755 on macOS too but is not part of a new account.
+  case "
+$library_755
+Developer
+" in
+   *"
+${entry##*/}
+"*) ;;
+   *) find "$entry" -maxdepth 0 -perm 755 -exec chmod 700 {} + 2>/dev/null || true ;;
+  esac
+ done
  if [ -d "$library/Keychains" ] && [ ! -L "$library/Keychains" ]; then
   find "$library/Keychains" -maxdepth 0 -perm 700 -exec chmod 755 {} + 2>/dev/null || true
  fi
+ rmdir "$library/Documentation" 2>/dev/null || true
+ (
+  IFS='
+'
+  for name in $library_700 $library_audio; do
+   if [ ! -e "$library/$name" ] && [ ! -L "$library/$name" ]; then
+    mkdir -m 700 "$library/$name" 2>/dev/null || true
+   elif [ -d "$library/$name" ] && [ ! -L "$library/$name" ]; then
+    find "$library/$name" -maxdepth 0 -perm 755 -exec chmod 700 {} + 2>/dev/null || true
+   fi
+  done
+  for name in $library_755; do
+   if [ ! -e "$library/$name" ] && [ ! -L "$library/$name" ]; then
+    mkdir -m 755 "$library/$name" 2>/dev/null || true
+   fi
+  done
+ )
 fi
 # Discord Rich Presence: the client's Discord SDK looks for discord-ipc-N in the guest's
 # $XDG_RUNTIME_DIR, else TMPDIR: the account's /var/folders/<bucket>/<name>/T, as on macOS.

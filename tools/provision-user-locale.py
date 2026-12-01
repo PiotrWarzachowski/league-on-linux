@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Give the guest user the language preferences a macOS 15.5 user has.
+"""Give the guest user the global preferences a macOS 15.5 user has.
 
 macOS keeps AppleLanguages and AppleLocale in the global domain
 (~/Library/Preferences/.GlobalPreferences.plist) and applications read them
@@ -9,7 +9,12 @@ into every application's own domain instead. This tool, run on a stopped
 prefix:
 
 - adds the global values from the configured locale when the user has none
-  (existing user choices are kept), and
+  (existing user choices are kept),
+- adds each other key a new macOS 15.5 account's global domain has (from
+  /System/Library/User Template and the first login) that is missing; a value
+  already present is never changed,
+- gives /Library/Preferences/.GlobalPreferences.plist the system language,
+  locale and country Setup Assistant writes, when it has no language, and
 - removes the empty AppleLanguages arrays Darling wrote into application
   domains, deleting a domain file that held nothing else (macOS has no such
   file).
@@ -37,17 +42,65 @@ LOCALE_RE = re.compile(r'^[a-z]{2,3}(_[A-Z]{2})?$')
 # Values a macOS 15 language migration leaves in the global domain (measured on 15.5).
 LANGUAGES_SCHEMA_VERSION = 5400
 USER_PREFERENCES_MODE = 0o600
+# /Library/Preferences/.GlobalPreferences.plist is root's 0644 file on macOS 15.5.
+SYSTEM_PREFERENCES_MODE = 0o644
+# macOS names Chinese languages by script (zh-Hans-CN), not zh-CN.
+CHINESE_SCRIPTS = {'CN': 'Hans', 'SG': 'Hans', 'MY': 'Hans', 'TW': 'Hant', 'HK': 'Hant', 'MO': 'Hant'}
+# Every localization of /System/Library/User Template/*.lproj ships
+# AppleAntiAliasingThreshold 4 and Non_localized adds AppleMiniaturizeOnDoubleClick
+# false; the springing, alert-flash and Force Click keys are the macOS defaults
+# a new account's first login writes (a MacBookPro16,1 has a Force Touch trackpad).
+ACCOUNT_DEFAULTS = {
+    'AppleAntiAliasingThreshold': 4,
+    'AppleMiniaturizeOnDoubleClick': False,
+    'com.apple.springing.enabled': True,
+    'com.apple.springing.delay': 0.5,
+    'com.apple.sound.beep.flash': 0,
+    'com.apple.trackpad.forceClick': True,
+}
+# ar.lproj of the User Template is the right-to-left one among the client's locales.
+RIGHT_TO_LEFT_DEFAULTS = {
+    'AppleTextDirection': True,
+    'NSFont': 'GeezaPro',
+    'NSFixedPitchFont': 'GeezaPro',
+}
+
+
+def check_locale(locale):
+    if not LOCALE_RE.match(locale or ''):
+        raise ValueError('Locale must look like en_GB, got %r' % (locale,))
+
+
+def language_tag(locale):
+    check_locale(locale)
+    language, _, region = locale.partition('_')
+    if language == 'zh' and region in CHINESE_SCRIPTS:
+        return 'zh-%s-%s' % (CHINESE_SCRIPTS[region], region)
+    return locale.replace('_', '-')
 
 
 def global_values(locale):
-    if not LOCALE_RE.match(locale or ''):
-        raise ValueError('Locale must look like en_GB, got %r' % (locale,))
     return {
-        'AppleLanguages': [locale.replace('_', '-')],
+        'AppleLanguages': [language_tag(locale)],
         'AppleLocale': locale,
         'AppleLanguagesSchemaVersion': LANGUAGES_SCHEMA_VERSION,
         'AppleLanguagesDidMigrate': _platform.EMULATED_PRODUCT_VERSION,
     }
+
+
+def account_defaults(locale):
+    check_locale(locale)
+    values = dict(ACCOUNT_DEFAULTS)
+    if locale.split('_')[0] == 'ar':
+        values.update(RIGHT_TO_LEFT_DEFAULTS)
+    return values
+
+
+def system_values(locale):
+    values = {'AppleLanguages': [language_tag(locale)], 'AppleLocale': locale}
+    if '_' in locale:
+        values['Country'] = locale.split('_')[1]
+    return values
 
 
 def read_plist(path):
@@ -62,7 +115,7 @@ def read_plist(path):
 
 
 def plan(prefix, guest_user, locale):
-    """Return [(action, path, data)] with action 'write' or 'delete'."""
+    """Return [(action, path, data)] with action 'write', 'write-system' or 'delete'."""
     preferences = checked_path(prefix, 'Users/%s/Library/Preferences' % guest_user)
     changes = []
     global_path = preferences / '.GlobalPreferences.plist'
@@ -71,8 +124,17 @@ def plan(prefix, guest_user, locale):
     # Keep the user's own language choices; only fill what is missing as a unit.
     if not current.get('AppleLanguages'):
         wanted.update(global_values(locale))
+    for key, value in account_defaults(locale).items():
+        wanted.setdefault(key, value)
     if wanted != current:
         changes.append(('write', global_path, wanted))
+    system_path = checked_path(prefix, 'Library/Preferences/.GlobalPreferences.plist')
+    system = read_plist(system_path) if system_path.is_file() else {}
+    wanted = dict(system)
+    if not system.get('AppleLanguages'):
+        wanted.update(system_values(locale))
+    if wanted != system:
+        changes.append(('write-system', system_path, wanted))
     if preferences.is_dir():
         for path in sorted(preferences.glob('*.plist')):
             if path.name.startswith('.') or path.is_symlink() or not path.is_file():
@@ -94,8 +156,9 @@ def apply(changes):
             path.unlink()
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
+            mode = SYSTEM_PREFERENCES_MODE if action == 'write-system' else USER_PREFERENCES_MODE
             atomic_write(path, plistlib.dumps(data, fmt=plistlib.FMT_BINARY),
-                         create_backup=False, mode=USER_PREFERENCES_MODE)
+                         create_backup=False, mode=mode)
 
 
 def load_config():

@@ -353,7 +353,23 @@ does (measured on the reference Mac, 2026-11-26):
 - `AppleLanguages` and `AppleLocale` live in the global domain
   (`.GlobalPreferences.plist`), filled from the configured locale by
   `tools/provision-user-locale.py`; Darling's Foundation no longer copies them
-  into every application's own preferences.
+  into every application's own preferences. Chinese languages use macOS's
+  script tags (`zh-Hans-CN`, `zh-Hant-TW`).
+- The same tool gives the global domain the other keys a new macOS 15.5
+  account has: `AppleAntiAliasingThreshold` 4 (every `*.lproj` of
+  `/System/Library/User Template`), `AppleMiniaturizeOnDoubleClick` false
+  (`Non_localized`), and the first-login defaults
+  `com.apple.springing.enabled` true, `com.apple.springing.delay` 0.5,
+  `com.apple.sound.beep.flash` 0 and `com.apple.trackpad.forceClick` true.
+  For an Arabic locale it adds the `ar.lproj` template's `AppleTextDirection`,
+  `NSFont` and `NSFixedPitchFont`. Each key is only added when missing, so a
+  value the user set is kept. `/Library/Preferences/.GlobalPreferences.plist`
+  (0644) gets the `AppleLanguages`, `AppleLocale` and `Country` Setup
+  Assistant writes, from the configured locale, when it has no language. Keys
+  a user's own settings write (appearance, units, text substitution, mouse
+  and sound choices) are left out, as on a new account; the
+  `com.apple.HIToolbox` input-source domain is not written yet, because the
+  layout a region's Setup Assistant selects is not measured.
 - The launcher passes the environment launchd gives an application (see
   `RCLOL_FILTER_HOST_ENV` in `docs/SETUP.md`).
 - launchd itself, and every job it starts, has the guest home as `HOME`
@@ -624,15 +640,39 @@ mirrored: `metadata.keychain-db`, the per-device UUID folder of the Data
 Protection keychain, and `/Library/Keychains/System.keychain`, which is listed
 but absent.
 
-### ~/Library folder modes
+### ~/Library folders and modes
 
-On macOS 15.5 `~/Library` and nearly all of its folders (Application Support,
-Caches, Logs, Preferences, LaunchAgents, Fonts and so on) are `drwx------`;
-Keychains, Cookies, WebKit, Calendars and Developer are `drwxr-xr-x`. Darling
-copies its user template with 755 folders, so the launcher changes `~/Library`
-and each of its folders that still has that 755 default to 700, keeps the five
-755 folders, sets a Keychains folder an earlier build created as 700 to 755,
-and leaves any other mode alone.
+The launcher gives `~/Library` the folders and modes of a new macOS 15.5
+account (measured on the reference Mac and its `/System/Library/User Template`):
+
+- `~/Library`, the folders the User Template gives every account
+  (Application Support, Assistants, Audio and its Plug-Ins, MIDI Drivers and
+  Sounds subfolders, Autosave Information, Caches, ColorPickers, Colors,
+  Compositions, Favorites, FontCollections, Fonts, Input Methods, Internet
+  Plug-Ins, Keyboard Layouts, Logs, PreferencePanes, Preferences, Printers,
+  Screen Savers, Services, Sounds, Spelling), LaunchAgents and the containers
+  of the first login (Application Scripts, Containers, Daemon Containers,
+  Group Containers, HTTPStorages, Saved Application State) are `drwx------`.
+- The folders system services make at the first login are `drwxr-xr-x`:
+  Accounts, Calendars, CallServices, Contacts, Cookies, CoreFollowUp,
+  DoNotDisturb, IdentityServices, Keychains, LanguageModeling, Metadata,
+  PersonalizationPortrait, Photos, Reminders, Safari, ScreenRecordings,
+  Sharing, Shortcuts, Suggestions, Trial, Weather and WebKit. Developer
+  (Xcode) is also 755 and kept so, but not created.
+
+Missing folders are created empty with those modes; a file, link or folder
+already at a name is left as it is. Darling copies its user template with 755
+folders, so each one that still has that default becomes 700 unless macOS
+keeps it at 755, a Keychains folder an earlier build created as 700 becomes
+755, and other modes are left alone. Darling's `Documentation` folder, which
+macOS 15.5 no longer has, is removed when it is empty. Folders that need an
+Apple Account or iCloud (Mobile Documents, CloudStorage) or belong to an
+application (Mail, Messages) are not created.
+
+The home folder is 750, as on macOS 15.5. Desktop, Documents, Downloads,
+Movies, Music, Pictures and Public stay Darling's links to the host's folders
+of the same purpose, so their modes are the host's and Public has no
+`Drop Box` (733 on macOS); the launcher does not write into the host home.
 
 ### Riot Client's CheckInstalls LaunchAgent
 

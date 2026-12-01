@@ -12,6 +12,11 @@ _spec.loader.exec_module(locale_tool)
 
 
 class UserLocaleTests(unittest.TestCase):
+    # The User Template's and first login's global keys of a new macOS 15.5 account.
+    ACCOUNT = {'AppleAntiAliasingThreshold': 4, 'AppleMiniaturizeOnDoubleClick': False,
+               'com.apple.springing.enabled': True, 'com.apple.springing.delay': 0.5,
+               'com.apple.sound.beep.flash': 0, 'com.apple.trackpad.forceClick': True}
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.prefix = Path(self.tmp.name).resolve()
@@ -41,7 +46,7 @@ class UserLocaleTests(unittest.TestCase):
         self.assertEqual(self.run_tool('--write'), 0)
         self.assertEqual(self.get('.GlobalPreferences.plist'), {
             'AppleMiniaturizeOnDoubleClick': False, 'AppleLanguages': ['en-GB'], 'AppleLocale': 'en_GB',
-            'AppleLanguagesSchemaVersion': 5400, 'AppleLanguagesDidMigrate': '15.5'})
+            'AppleLanguagesSchemaVersion': 5400, 'AppleLanguagesDidMigrate': '15.5', **self.ACCOUNT})
         self.assertFalse((self.prefs / 'com.riotgames.LeagueofLegends.GameClient.plist').exists())
         self.assertEqual(self.get('com.riotgames.RiotGames.RiotClient.plist'), {'AppleTextDirection': True})
         # A real per-application language choice is the user's, not a Darling artifact.
@@ -50,9 +55,37 @@ class UserLocaleTests(unittest.TestCase):
         self.assertEqual(self.run_tool('--check'), 0)
 
     def test_existing_user_languages_are_kept(self):
-        self.put('.GlobalPreferences.plist', {'AppleLanguages': ['pl-PL'], 'AppleLocale': 'pl_PL'})
+        self.put('.GlobalPreferences.plist', {'AppleLanguages': ['pl-PL'], 'AppleLocale': 'pl_PL',
+                                              'AppleMiniaturizeOnDoubleClick': True,
+                                              'com.apple.springing.delay': 1.0})
         self.assertEqual(self.run_tool('--write'), 0)
-        self.assertEqual(self.get('.GlobalPreferences.plist'), {'AppleLanguages': ['pl-PL'], 'AppleLocale': 'pl_PL'})
+        # Missing account keys are added; every value the user set stays.
+        self.assertEqual(self.get('.GlobalPreferences.plist'), {
+            **self.ACCOUNT, 'AppleLanguages': ['pl-PL'], 'AppleLocale': 'pl_PL',
+            'AppleMiniaturizeOnDoubleClick': True, 'com.apple.springing.delay': 1.0})
+        self.assertEqual(self.run_tool('--check'), 0)
+
+    def test_system_global_domain_gets_language_locale_and_country(self):
+        self.assertEqual(self.run_tool('--write'), 0)
+        system = self.prefix / 'Library/Preferences/.GlobalPreferences.plist'
+        self.assertEqual(plistlib.loads(system.read_bytes()),
+                         {'AppleLanguages': ['en-GB'], 'AppleLocale': 'en_GB', 'Country': 'GB'})
+        # Root's world-readable file on macOS 15.5.
+        self.assertEqual(system.stat().st_mode & 0o777, 0o644)
+        system.write_bytes(plistlib.dumps({'AppleLanguages': ['de'], 'Other': True}))
+        self.assertEqual(self.run_tool('--write'), 0)
+        self.assertEqual(plistlib.loads(system.read_bytes()), {'AppleLanguages': ['de'], 'Other': True})
+
+    def test_language_tags_follow_macos(self):
+        self.assertEqual(locale_tool.language_tag('zh_CN'), 'zh-Hans-CN')
+        self.assertEqual(locale_tool.language_tag('zh_MY'), 'zh-Hans-MY')
+        self.assertEqual(locale_tool.language_tag('zh_TW'), 'zh-Hant-TW')
+        self.assertEqual(locale_tool.language_tag('pt_BR'), 'pt-BR')
+
+    def test_right_to_left_locale_gets_the_template_text_direction(self):
+        self.assertEqual(locale_tool.account_defaults('ar_AE'), {
+            **self.ACCOUNT, 'AppleTextDirection': True, 'NSFont': 'GeezaPro', 'NSFixedPitchFont': 'GeezaPro'})
+        self.assertEqual(locale_tool.account_defaults('en_US'), self.ACCOUNT)
 
     def test_preview_changes_nothing_and_running_prefix_is_refused(self):
         self.put('com.riotgames.LeagueofLegends.GameClient.plist', {'AppleLanguages': []})

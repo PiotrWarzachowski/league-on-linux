@@ -155,15 +155,43 @@ with open({str(log)!r}, "a") as output:
         # ~/Library and its folders get the macOS modes: Darling's 755 template folders
         # become 700, the folders macOS keeps at 755 stay, and other modes are left alone.
         library = prefix / "Users/offline-check/Library"
-        for name, mode in (("Preferences", 0o755), ("Cookies", 0o755), ("Keychains", 0o700), ("Custom", 0o750)):
+        for name, mode in (("Preferences", 0o755), ("Cookies", 0o755), ("Keychains", 0o700), ("Custom", 0o750),
+                           ("Audio", 0o755), ("Audio/Plug-Ins", 0o755), ("Audio/Plug-Ins/Vendor", 0o755),
+                           ("Documentation", 0o755), ("Third Party", 0o755), ("Weather", 0o750)):
             (library / name).mkdir(exist_ok=True)
             (library / name).chmod(mode)
+        # A folder a user filled, or replaced with a link or file, is never touched.
+        for name in ("Reminders", "Safari"):
+            if (library / name).is_dir():
+                (library / name).rmdir()
+        (library / "Reminders").write_text("")
+        (library / "Safari").symlink_to("Custom")
         library.chmod(0o755)
-        subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
+        subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True, umask=0o077)
         for name, mode in (("", 0o700), ("Preferences", 0o700), ("Cookies", 0o755), ("Keychains", 0o755),
-                           ("Custom", 0o750), ("LaunchAgents", 0o700)):
+                           ("Custom", 0o750), ("LaunchAgents", 0o700), ("Third Party", 0o700),
+                           # The User Template's folders and first-login containers are 700 on macOS 15.5,
+                           ("Audio", 0o700), ("Audio/Plug-Ins", 0o700), ("Audio/Sounds/Banks", 0o700),
+                           ("FontCollections", 0o700), ("Containers", 0o700), ("Group Containers", 0o700),
+                           ("Application Scripts", 0o700),
+                           # those system services make at the first login 755, whatever the umask.
+                           ("Accounts", 0o755), ("IdentityServices", 0o755), ("Metadata", 0o755),
+                           ("WebKit", 0o755), ("Weather", 0o750)):
             actual = (library / name).stat().st_mode & 0o777
             assert actual == mode, f"~/Library/{name} mode is {actual:o}, not {mode:o}"
+        assert (library / "Audio/Plug-Ins/Vendor").stat().st_mode & 0o777 == 0o755, \
+            "a folder below the template's Audio folders changed mode"
+        assert not (library / "Documentation").exists(), "Darling's empty Documentation folder kept"
+        assert (library / "Reminders").is_file() and (library / "Safari").is_symlink(), \
+            "an existing Library entry was replaced"
+        assert not (library / "Mobile Documents").exists(), "iCloud-only folder created"
+        (library / "Reminders").unlink()
+        (library / "Safari").unlink()
+        (library / "Documentation").mkdir()
+        (library / "Documentation/note").write_text("")
+        subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
+        assert (library / "Documentation/note").is_file(), "a Documentation folder with files was removed"
+        assert (library / "Reminders").is_dir() and (library / "Safari").is_dir(), "missing folders not created"
         # Without XDG_RUNTIME_DIR the guest searches its TMPDIR, the account's
         # /var/folders/<bucket>/<name>/T as on macOS (700, like dirhelper makes it).
         guest_tmp = prefix / "private/var/folders/zz/zyxvpxvq6csfxvn_n00001ym0000gn/T"
