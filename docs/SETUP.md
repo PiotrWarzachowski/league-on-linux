@@ -289,10 +289,15 @@ Host TLS trust and key-log paths (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFIL
 `NIX_SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) are removed
 too, so the guest uses the macOS trust store; proxy variables (`http_proxy` and the like) stay.
 `SHELL` becomes `/bin/zsh`, `PATH` becomes `/usr/bin:/bin:/usr/sbin:/sbin`, and launchd's
-`COMMAND_MODE=unix2003`, `XPC_FLAGS=0x0`, `XPC_SERVICE_NAME=0` and
-`__CF_USER_TEXT_ENCODING=0x<uid>:0x0:0x0` are added, with
-`__CFBundleIdentifier=com.riotgames.RiotGames.RiotClient` as LaunchServices sets it for the
-launched client (measured on macOS 15.5). Before 2026-11 this was opt-in; set
+`COMMAND_MODE=unix2003` and `__CF_USER_TEXT_ENCODING=0x<uid>:0x0:0x0` are added. The client
+then gets what launchd gives an application opened from Finder or the Dock (measured on
+macOS 15.5): `__CFBundleIdentifier=com.riotgames.RiotGames.RiotClient`, `XPC_FLAGS=1`,
+`XPC_SERVICE_NAME=application.com.riotgames.RiotGames.RiotClient.<n>.<m>` and a new
+`LaunchInstanceID` UUID at each launch; other commands keep the login's `XPC_FLAGS=0x0` and
+`XPC_SERVICE_NAME=0`. The launcher starts the client with `darling exec`, not through
+`bash --login -c`, so `PATH` stays launchd's and no `SHLVL`, `PWD` or `_` is added; the
+container's shell service also no longer passes on the environment of whichever command
+started the container. Before 2026-11 this was opt-in; set
 `RCLOL_FILTER_HOST_ENV=0` to pass the host environment through unchanged. Darling's own
 `RCLOL_*` and `DARLING_*` settings stay, since its runtime reads them in the guest. Variables that Darling or the host graphics and audio libraries read
 are always kept: `DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR` and the XDG base directories,

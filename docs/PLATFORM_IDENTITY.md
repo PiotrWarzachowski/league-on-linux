@@ -370,8 +370,22 @@ does (measured on the reference Mac, 2026-11-26):
   and sound choices) are left out, as on a new account; the
   `com.apple.HIToolbox` input-source domain is not written yet, because the
   layout a region's Setup Assistant selects is not measured.
-- The launcher passes the environment launchd gives an application (see
-  `RCLOL_FILTER_HOST_ENV` in `docs/SETUP.md`).
+- The client starts with the environment launchd gives an application opened
+  from Finder on macOS 15.5: `__CFBundleIdentifier`, `XPC_FLAGS=1`,
+  `XPC_SERVICE_NAME=application.<bundle id>.<n>.<m>`, a new `LaunchInstanceID`
+  at each launch, `COMMAND_MODE=unix2003`, `__CF_USER_TEXT_ENCODING`, `HOME`,
+  `USER`, `LOGNAME`, `SHELL=/bin/zsh`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and
+  `TMPDIR` (the account's `T` folder). The launcher uses `darling exec`, not
+  `darling <program>`, which ran `bash --login -c` and so replaced `PATH` with
+  path_helper's and added `SHLVL`, `PWD` and `_`. shellspawn starts each
+  session from a clean environment and keeps only Darling's `RCLOL_*`,
+  `DARLING_*` and `DSERVER_*` settings; a session used to also get the host
+  environment of whichever command started the container. A Mac has
+  `SSH_AUTH_SOCK` (launchd's on-demand ssh-agent socket) and
+  `SECURITYSESSIONID`; the guest has neither, because Darling's launchd loads
+  no per-user agent and reports audit session 0. The variables host graphics
+  and audio libraries need are still passed (see `RCLOL_FILTER_HOST_ENV` in
+  `docs/SETUP.md`).
 - launchd itself, and every job it starts, has the guest home as `HOME`
   (`/Users/<login>`, not the host's `/home/<user>`), `PATH`
   `/usr/bin:/bin:/usr/sbin:/sbin` and `SHELL` `/bin/zsh`.
@@ -818,6 +832,11 @@ launcher links the Discord sockets into its `T` folder when the host has no
 `XDG_RUNTIME_DIR`. Chromium still uses `/private/tmp` through
 `MAC_CHROMIUM_TMPDIR` (see TROUBLESHOOTING.md) until the client has been
 checked with the new folder.
+
+`/var/folders` and its bucket folder show as the user's (`staff`), not
+`root:wheel` as on macOS, because `darling` creates them in the prefix as the
+host user, and the account folder's name is the same in every prefix: the
+guest has no per-prefix account UUID for macOS to derive it from.
 
 ## /var
 

@@ -135,9 +135,11 @@ with open({str(log)!r}, "a") as output:
             "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "DARLING_XSHM_LIBRARY"
         )), "Darling runtime overrides lost"
         assert "--launch-product=league_of_legends" in launch["args"], "product launch lost"
-        # Started where macOS runs it, without --app-root.
-        assert launch["args"][0] == str(shared_client / "Contents/MacOS/RiotClientServices"), \
-            f"client not started from /Users/Shared: {launch['args'][0]}"
+        # Started where macOS runs it, without --app-root, and directly (`darling exec`), not
+        # through `bash --login -c`.
+        assert launch["args"][0] == "exec", f"client not started with darling exec: {launch['args'][0]}"
+        assert launch["args"][1] == str(shared_client / "Contents/MacOS/RiotClientServices"), \
+            f"client not started from /Users/Shared: {launch['args'][1]}"
         assert not any(arg.startswith("--app-root=") for arg in launch["args"]), "--app-root passed"
         assert not os.path.lexists(prefix / "Applications/Riot Client.app"), "legacy /Applications link kept"
         assert "--log-dir=/Users/offline-check/Library/Logs/Riot Games/Riot Client" in launch["args"], "absolute log directory lost"
@@ -219,7 +221,7 @@ with open({str(log)!r}, "a") as output:
         env["DISABLE_MANGOHUD"] = "0"  # Inherited settings cannot override launcher policy.
         subprocess.run(["sh", str(launcher)], env=env, check=True, capture_output=True, text=True)
         install = json.loads(log.read_text().splitlines()[-1])
-        assert install["args"][0] == env["RIOT_LAUNCHER_HOST"]
+        assert install["args"][:2] == ["exec", env["RIOT_LAUNCHER_HOST"]]
         assert "--skip-to-install" in install["args"]
         assert not any(arg.startswith("--app-root=") for arg in install["args"])
         assert install["flags"]["DYLD_INSERT_LIBRARIES"] is None

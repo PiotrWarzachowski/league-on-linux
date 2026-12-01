@@ -667,6 +667,10 @@ else
 fi
 # exec-guest.py closes host file descriptors above stderr before starting the guest. A shell
 # loop cannot: dash only accepts single-digit descriptors in redirections.
+# --app gives the client launchd's application environment (__CFBundleIdentifier, the
+# application.<bundle id> job and a LaunchInstanceID). `darling exec` starts it directly:
+# `darling <program>` runs it through `bash --login -c`, whose profile replaced PATH with
+# path_helper's and added SHLVL, PWD and `_`, which an app opened from Finder does not have.
 # Keep the launcher as a supervisor: on Ctrl+C/terminal close it stops the
 # guest session instead of orphaning launchd/mldr and the client tree. It also
 # shuts the runtime down after the loader exits, unless another session already
@@ -692,9 +696,9 @@ fi
 exec python3 "$runner_dir/session-supervisor.py" --prefix "$prefix" \
   --darling "${darling_bin:-darling}" --runtime-at-start "$runtime_at_start" \
   --guest-log "$prefix_dir$guest_path/Library/Logs/Riot Games/Riot Client" -- \
-  python3 "$runner_dir/exec-guest.py" env -u ELECTRON_RUN_AS_NODE -u DYLD_INSERT_LIBRARIES \
+  python3 "$runner_dir/exec-guest.py" --app com.riotgames.RiotGames.RiotClient \
+  env -u ELECTRON_RUN_AS_NODE -u DYLD_INSERT_LIBRARIES \
   -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH EGL_PLATFORM=x11 \
-  __CFBundleIdentifier=com.riotgames.RiotGames.RiotClient \
   MAC_CHROMIUM_TMPDIR="${MAC_CHROMIUM_TMPDIR:-/private/tmp}" \
   LANG="${RCLOL_GUEST_LOCALE:-en_US.UTF-8}" LC_ALL="${RCLOL_GUEST_LOCALE:-en_US.UTF-8}" \
   mesa_glthread="${RCLOL_MESA_GLTHREAD-${mesa_glthread-false}}" \
@@ -706,6 +710,6 @@ exec python3 "$runner_dir/session-supervisor.py" --prefix "$prefix" \
   ${wayland_socket:+RCLOL_WAYLAND_SCOPE="$wayland_scope"} \
   ${wayland_socket:+DARLING_WAYLAND_LIBRARY="$wayland_library"} \
   ${wayland_token:+RCLOL_WAYLAND_ACTIVATION_TOKEN="$wayland_token"} \
-  "$darling_bin" "$A" --region="${RCLOL_REGION:-@REGION@}" --locale="${RCLOL_LOCALE:-@LOCALE@}" \
+  "$darling_bin" exec "$A" --region="${RCLOL_REGION:-@REGION@}" --locale="${RCLOL_LOCALE:-@LOCALE@}" \
     "$@" \
     --log-dir="$guest_path/Library/Logs/Riot Games/Riot Client"

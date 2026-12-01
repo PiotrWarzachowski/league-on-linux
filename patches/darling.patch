@@ -9455,7 +9455,7 @@ index 6fa2d088c..655554284 100644
  int sandbox_issue_fs_extension(const char *path, uint64_t flags, char **ext_token);
  int sandbox_issue_fs_rw_extension(const char *path, char **ext_token);
 diff --git a/src/shellspawn/shellspawn.c b/src/shellspawn/shellspawn.c
-index f5ba615b..23182ec9 100644
+index f5ba615b..ab3d5240 100644
 --- a/src/shellspawn/shellspawn.c
 +++ b/src/shellspawn/shellspawn.c
 @@ -33,10 +33,14 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -9474,7 +9474,7 @@ index f5ba615b..23182ec9 100644
  
  int g_serverSocket = -1;
  struct sigaction sigchld_oldaction;
-@@ -48,8 +52,63 @@ void setupSigchild(void);
+@@ -48,8 +52,128 @@ void setupSigchild(void);
  void restoreSigchild(void);
  void reapAll(void);
  
@@ -9494,6 +9494,71 @@ index f5ba615b..23182ec9 100644
 +	n = confstr(_CS_DARWIN_USER_TEMP_DIR, path, sizeof(path));
 +	if (n > 0 && n < sizeof(path))
 +		setenv("TMPDIR", path, 1);
++}
++
++// darling-lol: every session starts from the environment launchd gives a
++// login, not from shellspawn's own. shellspawn inherits, through launchd and
++// darlingserver, the host environment of whichever command started the
++// container (a terminal's `darling shell`, an install script), so a program the
++// launcher started later saw that session's desktop, SSH, terminal and TMPDIR
++// variables next to the ones its own `darling` command sent. Only Darling's
++// runtime configuration (RCLOL_*, DARLING_*, DSERVER_*) is kept, so a later
++// `darling shell` keeps the profile the runtime was started with; the client
++// then sends its environment with SHELLSPAWN_SETENV.
++static bool keepInheritedVariable(const char* entry)
++{
++	static const char* const prefixes[] = { "RCLOL_", "DARLING_", "DSERVER_" };
++
++	for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
++	{
++		if (strncmp(entry, prefixes[i], strlen(prefixes[i])) == 0)
++			return true;
++	}
++	return false;
++}
++
++static void resetSessionEnvironment(void)
++{
++	extern char** environ;
++	char name[1024];
++	size_t i = 0;
++
++	while (environ[i] != NULL)
++	{
++		const char* entry = environ[i];
++		const char* equal = strchr(entry, '=');
++		size_t len = equal ? (size_t) (equal - entry) : strlen(entry);
++
++		if (keepInheritedVariable(entry) || len == 0 || len >= sizeof(name))
++		{
++			i++;
++			continue;
++		}
++		memcpy(name, entry, len);
++		name[len] = '\0';
++		unsetenv(name);
++		// unsetenv moved the later entries down; an entry it could not
++		// remove (a name without "=") is skipped.
++		if (environ[i] == entry)
++			i++;
++	}
++}
++
++// What login gives a session that its client did not send: the account's
++// name, home and shell (getpwuid after setuid) and launchd's PATH.
++static void setupSessionAccount(void)
++{
++	struct passwd* pw = getpwuid(getuid());
++
++	setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 0);
++	if (!pw)
++		return;
++	setenv("USER", pw->pw_name, 0);
++	setenv("LOGNAME", pw->pw_name, 0);
++	if (pw->pw_dir && pw->pw_dir[0])
++		setenv("HOME", pw->pw_dir, 0);
++	if (pw->pw_shell && pw->pw_shell[0])
++		setenv("SHELL", pw->pw_shell, 0);
 +}
 +
 +static void setupSessionGroups(uid_t uid, gid_t gid)
@@ -9538,7 +9603,7 @@ index f5ba615b..23182ec9 100644
  	// shellspawn (daemon) --fork()--> shellspawn (child) --fork()--> exec /bin/bash
  	// in order to read the exit status of the shell process,
  	// we have to allow it to become a zombie, therefore we need to
-@@ -125,7 +184,7 @@ void spawnShell(int fd)
+@@ -125,7 +249,7 @@ void spawnShell(int fd)
  {
  	pid_t shell_pid = -1;
  	int shellfd[3] = { -1, -1, -1 };
@@ -9547,10 +9612,12 @@ index f5ba615b..23182ec9 100644
  	int rv;
  	struct pollfd pfd[2];
  	char** argv = NULL;
-@@ -143,6 +202,14 @@ void spawnShell(int fd)
+@@ -143,6 +267,16 @@ void spawnShell(int fd)
  
  	char* alloc_exec = NULL;
  
++	resetSessionEnvironment();
++
 +	// Keep the control socket out of the stdio slots before receiving streams.
 +	if (fd <= STDERR_FILENO) {
 +		int moved = fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -9562,7 +9629,7 @@ index f5ba615b..23182ec9 100644
  	// Read commands from client
  	while (read_cmds)
  	{
-@@ -241,6 +308,8 @@ void spawnShell(int fd)
+@@ -241,6 +375,8 @@ void spawnShell(int fd)
  					break;
  				}
  
@@ -9571,10 +9638,11 @@ index f5ba615b..23182ec9 100644
  				setuid(ids[0]);
  				setgid(ids[1]);
  				free(param);
-@@ -258,29 +327,26 @@ void spawnShell(int fd)
+@@ -258,29 +394,27 @@ void spawnShell(int fd)
  		}
  	}
  
++	setupSessionAccount();
 +	setupSessionTempDir();
 +
  	// Add terminating NULL
@@ -9608,7 +9676,7 @@ index f5ba615b..23182ec9 100644
  		close(fd);
  
  		fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-@@ -296,6 +362,7 @@ void spawnShell(int fd)
+@@ -296,6 +430,7 @@ void spawnShell(int fd)
  		exit(EXIT_FAILURE);
  	}
  
@@ -9616,7 +9684,7 @@ index f5ba615b..23182ec9 100644
  	if (alloc_exec)
  	{
  		free(alloc_exec);
-@@ -304,12 +371,14 @@ void spawnShell(int fd)
+@@ -304,12 +439,14 @@ void spawnShell(int fd)
  
  	// Check that exec succeeded
  	close(pipefd[1]); // close the write end
@@ -9631,7 +9699,7 @@ index f5ba615b..23182ec9 100644
  
  	// Now we start passing signals
  	// and check for child process exit
-@@ -372,7 +441,7 @@ void spawnShell(int fd)
+@@ -372,7 +509,7 @@ void spawnShell(int fd)
  
  					if (darwin_signal != 0)
  					{
@@ -9640,7 +9708,7 @@ index f5ba615b..23182ec9 100644
  						if (fg_pid != -1)
  						{
  							if (DBG) printf("fg_pid = %d\n", fg_pid);
-@@ -394,11 +463,7 @@ void spawnShell(int fd)
+@@ -394,11 +531,7 @@ void spawnShell(int fd)
  	kill(shell_pid, SIGKILL);
  
  	// Close shell fds
@@ -9653,7 +9721,7 @@ index f5ba615b..23182ec9 100644
  
  	// Reap the child
  	int wstatus;
-@@ -415,13 +480,11 @@ void spawnShell(int fd)
+@@ -415,13 +548,11 @@ void spawnShell(int fd)
  	reapAll();
  	return;
  err:
@@ -16955,7 +17023,7 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..f7744b90 100644
+index a3f27fbf..8d1afdaf 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
 @@ -36,6 +36,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -17023,16 +17091,27 @@ index a3f27fbf..f7744b90 100644
  #if USE_LINUX_4_11_HACK
  	joinNamespace(pidInit, CLONE_NEWNS, "mnt");
  #endif
-@@ -596,7 +623,7 @@ void setupShellspawnEnv(int sockfd)
- 		"/usr/sbin:"
- 		"/sbin:"
- 		"/usr/local/bin");
+@@ -590,13 +617,12 @@ void setupShellspawnEnv(int sockfd)
+ 	char buffer2[4096];
+ 
+ 	// Push environment variables
+-	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV, 
+-		"PATH=/usr/bin:"
+-		"/bin:"
+-		"/usr/sbin:"
+-		"/sbin:"
+-		"/usr/local/bin");
 -	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV, "TMPDIR=/private/tmp");
++	// darling-lol: launchd's PATH, which an application opened from Finder has
++	// on macOS 15.5. A login shell still adds /usr/local/bin and /etc/paths.d
++	// through path_helper.
++	pushShellspawnCommand(sockfd, SHELLSPAWN_SETENV,
++		"PATH=/usr/bin:/bin:/usr/sbin:/sbin");
 +	// shellspawn sets TMPDIR to the account's /var/folders temporary folder.
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -645,7 +672,7 @@ void setupWorkingDir(int sockfd)
+@@ -645,7 +671,7 @@ void setupWorkingDir(int sockfd)
  
  void setupIDs(int sockfd)
  {
@@ -17041,7 +17120,7 @@ index a3f27fbf..f7744b90 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +965,79 @@ void createDir(const char* path)
+@@ -938,6 +964,79 @@ void createDir(const char* path)
  	}
  }
  
@@ -17121,7 +17200,7 @@ index a3f27fbf..f7744b90 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1077,676 @@ int checkPrefixDir()
+@@ -977,12 +1076,676 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -17800,7 +17879,7 @@ index a3f27fbf..f7744b90 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -995,10 +1759,8 @@ void setupPrefix()
+@@ -995,10 +1758,8 @@ void setupPrefix()
  		"/private/var/log",
  		"/private/var/db",
  		"/private/etc",
@@ -17813,7 +17892,7 @@ index a3f27fbf..f7744b90 100644
  	};
  
  	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
-@@ -1018,68 +1780,10 @@ void setupPrefix()
+@@ -1018,68 +1779,10 @@ void setupPrefix()
  		createDir(path);
  	}
  

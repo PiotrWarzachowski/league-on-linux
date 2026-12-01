@@ -60,7 +60,7 @@ class HostEnvFixture(unittest.TestCase):
 class WaylandGameWindow(HostEnvFixture):
     """RCLOL_WAYLAND plumbing: the launcher's own block, then its guest `env` assignments."""
     BLOCK = launcher_text('wayland_socket_path() {', '# The client saves its locale')
-    ASSIGNMENTS = launcher_text('  XMODIFIERS=', '  "$darling_bin" "$A"')
+    ASSIGNMENTS = launcher_text('  XMODIFIERS=', '  "$darling_bin" exec "$A"')
     GUEST_PATH = '/.darling/guest'
     SEEN = 'printf "%s\\n" "${RCLOL_WAYLAND_SOCKET-unset}" "${DARLING_WAYLAND_LIBRARY-unset}" ' \
            '"${RCLOL_WAYLAND_ACTIVATION_TOKEN-unset}" "${RCLOL_WAYLAND_SCOPE-unset}"'

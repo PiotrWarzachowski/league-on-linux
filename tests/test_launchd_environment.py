@@ -1,4 +1,4 @@
-"""`launchctl getenv` no longer crashes launchd.
+"""launchd's environment: `launchctl getenv` no longer crashes launchd, and sessions start clean.
 
 launchctl getenv/export asks launchd for its environment
 (VPROC_GSK_ENVIRONMENT), and jobmgr_export_env_from_other_jobs split each
@@ -94,6 +94,73 @@ class LaunchdInheritedEnvironmentTests(unittest.TestCase):
         self.assertIn('chmod(buf, 01777);', self.home)
         self.assertIn('mkdir(buf, 0750) != 0', self.home)
         self.assertIn('(homeStat.st_mode & 07777) == 0755', self.home)
+
+
+@unittest.skipUnless(shutil.which('cc') and shutil.which('patch'), 'C compiler and patch required')
+class ShellspawnSessionEnvironmentTests(unittest.TestCase):
+    """shellspawn starts each session from a login's environment, not its own.
+
+    shellspawn inherits, through launchd and darlingserver, the host environment of the
+    command that started the container. A client the launcher started later saw that
+    terminal's desktop, SSH and TMPDIR variables beside the ones its `darling` sent."""
+    patched = compat.CompatibilityChecks.patched
+    run_c = compat.CompatibilityChecks.run_c
+
+    def setUp(self):
+        self.source = self.patched('darling', 'src/shellspawn/shellspawn.c')
+
+    def test_inherited_host_variables_are_dropped(self):
+        functions = ''.join(function(self.source, name) for name in
+                            ('keepInheritedVariable', 'resetSessionEnvironment', 'setupSessionAccount'))
+        self.run_c(r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pwd.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+''' + functions + r'''
+extern char** environ;
+int main(void) {
+	static char* env[] = { "SSH_AUTH_SOCK=/run/user/1000/ssh", "RCLOL_PLATFORM_PROFILE=compat",
+		"TMPDIR=/tmp", "DISPLAY=:0", "PWD=/home/u", "DARLING_SIP_ENFORCE=1", "DSERVER_X=1",
+		"PATH=/home/u/bin", "USER=hostuser", "SHELL=/bin/fish", "NOEQUALS", NULL };
+	environ = env;
+	resetSessionEnvironment();
+	assert(strcmp(getenv("RCLOL_PLATFORM_PROFILE"), "compat") == 0);
+	assert(getenv("DARLING_SIP_ENFORCE") && getenv("DSERVER_X"));
+	const char* gone[] = { "SSH_AUTH_SOCK", "TMPDIR", "DISPLAY", "PWD", "PATH", "USER", "SHELL" };
+	for (size_t i = 0; i < sizeof(gone) / sizeof(gone[0]); i++)
+		assert(getenv(gone[i]) == NULL);
+	/* What the client sends wins; login fills in the rest. */
+	setenv("DISPLAY", ":1", 1);
+	setenv("USER", "sent", 1);
+	setupSessionAccount();
+	struct passwd* pw = getpwuid(getuid());
+	assert(strcmp(getenv("DISPLAY"), ":1") == 0);
+	assert(strcmp(getenv("USER"), "sent") == 0);
+	assert(strcmp(getenv("PATH"), "/usr/bin:/bin:/usr/sbin:/sbin") == 0);
+	if (pw) {
+		assert(strcmp(getenv("LOGNAME"), pw->pw_name) == 0);
+		assert(strcmp(getenv("SHELL"), pw->pw_shell) == 0);
+	}
+	return 0;
+}
+''')
+
+    def test_reset_runs_before_the_client_environment_and_account_after_setuid(self):
+        spawn = compat.function(self.source, 'spawnShell')
+        self.assertLess(spawn.index('resetSessionEnvironment();'), spawn.index('while (read_cmds)'))
+        self.assertLess(spawn.index('setuid(ids[0]);'), spawn.index('setupSessionAccount();'))
+        self.assertLess(spawn.index('setupSessionAccount();'), spawn.index('setupSessionTempDir();'))
+        self.assertLess(spawn.index('setupSessionTempDir();'), spawn.index('execv('))
+
+    def test_darling_sends_launchd_path(self):
+        env = function(self.patched('darling', 'src/startup/darling.c'), 'setupShellspawnEnv')
+        self.assertIn('"PATH=/usr/bin:/bin:/usr/sbin:/sbin");', env)
+        self.assertNotIn('"/usr/local/bin"', env)
+        self.assertEqual(env.count('"PATH='), 1)
 
 
 if __name__ == '__main__':

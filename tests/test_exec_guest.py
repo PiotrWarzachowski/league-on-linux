@@ -149,9 +149,49 @@ class ExecTests(unittest.TestCase):
         self.assertNotIn('RCLOL_FILTER_HOST_ENV', child['env'])
         self.assertNotIn('RCLOL_KEEP_HOST_ENV', child['env'])
 
-    def test_launcher_names_the_client_bundle_like_launchservices(self):
+    def run_app(self, environ, bundle_id='com.example.App'):
+        result = subprocess.run([sys.executable, str(HELPER), '--app', bundle_id, sys.executable, '-c', self.DUMP],
+                                env=environ, capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)['env']
+
+    def test_app_gets_the_launchservices_job_environment(self):
+        env = self.run_app({**REQUIRED, **SESSION})
+        self.assertFalse(set(SESSION) & set(env))
+        self.assertEqual(env['__CFBundleIdentifier'], 'com.example.App')
+        self.assertEqual(env['XPC_FLAGS'], '1')
+        self.assertRegex(env['XPC_SERVICE_NAME'], r'^application\.com\.example\.App\.[1-9][0-9]{8}\.[1-9][0-9]{8}$')
+        first, second = map(int, env['XPC_SERVICE_NAME'].rsplit('.', 2)[1:])
+        self.assertTrue(0 < second - first < 16)
+        self.assertRegex(env['LaunchInstanceID'], r'^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$')
+        self.assertEqual(env['COMMAND_MODE'], 'unix2003')
+        self.assertEqual(env['PATH'], '/usr/bin:/bin:/usr/sbin:/sbin')
+        # A new instance at every launch, as LaunchServices gives one.
+        again = self.run_app({**REQUIRED})
+        self.assertNotEqual(again['LaunchInstanceID'], env['LaunchInstanceID'])
+        # No agent socket, security session or LSEnvironment value is made up.
+        for name in ('SSH_AUTH_SOCK', 'SECURITYSESSIONID', 'MallocNanoZone'):
+            self.assertNotIn(name, env)
+
+    def test_app_without_the_filter_only_names_the_bundle(self):
+        env = self.run_app({**REQUIRED, **SESSION, 'RCLOL_FILTER_HOST_ENV': '0'})
+        self.assertEqual(env['__CFBundleIdentifier'], 'com.example.App')
+        self.assertEqual(env['SSH_AUTH_SOCK'], SESSION['SSH_AUTH_SOCK'])
+        for name in ('XPC_SERVICE_NAME', 'XPC_FLAGS', 'LaunchInstanceID'):
+            self.assertNotIn(name, env)
+
+    def test_app_option_needs_a_bundle_and_a_command(self):
+        for arguments in (['--app', '', 'true'], ['--app', 'com.example.App'], []):
+            result = subprocess.run([sys.executable, str(HELPER), *arguments],
+                                    env={**REQUIRED}, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, arguments)
+            self.assertIn('usage:', result.stderr)
+
+    def test_launcher_starts_the_client_like_launchservices(self):
         launcher = (ROOT / 'tools/run-riot-client.sh').read_text()
-        self.assertIn('__CFBundleIdentifier=com.riotgames.RiotGames.RiotClient \\\n', launcher)
+        self.assertIn('"$runner_dir/exec-guest.py" --app com.riotgames.RiotGames.RiotClient \\\n', launcher)
+        self.assertNotIn('__CFBundleIdentifier=', launcher)
+        # Straight to the program: not through `bash --login -c` and its profile.
+        self.assertIn('  "$darling_bin" exec "$A" --region=', launcher)
 
 
 if __name__ == '__main__':

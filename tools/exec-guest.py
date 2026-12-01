@@ -5,9 +5,15 @@ It also gives the guest the session environment a macOS app starts with: host de
 container and shell variables are dropped (see host_session_variable) and launchd's COMMAND_MODE,
 XPC_FLAGS, XPC_SERVICE_NAME and __CF_USER_TEXT_ENCODING are added. RCLOL_FILTER_HOST_ENV=0 turns
 this off; RCLOL_KEEP_HOST_ENV lists names to keep anyway, separated by spaces or commas.
+
+`--app BUNDLE_ID` before the command starts it the way launchd starts an application that Finder,
+the Dock or LaunchServices opened: __CFBundleIdentifier names the bundle, the job is
+application.<bundle id>.<n>.<n> with XPC_FLAGS 1, and LaunchInstanceID is a new UUID per launch.
 """
 import os
+import random
 import sys
+import uuid
 
 # Desktop-session, service-manager, terminal and packaging metadata that nothing in the guest reads.
 # Everything Darling and the host libraries it loads need is kept: DISPLAY, XAUTHORITY, XCURSOR_*,
@@ -47,10 +53,15 @@ SESSION_NAMES = {
     'SSL_CERT_FILE', 'SSL_CERT_DIR', 'SSLKEYLOGFILE', 'NIX_SSL_CERT_FILE', 'CURL_CA_BUNDLE',
     'REQUESTS_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS',
 }
-# What launchd gives every GUI application on macOS 15.5 (measured: COMMAND_MODE=unix2003,
-# XPC_FLAGS=0x0, XPC_SERVICE_NAME=0, __CF_USER_TEXT_ENCODING=0x<uid>:0x0:0x0).
+# What launchd gives every process of a macOS 15.5 login (measured: COMMAND_MODE=unix2003,
+# XPC_FLAGS=0x0, XPC_SERVICE_NAME=0, __CF_USER_TEXT_ENCODING=0x<uid>:0x0:0x0); a program
+# started from Terminal keeps these. An application opened from Finder gets app_environment().
 LAUNCHD_ENVIRONMENT = {'COMMAND_MODE': 'unix2003', 'XPC_FLAGS': '0x0', 'XPC_SERVICE_NAME': '0'}
 GUEST_SHELL = '/bin/zsh'
+# Measured on macOS 15.5 in applications opened from Finder and the Dock (2026-12-01):
+# XPC_SERVICE_NAME=application.<bundle id>.<n>.<m>, two 9-digit decimal numbers with m a few
+# above n, XPC_FLAGS=1 and an uppercase LaunchInstanceID UUID that differs at every launch.
+APP_JOB_NUMBERS = (100000000, 999999000)
 
 
 def host_session_variable(name):
@@ -80,6 +91,18 @@ def filter_host_environment(environ):
     return removed
 
 
+def app_environment(bundle_id, rng=None):
+    """The variables launchd adds for an application launched through LaunchServices."""
+    rng = rng or random.SystemRandom()
+    first = rng.randrange(*APP_JOB_NUMBERS)
+    return {
+        '__CFBundleIdentifier': bundle_id,
+        'XPC_FLAGS': '1',
+        'XPC_SERVICE_NAME': 'application.%s.%d.%d' % (bundle_id, first, first + rng.randrange(1, 16)),
+        'LaunchInstanceID': str(uuid.UUID(int=rng.getrandbits(128), version=4)).upper(),
+    }
+
+
 def close_inherited_fds():
     """A terminal, IDE or service manager can leak descriptors; the guest must not inherit them."""
     try:
@@ -96,12 +119,22 @@ def close_inherited_fds():
 
 
 def main(argv):
-    if len(argv) < 2:
-        sys.exit('usage: exec-guest.py COMMAND [ARGUMENT]...')
-    if os.environ.get('RCLOL_FILTER_HOST_ENV', '1') != '0':
+    argv = list(argv)
+    bundle_id = None
+    if len(argv) > 2 and argv[1] == '--app':
+        bundle_id = argv[2]
+        del argv[1:3]
+    if len(argv) < 2 or bundle_id == '':
+        sys.exit('usage: exec-guest.py [--app BUNDLE_ID] COMMAND [ARGUMENT]...')
+    filtered = os.environ.get('RCLOL_FILTER_HOST_ENV', '1') != '0'
+    if filtered:
         filter_host_environment(os.environ)
     else:
         os.environ.pop('RCLOL_FILTER_HOST_ENV', None)
+    if bundle_id:
+        app = app_environment(bundle_id)
+        # Without the filter the host keeps its own session values; only the bundle is named.
+        os.environ.update(app if filtered else {'__CFBundleIdentifier': bundle_id})
     close_inherited_fds()
     os.execvp(argv[1], argv[1:])
 
