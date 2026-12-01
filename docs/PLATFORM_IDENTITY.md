@@ -704,4 +704,7 @@ description, its `device.vendor.name` as manufacturer and a transport type
 derived from `device.bus`; their UIDs stay `PulseAudio:Input` and
 `PulseAudio:Output`, and they fall back to "PulseAudio" when the server does
 not answer within three seconds. Only identification changes: playback and
-capture still use the PulseAudio defaults.
+capture still use the PulseAudio defaults. `system_profiler SPAudioDataType`
+reports the same two devices in macOS 15.5's layout, with the 2 channels and
+44100 Hz sample rate CoreAudio reports (the host profile reads the default
+device from the host's `pactl`).

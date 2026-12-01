@@ -3,6 +3,7 @@
 # and host-backed screens/network for the data types queried at startup. The hardware
 # and software overviews come from the guest's own IOKit, sysctl and sw_vers, so they
 # match what other APIs report (including a configure-darling-platform.py override).
+# The audio devices are the ones CoreAudio presents for the same profile.
 # Installed as /usr/sbin/system_profiler by tools/install-darling-system-profiler.py.
 host=${RCLOL_SYSTEM_ROOT:-/Volumes/SystemRoot}
 xml=0
@@ -11,12 +12,12 @@ while [ $# -gt 0 ]; do
  case "$1" in
   -xml) xml=1;;
   -detailLevel|-timeout) shift;;
-  -listDataTypes) printf 'Available Datatypes:\nSPAirPortDataType\nSPDisplaysDataType\nSPEthernetDataType\nSPHardwareDataType\nSPSoftwareDataType\n'; exit 0;;
+  -listDataTypes) printf 'Available Datatypes:\nSPAirPortDataType\nSPAudioDataType\nSPDisplaysDataType\nSPEthernetDataType\nSPHardwareDataType\nSPSoftwareDataType\n'; exit 0;;
   SP*DataType) types="$types $1";;
  esac
  shift
 done
-[ -n "$types" ] || types=" SPHardwareDataType SPSoftwareDataType SPDisplaysDataType SPEthernetDataType SPAirPortDataType"
+[ -n "$types" ] || types=" SPHardwareDataType SPSoftwareDataType SPDisplaysDataType SPEthernetDataType SPAirPortDataType SPAudioDataType"
 
 escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
@@ -452,12 +453,16 @@ interfaces() { # $1 = wired|wireless; prints "<macOS BSD name> <Linux name>"
  done
 }
 
+# The launcher's RCLOL_PLATFORM_PROFILE, else the installed profile.
+platform_profile() {
+ printf '%s\n' "${RCLOL_PLATFORM_PROFILE:-$(sed -n 's/^profile=//p' "${RCLOL_SYSTEM_PROP:-/private/etc/darling-system.prop}" 2>/dev/null | tail -n 1)}"
+}
+
 # The card type macOS prints with the Wi-Fi card's PCI vendor and device IDs:
 # the MacBookPro16,1's Broadcom card in the compat profile, the host card with
 # RCLOL_PLATFORM_PROFILE=host.
 wifi_card_ids() { # $1 = Linux interface name
- card_profile=${RCLOL_PLATFORM_PROFILE:-$(sed -n 's/^profile=//p' "${RCLOL_SYSTEM_PROP:-/private/etc/darling-system.prop}" 2>/dev/null | tail -n 1)}
- if [ "$card_profile" = host ]; then
+ if [ "$(platform_profile)" = host ]; then
   vendor=$(cat "$host/sys/class/net/$1/device/vendor" 2>/dev/null)
   device=$(cat "$host/sys/class/net/$1/device/device" 2>/dev/null)
   if [ -n "$vendor" ] && [ -n "$device" ]; then
@@ -466,6 +471,112 @@ wifi_card_ids() { # $1 = Linux interface name
   fi
  fi
  printf '(0x14E4, 0x7BF)'
+}
+
+# The PulseAudio default sink or source as the host's pactl describes it:
+# "description|vendor|bus|form factor", nothing when pactl or the server is missing.
+pulse_default() { # $1 = sink|source
+ pactl="$host/usr/bin/pactl"
+ [ -x "$pactl" ] || pactl="$host/run/current-system/sw/bin/pactl"
+ [ -x "$pactl" ] || return 0
+ [ "$1" = sink ] && label=Sink || label=Source
+ default=$(LC_ALL=C "$pactl" info 2>/dev/null | sed -n "s/^Default $label: //p" | head -n 1)
+ [ -n "$default" ] || return 0
+ LC_ALL=C "$pactl" list "${1}s" 2>/dev/null | awk -v kind="$label" -v want="$default" '
+  function prop(line) { sub(/^[^=]*= "/, "", line); sub(/"$/, "", line); return line }
+  index($0, kind " #") == 1 { if (found) exit; name = ""; next }
+  /^\tName: / { name = substr($0, 8); found = (name == want); next }
+  !found { next }
+  /^\tDescription: / { description = substr($0, 15) }
+  /^\t\tdevice\.vendor\.name = / { vendor = prop($0) }
+  /^\t\tdevice\.bus = / { bus = prop($0) }
+  /^\t\tdevice\.form_factor = / { form = prop($0) }
+  END {
+   if (!found) exit
+   gsub(/[|]/, "", description); gsub(/[|]/, "", vendor)
+   printf "%s|%s|%s|%s\n", description, vendor, bus, form
+  }'
+}
+
+# CoreAudio's devices (patches/darling.patch, AudioHardwareImplPA.cpp): the
+# PulseAudio default source and sink, presented as the MacBookPro16,1's built-in
+# microphone and speakers in the compat profile, or with the default device's
+# PulseAudio description, vendor and bus with RCLOL_PLATFORM_PROFILE=host
+# ("PulseAudio" when the server does not describe it). Channels and sample rate
+# are the 2 channels and 44100 Hz CoreAudio reports for both devices.
+audio_devices() { # input|output, name, manufacturer, transport key, source name
+ if [ "$(platform_profile)" = host ]; then
+  for kind in input output; do
+   [ "$kind" = input ] && pulse=$(pulse_default source) || pulse=$(pulse_default sink)
+   IFS='|' read -r name maker bus form <<EOF
+$pulse
+EOF
+   case "$bus" in
+    usb) transport=usb;; bluetooth) transport=bluetooth;; firewire) transport=firewire;;
+    *) if [ "$form" = internal ] || [ "$bus" = pci ] || [ "$bus" = isa ]; then transport=builtin; else transport=unknown; fi;;
+   esac
+   # The host devices have no data source, so macOS prints no Input/Output Source.
+   echo "$kind|${name:-PulseAudio}|${maker:-PulseAudio}|$transport|"
+  done
+ else
+  echo 'input|MacBook Pro Microphone|Apple Inc.|builtin|MacBook Pro Microphone'
+  echo 'output|MacBook Pro Speakers|Apple Inc.|builtin|MacBook Pro Speakers'
+ fi
+}
+
+transport_text() {
+ case "$1" in
+  builtin) echo Built-in;; usb) echo USB;; bluetooth) echo Bluetooth;; firewire) echo FireWire;; *) echo Unknown;;
+ esac
+}
+
+audio_report() { # text|xml; macOS 15.5's layout, XML keys in its sorted order
+ if [ "$1" = xml ]; then
+  echo '   <dict>'
+  echo '    <key>_items</key>'
+  echo '    <array>'
+ else
+  printf 'Audio:\n\n    Devices:\n\n'
+ fi
+ audio_devices | while IFS='|' read -r kind name maker transport source; do
+  if [ "$1" = xml ]; then
+   echo '     <dict>'
+   printf '      <key>_name</key><string>%s</string>\n' "$(printf '%s' "$name" | escape)"
+   if [ "$kind" = input ]; then
+    echo '      <key>coreaudio_default_audio_input_device</key><string>spaudio_yes</string>'
+    echo '      <key>coreaudio_device_input</key><integer>2</integer>'
+   else
+    echo '      <key>_properties</key><string>coreaudio_default_audio_system_device</string>'
+    echo '      <key>coreaudio_default_audio_output_device</key><string>spaudio_yes</string>'
+    echo '      <key>coreaudio_default_audio_system_device</key><string>spaudio_yes</string>'
+   fi
+   printf '      <key>coreaudio_device_manufacturer</key><string>%s</string>\n' "$(printf '%s' "$maker" | escape)"
+   [ "$kind" = input ] || echo '      <key>coreaudio_device_output</key><integer>2</integer>'
+   echo '      <key>coreaudio_device_srate</key><real>44100</real>'
+   echo "      <key>coreaudio_device_transport</key><string>coreaudio_device_type_$transport</string>"
+   [ -z "$source" ] || printf '      <key>coreaudio_%s_source</key><string>%s</string>\n' "$kind" "$(printf '%s' "$source" | escape)"
+   echo '     </dict>'
+  else
+   printf '        %s:\n\n' "$name"
+   if [ "$kind" = input ]; then
+    printf '          Default Input Device: Yes\n          Input Channels: 2\n'
+    printf '          Manufacturer: %s\n' "$maker"
+   else
+    printf '          Default Output Device: Yes\n          Default System Output Device: Yes\n'
+    printf '          Manufacturer: %s\n          Output Channels: 2\n' "$maker"
+   fi
+   printf '          Current SampleRate: 44100\n          Transport: %s\n' "$(transport_text "$transport")"
+   if [ -n "$source" ]; then
+    [ "$kind" = input ] && printf '          Input Source: %s\n' "$source" || printf '          Output Source: %s\n' "$source"
+   fi
+   echo
+  fi
+ done
+ if [ "$1" = xml ]; then
+  echo '    </array>'
+  echo '    <key>_name</key><string>coreaudio_device</string>'
+  echo '   </dict>'
+ fi
 }
 
 if [ "$xml" = 1 ]; then
@@ -482,6 +593,7 @@ if [ "$xml" = 1 ]; then
    SPHardwareDataType) hardware | overview_xml hardware_overview;;
    SPSoftwareDataType) software | overview_xml os_overview;;
    SPDisplaysDataType) display_report xml;;
+   SPAudioDataType) audio_report xml;;
    SPEthernetDataType)
     interfaces wired | while read -r name _; do
      echo '   <dict>'
@@ -517,6 +629,7 @@ for type in $types; do
   SPDisplaysDataType)
    printf 'Graphics/Displays:\n\n'
    display_report text;;
+  SPAudioDataType) audio_report text;;
   SPEthernetDataType)
    printf 'Ethernet Cards:\n\n'
    interfaces wired | while read -r name _; do

@@ -139,6 +139,130 @@ class SystemProfilerTests(unittest.TestCase):
         env = {'RCLOL_SYSTEM_ROOT': str(self.network_root(default=None))}
         self.assertEqual(self.xml_items('SPEthernetDataType', env)['spethernet_BSD_Name'], 'en0')
 
+    def pactl(self, root, info, sinks='', sources=''):
+        """A host pactl that answers `info` and `list sinks|sources` like PulseAudio's."""
+        path = root / 'usr/bin/pactl'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!%s\nimport os, sys\nassert os.environ.get("LC_ALL") == "C"\n'
+                        'answers = {("info",): %r, ("list", "sinks"): %r, ("list", "sources"): %r}\n'
+                        'sys.stdout.write(answers[tuple(sys.argv[1:])])\n' % (sys.executable, info, sinks, sources))
+        path.chmod(0o755)
+
+    def audio(self, env):
+        report = plistlib.loads(self.run_profiler('-xml', 'SPAudioDataType', env=env).encode())
+        self.assertEqual(report[0]['_dataType'], 'SPAudioDataType')
+        [group] = report[0]['_items']
+        self.assertEqual(group['_name'], 'coreaudio_device')
+        return group['_items'], self.run_profiler('SPAudioDataType', env=env)
+
+    def test_compat_audio_presents_coreaudio_built_in_devices_text_and_xml(self):
+        # macOS 15.5's layout (measured on the reference Mac) with the devices
+        # CoreAudio presents under the compat profile; channels and sample rate are
+        # the values the guest's CoreAudio reports for both devices.
+        root = Path(self.folder.name) / 'audio-root'
+        self.pactl(root, 'Default Sink: host.sink\n')  # never consulted under compat
+        for env in ({'RCLOL_PLATFORM_PROFILE': 'compat'}, {}):
+            env = {**env, 'RCLOL_SYSTEM_ROOT': str(root),
+                   'RCLOL_SYSTEM_PROP': str(Path(self.folder.name) / 'missing.prop')}
+            with self.subTest(env=env):
+                items, text = self.audio(env)
+                self.assertEqual(items, [{
+                    '_name': 'MacBook Pro Microphone',
+                    'coreaudio_default_audio_input_device': 'spaudio_yes',
+                    'coreaudio_device_input': 2,
+                    'coreaudio_device_manufacturer': 'Apple Inc.',
+                    'coreaudio_device_srate': 44100.0,
+                    'coreaudio_device_transport': 'coreaudio_device_type_builtin',
+                    'coreaudio_input_source': 'MacBook Pro Microphone',
+                }, {
+                    '_name': 'MacBook Pro Speakers',
+                    '_properties': 'coreaudio_default_audio_system_device',
+                    'coreaudio_default_audio_output_device': 'spaudio_yes',
+                    'coreaudio_default_audio_system_device': 'spaudio_yes',
+                    'coreaudio_device_manufacturer': 'Apple Inc.',
+                    'coreaudio_device_output': 2,
+                    'coreaudio_device_srate': 44100.0,
+                    'coreaudio_device_transport': 'coreaudio_device_type_builtin',
+                    'coreaudio_output_source': 'MacBook Pro Speakers',
+                }])
+                self.assertEqual(text, 'Audio:\n\n    Devices:\n\n'
+                                 '        MacBook Pro Microphone:\n\n'
+                                 '          Default Input Device: Yes\n'
+                                 '          Input Channels: 2\n'
+                                 '          Manufacturer: Apple Inc.\n'
+                                 '          Current SampleRate: 44100\n'
+                                 '          Transport: Built-in\n'
+                                 '          Input Source: MacBook Pro Microphone\n\n'
+                                 '        MacBook Pro Speakers:\n\n'
+                                 '          Default Output Device: Yes\n'
+                                 '          Default System Output Device: Yes\n'
+                                 '          Manufacturer: Apple Inc.\n'
+                                 '          Output Channels: 2\n'
+                                 '          Current SampleRate: 44100\n'
+                                 '          Transport: Built-in\n'
+                                 '          Output Source: MacBook Pro Speakers\n\n')
+        # The XML keeps macOS's sorted key order inside each device.
+        xml = self.run_profiler('-xml', 'SPAudioDataType', env={'RCLOL_PLATFORM_PROFILE': 'compat'})
+        keys = [line.split('</key>')[0].split('<key>')[1] for line in xml.splitlines()
+                if '<key>coreaudio_' in line or '<key>_properties' in line]
+        self.assertEqual(keys[:6], sorted(keys[:6]))
+        self.assertEqual(keys[6:], sorted(keys[6:]))
+
+    def test_host_audio_takes_the_pulseaudio_default_devices(self):
+        root = Path(self.folder.name) / 'audio-host-root'
+        self.pactl(root, 'Server Name: PulseAudio (on PipeWire 1.0.5)\n'
+                         'Default Sample Specification: float32le 2ch 48000Hz\n'
+                         'Default Sink: alsa_output.usb-Focusrite.analog-stereo\n'
+                         'Default Source: alsa_input.pci-0000_00_1f.3.analog-stereo\n',
+                   sinks='Sink #45\n\tState: RUNNING\n\tName: alsa_output.pci-0000_00_1f.3.analog-stereo\n'
+                         '\tDescription: Built-in Audio Analog Stereo\n'
+                         '\tProperties:\n\t\tdevice.bus = "pci"\n\t\tdevice.vendor.name = "Intel Corporation"\n'
+                         'Sink #46\n\tState: IDLE\n\tName: alsa_output.usb-Focusrite.analog-stereo\n'
+                         '\tDescription: Scarlett <Solo> & Co | USB\n\tDriver: PipeWire\n'
+                         '\tProperties:\n\t\tdevice.bus = "usb"\n\t\tdevice.vendor.name = "Focusrite"\n'
+                         '\t\tdevice.form_factor = "external"\n',
+                   sources='Source #50\n\tName: alsa_input.pci-0000_00_1f.3.analog-stereo\n'
+                           '\tDescription: Built-in Audio Analog Stereo\n'
+                           '\tProperties:\n\t\tdevice.bus = "pci"\n\t\tdevice.vendor.name = "Intel Corporation"\n'
+                           '\t\tdevice.form_factor = "internal"\n')
+        env = {'RCLOL_SYSTEM_ROOT': str(root), 'RCLOL_PLATFORM_PROFILE': 'host'}
+        microphone, speakers = self.audio(env)[0]
+        self.assertEqual(microphone, {
+            '_name': 'Built-in Audio Analog Stereo',
+            'coreaudio_default_audio_input_device': 'spaudio_yes',
+            'coreaudio_device_input': 2,
+            'coreaudio_device_manufacturer': 'Intel Corporation',
+            'coreaudio_device_srate': 44100.0,
+            'coreaudio_device_transport': 'coreaudio_device_type_builtin',
+        })
+        self.assertEqual(speakers['_name'], 'Scarlett <Solo> & Co  USB')
+        self.assertEqual(speakers['coreaudio_device_manufacturer'], 'Focusrite')
+        self.assertEqual(speakers['coreaudio_device_transport'], 'coreaudio_device_type_usb')
+        self.assertEqual(speakers['coreaudio_device_output'], 2)
+        self.assertNotIn('coreaudio_output_source', speakers)
+        text = self.run_profiler('SPAudioDataType', env=env)
+        self.assertIn('        Built-in Audio Analog Stereo:\n\n          Default Input Device: Yes\n'
+                      '          Input Channels: 2\n          Manufacturer: Intel Corporation\n'
+                      '          Current SampleRate: 44100\n          Transport: Built-in\n\n', text)
+        self.assertIn('          Transport: USB\n\n', text)
+        self.assertNotIn('Source:', text)
+
+    def test_host_audio_falls_back_like_coreaudio_without_a_pulseaudio_answer(self):
+        # The installed profile selects host; CoreAudio then names both devices "PulseAudio".
+        prop = Path(self.folder.name) / 'darling-system.prop'
+        prop.write_text('profile=host\n')
+        missing = Path(self.folder.name) / 'no-pactl-root'
+        unanswered = Path(self.folder.name) / 'no-server-root'
+        self.pactl(unanswered, '')
+        for root in (missing, unanswered):
+            with self.subTest(root=root.name):
+                items, text = self.audio({'RCLOL_SYSTEM_ROOT': str(root), 'RCLOL_SYSTEM_PROP': str(prop)})
+                self.assertEqual([(item['_name'], item['coreaudio_device_manufacturer'],
+                                   item['coreaudio_device_transport']) for item in items],
+                                 [('PulseAudio', 'PulseAudio', 'coreaudio_device_type_unknown')] * 2)
+                self.assertIn('        PulseAudio:\n\n          Default Output Device: Yes\n', text)
+                self.assertIn('          Transport: Unknown\n', text)
+
     def test_hardware_reports_iokit_identity_and_sysctl_values(self):
         item = self.xml_items('SPHardwareDataType')
         self.assertEqual(item, {
@@ -172,6 +296,7 @@ class SystemProfilerTests(unittest.TestCase):
         listed = self.run_profiler('-listDataTypes')
         self.assertIn('SPHardwareDataType', listed)
         self.assertIn('SPSoftwareDataType', listed)
+        self.assertIn('SPAudioDataType', listed)
         types = [entry['_dataType'] for entry in plistlib.loads(self.run_profiler('-xml').encode())]
         self.assertEqual(types[:2], ['SPHardwareDataType', 'SPSoftwareDataType'])
 
