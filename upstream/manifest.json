@@ -175,7 +175,7 @@
       "revision": "98e52de19c52f7938e581ed20385f38abd7fa197",
       "repository": "https://github.com/darlinghq/darling-configd.git",
       "patch": "patches/configd.patch",
-      "modified_files": 2,
+      "modified_files": 3,
       "new_files": []
     },
     {

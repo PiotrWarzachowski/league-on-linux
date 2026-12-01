@@ -742,3 +742,121 @@ index 40f8673..d6b4a1a 100644
 -	return line;
 -}
 -
+diff --git a/darling/src/SystemConfiguration.fproj/stubs.cpp b/darling/src/SystemConfiguration.fproj/stubs.cpp
+index aa3ea61..9634ca1 100644
+--- a/darling/src/SystemConfiguration.fproj/stubs.cpp
++++ b/darling/src/SystemConfiguration.fproj/stubs.cpp
+@@ -5,14 +5,102 @@
+ #include <sys/utsname.h>
+ 
+ #include <CoreFoundation/CFString.h>
++#include <CoreFoundation/CFPropertyList.h>
+ #include <SystemConfiguration/SCDynamicStoreCopySpecific.h>
+ #include <SystemConfiguration/SCSchemaDefinitions.h>
++#include <fcntl.h>
+ #include <vector>
+ 
+ #define MAX_PASSENTRY_LENGTH 4096
+ 
++// darling-lol: the names configd keeps in its preferences file. Without
++// configd, read them from the file itself, as configd's own
++// _SCPreferencesCopyComputerName() / _SCPreferencesCopyLocalHostName()
++// fallbacks do: System > System > ComputerName (and ComputerNameEncoding) and
++// System > Network > HostNames > LocalHostName.
++#define SC_PREFERENCES_PATH "/Library/Preferences/SystemConfiguration/preferences.plist"
++#define SC_PREFERENCES_MAX (1024 * 1024)
++
++static CFPropertyListRef copyPreferences(void)
++{
++	int fd = open(SC_PREFERENCES_PATH, O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return nullptr;
++
++	std::vector<UInt8> bytes;
++	UInt8 chunk[16384];
++	ssize_t got;
++	while ((got = read(fd, chunk, sizeof(chunk))) > 0)
++	{
++		if (bytes.size() + (size_t) got > SC_PREFERENCES_MAX)
++		{
++			got = -1;
++			break;
++		}
++		bytes.insert(bytes.end(), chunk, chunk + got);
++	}
++	close(fd);
++	if (got < 0 || bytes.empty())
++		return nullptr;
++
++	CFDataRef data = CFDataCreate(nullptr, bytes.data(), (CFIndex) bytes.size());
++	if (data == nullptr)
++		return nullptr;
++	CFPropertyListRef plist = CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
++	CFRelease(data);
++	if (plist != nullptr && CFGetTypeID(plist) != CFDictionaryGetTypeID())
++	{
++		CFRelease(plist);
++		return nullptr;
++	}
++	return plist;
++}
++
++static CFDictionaryRef dictionaryValue(CFDictionaryRef dict, CFStringRef key)
++{
++	CFTypeRef value = dict ? CFDictionaryGetValue(dict, key) : nullptr;
++	return (value && CFGetTypeID(value) == CFDictionaryGetTypeID()) ? (CFDictionaryRef) value : nullptr;
++}
++
++// The non-empty string at System > group > [entity >] key, retained, or NULL.
++static CFStringRef copyPreferencesString(CFStringRef group, CFStringRef entity, CFStringRef key, CFStringEncoding* encoding)
++{
++	CFDictionaryRef prefs = (CFDictionaryRef) copyPreferences();
++	CFStringRef name = nullptr;
++	CFDictionaryRef dict = dictionaryValue(dictionaryValue(prefs, kSCPrefSystem), group);
++
++	if (entity != nullptr)
++		dict = dictionaryValue(dict, entity);
++	if (dict != nullptr)
++	{
++		CFTypeRef value = CFDictionaryGetValue(dict, key);
++		if (value && CFGetTypeID(value) == CFStringGetTypeID() && CFStringGetLength((CFStringRef) value) > 0)
++		{
++			name = (CFStringRef) CFRetain(value);
++			if (encoding != nullptr)
++			{
++				// ComputerNameEncoding, or the system encoding as configd's getNameEncoding()
++				CFTypeRef number = CFDictionaryGetValue(dict, kSCPropSystemComputerNameEncoding);
++				int value32;
++				if (number && CFGetTypeID(number) == CFNumberGetTypeID()
++						&& CFNumberGetValue((CFNumberRef) number, kCFNumberIntType, &value32))
++					*encoding = (CFStringEncoding) value32;
++				else
++					*encoding = CFStringGetSystemEncoding();
++			}
++		}
++	}
++	if (prefs != nullptr)
++		CFRelease(prefs);
++	return name;
++}
++
+ CFStringRef SCDynamicStoreCopyComputerName (SCDynamicStoreRef store, CFStringEncoding *nameEncoding)
+ {
++	CFStringRef name = copyPreferencesString(kSCCompSystem, nullptr, kSCPropSystemComputerName, nameEncoding);
++	if (name != nullptr)
++		return name;
++
+ 	char hostname[100];
+ 	if (gethostname(hostname, sizeof(hostname)) != 0)
+ 		return nullptr;
+@@ -43,6 +131,10 @@ CFStringRef SCDynamicStoreCopyConsoleUser (SCDynamicStoreRef store, uid_t *uid,
+ }
+ 
+ CFStringRef SCDynamicStoreCopyLocalHostName (SCDynamicStoreRef store){
++	CFStringRef name = copyPreferencesString(kSCCompNetwork, kSCCompHostNames, kSCPropNetLocalHostName, nullptr);
++	if (name != nullptr)
++		return name;
++
+ 	struct utsname info;
+ 
+ 	if (uname(&info) != 0)

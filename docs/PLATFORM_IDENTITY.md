@@ -250,7 +250,12 @@ the i7-9750H's words: EBX with each instruction-set bit kept only when the host
 has it, plus TSC_ADJUST, SMEP, INVPCID, SMAP and Intel PT, and no HLE/RTM, as on
 the real part; ECX (SGX_LC, only with SGX) and EDX (MD_CLEAR, IBRS, STIBP,
 L1D_FLUSH, SSBD and the TSX abort controls) describe ring-0 facilities and are
-reported as the part has them. Leaf 0x15 keeps the part's 24 MHz crystal but
+reported as the part has them. The commpage, which every guest process reads
+without a system call, agrees: its capability word (`_get_cpu_capabilities()`)
+is decoded from the same identity words, so it has neither HLE nor RTM even on
+a TSX host, like `hw.optional.hle` and `hw.optional.rtm` (0), and it carries the
+part's CPU family (`0x0f817246`, as `hw.cpufamily`) and 64-byte cache line
+size. Leaf 0x15 keeps the part's 24 MHz crystal but
 encodes the host's TSC rate, because guest `rdtsc` runs at the host rate (a
 2592 MHz host sees the real 216/2); leaf 0x16 reports the 2600 MHz base clock,
 the same as `hw.cpufrequency`. `profile=host` reports the real host CPU,
@@ -482,8 +487,11 @@ no devices, volumes or data.
   `--get ComputerName`, `--get LocalHostName`, `--get HostName`, `--dns` and
   `--proxy` in configd's scutil format from the same SystemConfiguration
   calls guest programs use, so it reports the names the guest already
-  presents; HostName is "not set", as on a Mac where nobody set it, and the
-  interactive and `--set` commands are unavailable without configd.
+  presents. Without configd, `SCDynamicStoreCopyComputerName()` and
+  `SCDynamicStoreCopyLocalHostName()` read ComputerName and LocalHostName from
+  `/Library/Preferences/SystemConfiguration/preferences.plist`, as configd's
+  own fallback does. HostName is "not set", as on a Mac where nobody set it,
+  and the interactive and `--set` commands are unavailable without configd.
   `/usr/bin/od` is hexdump's od mode, `/bin/hostname` and `/usr/bin/du` link
   to the copies Darling installs in `/usr/bin` and `/bin`. `plutil` is still
   missing.
@@ -491,7 +499,14 @@ no devices, volumes or data.
   LocalHostName plus `.local`, the name `scutil --get LocalHostName` returns,
   read from `/Library/Preferences/SystemConfiguration/preferences.plist` as
   configd sets it on a Mac where no HostName is set, or `localhost` when the
-  prefix has none; never the Linux host's name. Setting it is root-only
+  prefix has none; never the Linux host's name. `tools/provision-user-locale.py`
+  (run by `scripts/install-runtime.sh`) gives a prefix without them the names
+  Setup Assistant and configd give a Mac: ComputerName "<first name>’s MacBook
+  Pro" from the guest account's full name and the presented model, and the
+  LocalHostName derived from it as on the reference Mac (spaces become
+  hyphens, apostrophes and every other character outside `A-Z`, `a-z`, `0-9`
+  and `-` are dropped, at most 63 characters: "<first name>s-MacBook-Pro").
+  Names already in the file are kept, and the file is written as XML. Setting it is root-only
   (`EPERM` otherwise, `EINVAL` from 256 bytes); a name root sets lasts for the
   Darling session and never changes the host's hostname.
 - `statfs`, `fstatfs` and `getfsstat` name the guest's volumes as macOS does:

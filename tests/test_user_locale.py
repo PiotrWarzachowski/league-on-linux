@@ -2,6 +2,8 @@
 import importlib.util
 from pathlib import Path
 import plistlib
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -104,6 +106,143 @@ class UserLocaleTests(unittest.TestCase):
         patch = (ROOT / 'patches/foundation.patch').read_text()
         self.assertIn('-        [standardDefaults setObject:[NSLocale preferredLanguages] forKey:@"AppleLanguages"];', patch)
         self.assertIn('-        [standardDefaults setObject:[[NSLocale systemLocale] languageCode] forKey:@"AppleLocale"];', patch)
+
+    # configd's preferences file, which kern.hostname and scutil read.
+    SC = 'Library/Preferences/SystemConfiguration/preferences.plist'
+
+    def names(self):
+        data = plistlib.loads((self.prefix / self.SC).read_bytes())
+        return data['System']['System'], data['System']['Network']['HostNames']
+
+    def test_new_prefix_gets_setup_assistant_computer_name_and_local_host_name(self):
+        self.assertEqual(self.run_tool('--check'), 1)
+        self.assertEqual(self.run_tool('--write'), 0)
+        path = self.prefix / self.SC
+        # XML, as configd writes it: the kernel's kern.hostname reader parses only XML.
+        self.assertTrue(path.read_bytes().startswith(b'<?xml'))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        system, hostnames = self.names()
+        # Darling's guest passwd names the account after its login, capitalized;
+        # the default identity is a MacBookPro16,1.
+        self.assertEqual(system, {'ComputerName': 'Pedro\u2019s MacBook Pro', 'ComputerNameEncoding': 0})
+        self.assertEqual(hostnames, {'LocalHostName': 'Pedros-MacBook-Pro'})
+        self.assertEqual(self.run_tool('--check'), 0)
+
+    def test_names_follow_the_guest_account_and_the_presented_model(self):
+        etc = self.prefix / 'private/etc'
+        etc.mkdir(parents=True)
+        (etc / 'passwd').write_text('root:*:0:0:System Administrator:/var/root:/bin/sh\n'
+                                    'pedro:*:501:20:Ann Marie:/Users/pedro:/bin/zsh\n')
+        (etc / 'darling-platform.plist').write_bytes(plistlib.dumps(
+            {'schema': 1, 'properties': {'model': 'MacBookAir10,1'}}))
+        self.assertEqual(self.run_tool('--write'), 0)
+        system, hostnames = self.names()
+        self.assertEqual(system['ComputerName'], 'Ann\u2019s MacBook Air')
+        self.assertEqual(hostnames['LocalHostName'], 'Anns-MacBook-Air')
+
+    def test_existing_names_are_kept_and_binary_file_becomes_xml(self):
+        path = self.prefix / self.SC
+        path.parent.mkdir(parents=True)
+        other = {'CurrentSet': '/Sets/0', 'System': {'System': {'ComputerName': 'Studio Mac 2',
+                                                                'ComputerNameEncoding': 0}}}
+        path.write_bytes(plistlib.dumps(other, fmt=plistlib.FMT_BINARY))
+        self.assertEqual(self.run_tool('--write'), 0)
+        data = plistlib.loads(path.read_bytes())
+        self.assertTrue(path.read_bytes().startswith(b'<?xml'))
+        # The ComputerName someone set is the source of the LocalHostName.
+        self.assertEqual(data['System']['System'], other['System']['System'])
+        self.assertEqual(data['System']['Network']['HostNames'], {'LocalHostName': 'Studio-Mac-2'})
+        self.assertEqual(data['CurrentSet'], '/Sets/0')
+        # A LocalHostName someone set is never replaced, even when it differs.
+        data['System']['Network']['HostNames']['LocalHostName'] = 'Workshop'
+        path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+        self.assertEqual(self.run_tool('--write'), 0)
+        self.assertEqual(plistlib.loads(path.read_bytes()), data)
+        self.assertTrue(path.read_bytes().startswith(b'<?xml'))
+        self.assertEqual(self.run_tool('--check'), 0)
+
+    def test_unrecognized_preferences_file_is_left_alone(self):
+        path = self.prefix / self.SC
+        path.parent.mkdir(parents=True)
+        path.write_bytes(plistlib.dumps({'System': 'not a dictionary'}))
+        before = path.read_bytes()
+        self.assertEqual(self.run_tool('--write'), 0)
+        self.assertEqual(path.read_bytes(), before)
+        path.write_bytes(b'not a plist')
+        self.assertEqual(self.run_tool('--write'), 0)
+        self.assertEqual(path.read_bytes(), b'not a plist')
+
+    def test_local_host_name_derivation_matches_macos(self):
+        derive = locale_tool.local_host_name
+        # Setup Assistant's apostrophe is U+2019; an ASCII one is dropped too.
+        self.assertEqual(derive('Pedro\u2019s MacBook Pro'), 'Pedros-MacBook-Pro')
+        self.assertEqual(derive("Jo's iMac"), 'Jos-iMac')
+        self.assertEqual(derive('Kitchen Mac mini (2)'), 'Kitchen-Mac-mini-2')
+        self.assertEqual(derive('A' * 70), 'A' * 63)
+        # Always a DNS label: no leading or trailing hyphen, never empty.
+        self.assertEqual(derive(' Mac '), 'Mac')
+        self.assertEqual(derive('x' * 62 + ' y'), 'x' * 62)
+        self.assertIsNone(derive('\u2019 \u2019'))
+        self.assertEqual(locale_tool.name_encoding('Pedro\u2019s MacBook Pro'), 0)
+        self.assertEqual(locale_tool.name_encoding('\u738b\u2019s MacBook Pro'), 0x08000100)
+
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
+    def test_kernel_hostname_reader_reads_the_written_file(self):
+        self.assertEqual(self.run_tool('--write'), 0)
+        patch = (ROOT / 'patches/xnu.patch').read_text()
+        name = 'darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c'
+        section = patch.split(f'diff --git a/{name} b/{name}\n', 1)[1].split('\ndiff --git ', 1)[0]
+        source = '\n'.join(line[1:] for line in section.splitlines()
+                           if line.startswith(('+', ' ')) and not line.startswith('+++')) + '\n'
+
+        def function(signature):
+            start = source.index(signature)
+            return source[start:source.index('\n}\n', start) + 3]
+
+        helpers = '\n'.join(function(signature) for signature in (
+            'static int hostname_tag_is(', 'static const char* hostname_element_text(',
+            'static int darling_plist_local_host_name('))
+        harness = """
+#include <stdio.h>
+#include <string.h>
+#define HOSTNAME_LABEL_MAX 63
+%s
+int main(int argc, char** argv)
+{
+    static char xml[1 << 20];
+    char out[64];
+    FILE* f = fopen(argv[1], "rb");
+    unsigned long size = f ? fread(xml, 1, sizeof(xml), f) : 0;
+    if (!darling_plist_local_host_name(xml, size, out, sizeof(out)))
+        return 1;
+    puts(out);
+    return 0;
+}
+""" % helpers
+        with tempfile.TemporaryDirectory() as folder:
+            source_path = Path(folder) / 'reader.c'
+            binary = Path(folder) / 'reader'
+            source_path.write_text(harness)
+            subprocess.run(['cc', '-Wall', str(source_path), '-o', str(binary)], check=True)
+            result = subprocess.run([str(binary), str(self.prefix / self.SC)],
+                                    capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), self.names()[1]['LocalHostName'])
+
+    def test_systemconfiguration_reads_the_names_from_the_preferences_file(self):
+        patch = (ROOT / 'patches/configd.patch').read_text()
+        name = 'darling/src/SystemConfiguration.fproj/stubs.cpp'
+        section = patch.split(f'diff --git a/{name} b/{name}\n', 1)[1].split('\ndiff --git ', 1)[0]
+        added = '\n'.join(line[1:] for line in section.splitlines()
+                          if line.startswith('+') and not line.startswith('+++'))
+        self.assertIn('#define SC_PREFERENCES_PATH "/Library/Preferences/SystemConfiguration/preferences.plist"',
+                      added)
+        self.assertIn('copyPreferencesString(kSCCompSystem, nullptr, kSCPropSystemComputerName, nameEncoding)',
+                      added)
+        self.assertIn('copyPreferencesString(kSCCompNetwork, kSCCompHostNames, kSCPropNetLocalHostName, nullptr)',
+                      added)
+        # The file may be XML or binary for CoreFoundation; only the kernel needs XML.
+        self.assertIn('CFPropertyListCreateWithData(', added)
+        self.assertIn('kSCPropSystemComputerNameEncoding', added)
 
     def test_install_provisions_language_preferences(self):
         script = (ROOT / 'scripts/install-runtime.sh').read_text()

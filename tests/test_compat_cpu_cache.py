@@ -131,9 +131,9 @@ int main(void)
         added = '\n'.join(line[1:] for line in section.splitlines()
                           if line.startswith('+') and not line.startswith('+++'))
         self.assertIn('strcmp(profile, "compat") == 0', added)
-        self.assertIn('ecx1 &= 0x7ffafbbfu;', added)
-        self.assertIn('edx1 &= 0xbfebfbffu;', added)
-        self.assertIn('ebx7 &= 0x000c4b3cu;', added)
+        self.assertIn('ecx1 &= COMMPAGE_COMPAT_LEAF1_ECX;', added)
+        self.assertIn('edx1 &= COMMPAGE_COMPAT_LEAF1_EDX;', added)
+        self.assertIn('ebx7 &= COMMPAGE_COMPAT_LEAF7_EBX;', added)
 
     @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
     def test_gethostuuid_parses_provisioned_platform_plist_uuid(self):
