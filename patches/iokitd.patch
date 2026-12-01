@@ -4628,10 +4628,10 @@ index 0000000..e81ca19
 +#endif
 diff --git a/src/IOHIDSystem.mm b/src/IOHIDSystem.mm
 new file mode 100644
-index 0000000..c608a94
+index 0000000..63b5175
 --- /dev/null
 +++ b/src/IOHIDSystem.mm
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,225 @@
 +/*
 + This file is part of Darling.
 +
@@ -4805,11 +4805,12 @@ index 0000000..c608a94
 +		return kIOReturnBadArgument;
 +
 +	NSUInteger added = 0;
-+	for (id key in parameters)
++	// NSObject*, not id: IOObject has a member function named id().
++	for (NSObject* key in parameters)
 +	{
 +		if (![key isKindOfClass: [NSString class]])
 +			return kIOReturnBadArgument;
-+		if (!m_parameters[key])
++		if (!m_parameters[(NSString*) key])
 +			added++;
 +	}
 +	if ([m_parameters count] + added > kMaxParameters)
