@@ -24,3 +24,6 @@ core.*
 
 # User-provided launcher icon for create-shortcuts.sh --icon; never versioned.
 /custom-icon.*
+
+# patchkit write locks
+patches/*.patch.lock
