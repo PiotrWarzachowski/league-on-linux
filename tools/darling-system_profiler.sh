@@ -422,11 +422,33 @@ overview_text() { # $1 = section title, $2 = overview title; fields on stdin
  echo
 }
 
-interfaces() { # $1 = wired|wireless; physical host interfaces only
+hardware_nics() { # physical host interfaces in ifindex order
  for path in "$host"/sys/class/net/*; do
   [ -e "$path/device" ] || continue
+  printf '%s %s\n' "$(cat "$path/ifindex" 2>/dev/null || echo 0)" "${path##*/}"
+ done | sort -n | while read -r _ name; do echo "$name"; done
+}
+
+default_route_interface() { # the up IPv4 default route with the lowest metric
+ awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" && (best == "" || $7 + 0 < metric) { best = $1; metric = $7 + 0 }
+  END { if (best != "") print best }' "$host/proc/net/route" 2>/dev/null
+}
+
+# The BSD names the guest's network stack gives these interfaces (xnu's route.c):
+# en0 is the default-route interface when it is a physical NIC, else the first
+# one; the other physical NICs follow as en1, en2, ... in ifindex order.
+interfaces() { # $1 = wired|wireless; prints macOS BSD names
+ nics=$(hardware_nics)
+ default=$(default_route_interface)
+ primary=
+ for name in $nics; do [ "$name" = "$default" ] && primary=$name; done
+ [ -n "$primary" ] || primary=$(printf '%s\n' "$nics" | sed -n 1p)
+ next=1
+ for name in $nics; do
+  if [ "$name" = "$primary" ]; then bsd=en0; else bsd=en$next; next=$((next + 1)); fi
+  path="$host/sys/class/net/$name"
   if [ -d "$path/wireless" ] || [ -e "$path/phy80211" ]; then kind=wireless; else kind=wired; fi
-  [ "$kind" = "$1" ] && basename "$path"
+  [ "$kind" = "$1" ] && echo "$bsd"
  done
 }
 

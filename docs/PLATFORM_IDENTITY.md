@@ -408,8 +408,23 @@ no devices, volumes or data.
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and
   the `net.route` sysctl answers `NET_RT_DUMP`, `NET_RT_FLAGS` and
-  `NET_RT_DUMP2`, with interface indexes matching `getifaddrs`. Interface names
-  stay the Linux ones and IPv6 routes are not listed.
+  `NET_RT_DUMP2`, with interface indexes matching `getifaddrs`. IPv6 routes are
+  not listed.
+- Network interfaces have macOS names. `getifaddrs`,
+  `if_nametoindex`/`if_indextoname`, `NET_RT_IFLIST`/`NET_RT_IFLIST2`,
+  `SIOCGIFCONF`, the interface ioctls that take a name, the routing socket's
+  replies and `system_profiler`'s Ethernet and Wi-Fi sections show `lo0` for
+  loopback and `en0` for the interface of the IPv4 default route (the one
+  `route get default` reports). A tunnel, VPN or PPP link never becomes `en0`;
+  then `en0` is the first hardware NIC. Other hardware NICs, wired or Wi-Fi,
+  are `en1`, `en2`, ... in ifindex order. Software bridges (`virbr0`,
+  `docker0`, `br-*`) are `bridge100`, `bridge101`, ..., as macOS numbers VM and
+  Internet Sharing bridges; tun, WireGuard and Tailscale are `utun0`, ...;
+  IP-in-IP/GRE `gif*`, sit `stf*`, PPP `ppp*`, bonds `bond*`, VLANs `vlan*`, and
+  other virtual Ethernet (veth, tap, macvlan) `vmenet*`. Names come from one
+  rtnetlink link dump per call. Linux names are never shown or accepted: a
+  name no interface has fails with `ENXIO`, so a host interface Linux calls
+  `en0` is reached only by the macOS name it was given.
 - `ulimit -u` (`RLIMIT_NPROC`) is bounded by `kern.maxprocperuid` (soft) and
   `kern.maxproc` (hard) as in XNU; the Linux limit is left alone.
 - `defaults` behaves like macOS `/usr/bin/defaults`: it uses CFPreferences,

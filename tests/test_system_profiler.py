@@ -92,6 +92,41 @@ class SystemProfilerTests(unittest.TestCase):
         self.assertEqual(report[0]['_dataType'], data_type)
         return report[0]['_items'][0]
 
+    def network_root(self, default='wlo1'):
+        root = Path(self.folder.name) / ('net-root-%s' % default)
+        for name, index, physical, wireless in (('lo', 1, False, False), ('enp6s0', 2, True, False),
+                                                ('wlo1', 3, True, True), ('virbr0', 4, False, False)):
+            path = root / 'sys/class/net' / name
+            path.mkdir(parents=True)
+            (path / 'ifindex').write_text('%d\n' % index)
+            if physical:
+                (path / 'device').mkdir()
+            if wireless:
+                (path / 'wireless').mkdir()
+        route = root / 'proc/net/route'
+        route.parent.mkdir(parents=True)
+        lines = ['Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT']
+        if default:
+            lines.append('%s\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0' % default)
+            lines.append('enp6s0\t00000000\t0101A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0')
+        lines.append('virbr0\t007AA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0')
+        route.write_text('\n'.join(lines) + '\n')
+        return root
+
+    def test_interfaces_have_the_bsd_names_the_guest_network_stack_gives(self):
+        # en0 is the default-route NIC (as route get default reports it), the rest follow by ifindex.
+        env = {'RCLOL_SYSTEM_ROOT': str(self.network_root())}
+        self.assertEqual(self.xml_items('SPEthernetDataType', env)['spethernet_BSD_Name'], 'en1')
+        airport = self.xml_items('SPAirPortDataType', env)['spairport_airport_interfaces']
+        self.assertEqual([item['_name'] for item in airport], ['en0'])
+        text = self.run_profiler('SPEthernetDataType', 'SPAirPortDataType', env=env)
+        self.assertIn('BSD name: en1', text)
+        self.assertIn('        en0:\n', text)
+        self.assertNotIn('wlo1', text)
+        # Without a default route the first physical NIC is en0.
+        env = {'RCLOL_SYSTEM_ROOT': str(self.network_root(default=None))}
+        self.assertEqual(self.xml_items('SPEthernetDataType', env)['spethernet_BSD_Name'], 'en0')
+
     def test_hardware_reports_iokit_identity_and_sysctl_values(self):
         item = self.xml_items('SPHardwareDataType')
         self.assertEqual(item, {
