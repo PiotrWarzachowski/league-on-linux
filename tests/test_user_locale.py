@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('user_locale', ROOT / 'tools/provision-user-locale.py')
@@ -35,8 +36,9 @@ class UserLocaleTests(unittest.TestCase):
         return plistlib.loads((self.prefs / name).read_bytes())
 
     def run_tool(self, *extra):
+        layout = [] if any(arg.startswith('--keyboard-layout') for arg in extra) else ['--keyboard-layout', 'us']
         return locale_tool.main(['--prefix', str(self.prefix), '--guest-user', 'pedro',
-                                 '--locale', 'en_GB', *extra])
+                                 '--locale', 'en_GB', *layout, *extra])
 
     def test_global_domain_gets_macos_language_keys_and_app_copies_go(self):
         self.put('.GlobalPreferences.plist', {'AppleMiniaturizeOnDoubleClick': False})
@@ -243,6 +245,121 @@ int main(int argc, char** argv)
         # The file may be XML or binary for CoreFoundation; only the kernel needs XML.
         self.assertIn('CFPropertyListCreateWithData(', added)
         self.assertIn('kSCPropSystemComputerNameEncoding', added)
+
+    # The keyboard input sources of a new macOS 15.5 account, in com.apple.HIToolbox.
+    @staticmethod
+    def layout_source(layout_id, name):
+        return {'InputSourceKind': 'Keyboard Layout', 'KeyboardLayout ID': layout_id,
+                'KeyboardLayout Name': name}
+
+    def input_sources(self, source_id, layout_id, name):
+        source = self.layout_source(layout_id, name)
+        palette = {'Bundle ID': 'com.apple.CharacterPaletteIM', 'InputSourceKind': 'Non Keyboard Input Method'}
+        press_and_hold = {'Bundle ID': 'com.apple.PressAndHold', 'InputSourceKind': 'Non Keyboard Input Method'}
+        return {
+            'AppleCurrentKeyboardLayoutInputSourceID': source_id,
+            'AppleEnabledInputSources': [source, palette, press_and_hold],
+            'AppleSelectedInputSources': [source, press_and_hold],
+        }
+
+    def test_new_account_gets_input_sources_for_the_host_layout(self):
+        self.assertEqual(self.run_tool('--keyboard-layout', 'pl', '--check'), 1)
+        self.assertEqual(self.run_tool('--keyboard-layout', 'pl', '--write'), 0)
+        path = self.prefs / 'com.apple.HIToolbox.plist'
+        # A binary 0600 file, as cfprefsd writes a user domain.
+        self.assertTrue(path.read_bytes().startswith(b'bplist00'))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.get('com.apple.HIToolbox.plist'),
+                         self.input_sources('com.apple.keylayout.PolishPro', 30788, 'Polish Pro'))
+        # Enabled sources make the domain the user's: a later host layout changes nothing.
+        self.assertEqual(self.run_tool('--keyboard-layout', 'de', '--check'), 0)
+
+    def test_unknown_or_missing_host_layout_presents_us(self):
+        for layout in ('xx', 'pl:qwertz', 'ru', ''):
+            with self.subTest(layout=layout):
+                path = self.prefs / 'com.apple.HIToolbox.plist'
+                path.unlink(missing_ok=True)
+                self.assertEqual(self.run_tool('--keyboard-layout', layout, '--write'), 0)
+                self.assertEqual(self.get('com.apple.HIToolbox.plist'),
+                                 self.input_sources('com.apple.keylayout.US', 0, 'U.S.'))
+
+    def test_existing_input_source_keys_are_kept(self):
+        self.put('com.apple.HIToolbox.plist', {'AppleCurrentKeyboardLayoutInputSourceID': 'com.apple.keylayout.ABC',
+                                               'AppleFnUsageType': 1})
+        self.assertEqual(self.run_tool('--keyboard-layout', 'gb', '--write'), 0)
+        wanted = self.input_sources('com.apple.keylayout.British', 2, 'British')
+        wanted.update({'AppleCurrentKeyboardLayoutInputSourceID': 'com.apple.keylayout.ABC',
+                       'AppleFnUsageType': 1})
+        self.assertEqual(self.get('com.apple.HIToolbox.plist'), wanted)
+
+    def test_enabled_input_sources_or_unreadable_domain_are_left_alone(self):
+        path = self.prefs / 'com.apple.HIToolbox.plist'
+        self.put('com.apple.HIToolbox.plist', {'AppleEnabledInputSources': []})
+        before = path.read_bytes()
+        self.assertEqual(self.run_tool('--keyboard-layout', 'de', '--write'), 0)
+        self.assertEqual(path.read_bytes(), before)
+        path.write_bytes(b'not a plist')
+        self.assertEqual(self.run_tool('--keyboard-layout', 'de', '--write'), 0)
+        self.assertEqual(path.read_bytes(), b'not a plist')
+
+    def test_input_sources_join_the_empty_languages_cleanup(self):
+        self.put('com.apple.HIToolbox.plist', {'AppleLanguages': []})
+        self.assertEqual(self.run_tool('--keyboard-layout', 'fr', '--write'), 0)
+        self.assertEqual(self.get('com.apple.HIToolbox.plist'),
+                         self.input_sources('com.apple.keylayout.French', 1, 'French'))
+        self.assertEqual(self.run_tool('--keyboard-layout', 'fr', '--check'), 0)
+
+    def test_layout_table_maps_xkb_to_macos_layouts(self):
+        self.assertEqual(locale_tool.MAC_LAYOUTS, {
+            'US': (0, 'U.S.'), 'British': (2, 'British'), 'German': (3, 'German'),
+            'French': (1, 'French'), 'PolishPro': (30788, 'Polish Pro'),
+            'Dvorak': (16300, 'Dvorak'), 'Colemak': (12825, 'Colemak')})
+        self.assertLessEqual(set(locale_tool.XKB_LAYOUTS.values()), set(locale_tool.MAC_LAYOUTS))
+        mac = locale_tool.mac_layout
+        self.assertEqual(mac(('us', '')), 'US')
+        self.assertEqual(mac(('us', 'dvorak')), 'Dvorak')
+        self.assertEqual(mac(('us', 'colemak')), 'Colemak')
+        self.assertEqual(mac(('gb', 'extd')), 'British')
+        self.assertEqual(mac(('de', 'nodeadkeys')), 'German')
+        self.assertEqual(mac(('fr', '')), 'French')
+        self.assertEqual(mac(('pl', '')), 'PolishPro')
+        # Only the listed pairs: an unlisted variant or layout presents U.S.
+        self.assertEqual(mac(('pl', 'qwertz')), 'US')
+        self.assertEqual(mac(('ru', '')), 'US')
+        self.assertEqual(mac(None), 'US')
+
+    def test_host_layout_detection_order(self):
+        outputs = {
+            'setxkbmap': 'rules:      evdev\nmodel:      pc105\nlayout:     pl,us\nvariant:    ,\n',
+            'localectl': '   System Locale: LANG=en_GB.UTF-8\n       X11 Layout: de\n      X11 Variant: nodeadkeys\n',
+        }
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv[0])
+            if argv[0] not in outputs:
+                raise FileNotFoundError(argv[0])
+            return subprocess.CompletedProcess(argv, 0, stdout=outputs[argv[0]], stderr='')
+
+        keyboard = Path(self.tmp.name) / 'keyboard'
+        keyboard.write_text('XKBMODEL="pc105"\nXKBLAYOUT="gb,us"\nXKBVARIANT="extd,"\n')
+        detect = locale_tool.detect_host_layout
+        # With a display the session's own layout wins; the first of several is used.
+        self.assertEqual(detect({'DISPLAY': ':1'}, run, (keyboard,)), ('pl', ''))
+        self.assertEqual(calls, ['setxkbmap'])
+        self.assertEqual(detect({}, run, (keyboard,)), ('de', 'nodeadkeys'))
+        del outputs['localectl']
+        self.assertEqual(detect({'DISPLAY': ':1'}, lambda argv, **kw: subprocess.CompletedProcess(
+            argv, 1, stdout='', stderr=''), (Path(self.tmp.name) / 'missing', keyboard)), ('gb', 'extd'))
+        self.assertIsNone(detect({}, run, (Path(self.tmp.name) / 'missing',)))
+
+    def test_main_detects_the_host_layout_without_an_override(self):
+        with mock.patch.object(locale_tool, 'detect_host_layout', return_value=('de', '')) as detect:
+            self.assertEqual(locale_tool.main(['--prefix', str(self.prefix), '--guest-user', 'pedro',
+                                               '--locale', 'en_GB', '--write']), 0)
+        detect.assert_called_once_with()
+        self.assertEqual(self.get('com.apple.HIToolbox.plist')['AppleCurrentKeyboardLayoutInputSourceID'],
+                         'com.apple.keylayout.German')
 
     def test_install_provisions_language_preferences(self):
         script = (ROOT / 'scripts/install-runtime.sh').read_text()

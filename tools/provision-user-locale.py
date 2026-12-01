@@ -20,10 +20,14 @@ prefix:
   right single quotation mark) and the LocalHostName macOS derives from it
   ("<first name>s-MacBook-Pro"), each only when
   it is missing, and keeps that file XML (the kernel's kern.hostname reader
-  parses XML only), and
+  parses XML only),
 - removes the empty AppleLanguages arrays Darling wrote into application
   domains, deleting a domain file that held nothing else (macOS has no such
-  file).
+  file), and
+- gives ~/Library/Preferences/com.apple.HIToolbox.plist the keyboard input
+  sources Setup Assistant enables, for the macOS layout matching the host's
+  XKB layout (U.S. when it has no match), only when the domain lists no
+  enabled input sources; keys already present are never changed.
 
 Without --write it lists the changes; --check exits nonzero if any are needed.
 """
@@ -33,7 +37,9 @@ import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import os
 import re
+import subprocess
 import sys
 
 _spec = importlib.util.spec_from_file_location(
@@ -87,6 +93,43 @@ RIGHT_TO_LEFT_DEFAULTS = {
     'NSFont': 'GeezaPro',
     'NSFixedPitchFont': 'GeezaPro',
 }
+# The keyboard input sources Setup Assistant enables for the keyboard layout it
+# chose, in the user's com.apple.HIToolbox domain (a 0600 file cfprefsd writes).
+HITOOLBOX = 'com.apple.HIToolbox.plist'
+# Host XKB (layout, variant) -> macOS keyboard layout (input source ID suffix,
+# "KeyboardLayout ID", "KeyboardLayout Name"). Linux "pl" is the Polish
+# programmer's layout (QWERTY, AltGr diacritics), which macOS calls Polish Pro.
+# Any layout or variant not listed presents U.S.
+MAC_LAYOUTS = {
+    'US': (0, 'U.S.'),
+    'British': (2, 'British'),
+    'German': (3, 'German'),
+    'French': (1, 'French'),
+    'PolishPro': (30788, 'Polish Pro'),
+    'Dvorak': (16300, 'Dvorak'),
+    'Colemak': (12825, 'Colemak'),
+}
+XKB_LAYOUTS = {
+    ('us', ''): 'US',
+    ('us', 'mac'): 'US',
+    ('us', 'dvorak'): 'Dvorak',
+    ('us', 'colemak'): 'Colemak',
+    ('gb', ''): 'British',
+    ('gb', 'extd'): 'British',
+    ('gb', 'mac'): 'British',
+    ('de', ''): 'German',
+    ('de', 'nodeadkeys'): 'German',
+    ('de', 'mac'): 'German',
+    ('de', 'mac_nodeadkeys'): 'German',
+    ('fr', ''): 'French',
+    ('fr', 'mac'): 'French',
+    ('pl', ''): 'PolishPro',
+}
+DEFAULT_MAC_LAYOUT = 'US'
+XKB_NAME_RE = re.compile(r'^[A-Za-z0-9_-]{1,32}$')
+# Inside Toolbox or distrobox the host's own files are under /run/host.
+KEYBOARD_FILES = (Path('/run/host/etc/default/keyboard'), Path('/etc/default/keyboard'))
+COMMAND_TIMEOUT = 5
 
 
 def check_locale(locale):
@@ -236,7 +279,111 @@ def system_names(prefix, guest_user):
     return [('write-xml', path, wanted)]
 
 
-def plan(prefix, guest_user, locale):
+def first_xkb_entry(layouts, variants=''):
+    """(layout, variant) for the first layout of a comma-separated XKB list, or None."""
+    layout = (layouts or '').split(',')[0].strip()
+    variant = (variants or '').split(',')[0].strip()
+    if not XKB_NAME_RE.match(layout):
+        return None
+    if variant and not XKB_NAME_RE.match(variant):
+        variant = ''
+    return layout, variant
+
+
+def parse_fields(text, separator, layout_key, variant_key):
+    values = {}
+    for line in text.splitlines():
+        key, found, value = line.partition(separator)
+        if found:
+            values[key.strip()] = value.strip().strip('"\'')
+    return first_xkb_entry(values.get(layout_key), values.get(variant_key))
+
+
+def run_command(argv, run):
+    try:
+        result = run(argv, capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def detect_host_layout(env=None, run=subprocess.run, keyboard_files=KEYBOARD_FILES):
+    """The host session's first XKB (layout, variant): `setxkbmap -query` when a
+    display is set, then localectl's X11 layout, then /etc/default/keyboard.
+    A modifier remapper such as Kinto leaves the layout alone. None when no
+    source answers."""
+    env = os.environ if env is None else env
+    if env.get('DISPLAY'):
+        output = run_command(['setxkbmap', '-query'], run)
+        found = output and parse_fields(output, ':', 'layout', 'variant')
+        if found:
+            return found
+    output = run_command(['localectl', 'status'], run)
+    found = output and parse_fields(output, ':', 'X11 Layout', 'X11 Variant')
+    if found:
+        return found
+    for path in keyboard_files:
+        try:
+            text = path.read_text(errors='replace')
+        except OSError:
+            continue
+        found = parse_fields(text, '=', 'XKBLAYOUT', 'XKBVARIANT')
+        if found:
+            return found
+    return None
+
+
+def mac_layout(xkb):
+    """The macOS layout name (a MAC_LAYOUTS key) for an XKB (layout, variant)."""
+    return XKB_LAYOUTS.get(tuple(xkb), DEFAULT_MAC_LAYOUT) if xkb else DEFAULT_MAC_LAYOUT
+
+
+def input_source_values(layout):
+    """The com.apple.HIToolbox keys a new macOS 15.5 account has for one keyboard
+    layout (measured on the reference Mac: the layout, Character Palette and
+    Press and Hold enabled; the layout and Press and Hold selected)."""
+    layout_id, name = MAC_LAYOUTS[layout]
+
+    def source():
+        return {'InputSourceKind': 'Keyboard Layout', 'KeyboardLayout ID': layout_id,
+                'KeyboardLayout Name': name}
+
+    def method(bundle_id):
+        return {'Bundle ID': bundle_id, 'InputSourceKind': 'Non Keyboard Input Method'}
+
+    return {
+        'AppleCurrentKeyboardLayoutInputSourceID': 'com.apple.keylayout.' + layout,
+        'AppleEnabledInputSources': [
+            source(), method('com.apple.CharacterPaletteIM'), method('com.apple.PressAndHold'),
+        ],
+        'AppleSelectedInputSources': [source(), method('com.apple.PressAndHold')],
+    }
+
+
+def input_sources(preferences, layout, current=None):
+    """[(action, path, data)] for the user's keyboard input sources, or []. A
+    domain that already lists enabled sources, or that cannot be read, is
+    the user's and stays as it is; otherwise only missing keys are added.
+    current, when given, is the domain's content as already planned."""
+    path = preferences / HITOOLBOX
+    if path.is_symlink():
+        return []
+    if current is None:
+        current = {}
+        if path.exists():
+            try:
+                current = read_plist(path)
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                return []
+    if 'AppleEnabledInputSources' in current:
+        return []
+    wanted = dict(current)
+    for key, value in input_source_values(layout).items():
+        wanted.setdefault(key, value)
+    return [('write', path, wanted)] if wanted != current else []
+
+
+def plan(prefix, guest_user, locale, keyboard_layout=DEFAULT_MAC_LAYOUT):
     """Return [(action, path, data)] with action 'write', 'write-system' or 'delete'."""
     preferences = checked_path(prefix, 'Users/%s/Library/Preferences' % guest_user)
     changes = []
@@ -270,6 +417,16 @@ def plan(prefix, guest_user, locale):
                 continue
             rest = {key: value for key, value in data.items() if key != 'AppleLanguages'}
             changes.append(('delete', path, None) if not rest else ('write', path, rest))
+    # The empty AppleLanguages cleanup may already rewrite the HIToolbox domain;
+    # add the input sources to what that change leaves.
+    hitoolbox = preferences / HITOOLBOX
+    earlier = next((change for change in changes if change[1] == hitoolbox), None)
+    if earlier:
+        added = input_sources(preferences, keyboard_layout, earlier[2] or {})
+        if added:
+            changes[changes.index(earlier)] = added[0]
+    else:
+        changes.extend(input_sources(preferences, keyboard_layout))
     return changes
 
 
@@ -300,6 +457,8 @@ def main(argv=None):
     parser.add_argument('--prefix', type=Path)
     parser.add_argument('--guest-user')
     parser.add_argument('--locale')
+    parser.add_argument('--keyboard-layout', metavar='LAYOUT[:VARIANT]',
+                        help='host XKB layout to present (default: detect the host session layout)')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--write', action='store_true')
     mode.add_argument('--check', action='store_true')
@@ -310,7 +469,12 @@ def main(argv=None):
     locale = args.locale or config.get('locale') or 'en_US'
     if not guest_user or '/' in guest_user or guest_user in ('.', '..'):
         parser.error('a guest user name is required (--guest-user or build/config.json)')
-    changes = plan(prefix.resolve(), guest_user, locale)
+    if args.keyboard_layout is not None:
+        layout, _, variant = args.keyboard_layout.partition(':')
+        xkb = first_xkb_entry(layout, variant)
+    else:
+        xkb = detect_host_layout()
+    changes = plan(prefix.resolve(), guest_user, locale, mac_layout(xkb))
     for action, path, data in changes:
         print('%s %s' % (action, path))
     if args.check:
