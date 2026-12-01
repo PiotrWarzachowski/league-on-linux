@@ -17517,7 +17517,7 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..8d1afdaf 100644
+index a3f27fbf..82f57d60 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
 @@ -36,6 +36,10 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -17531,10 +17531,40 @@ index a3f27fbf..8d1afdaf 100644
  #include "../shellspawn/shellspawn.h"
  #include "darling.h"
  #include "darling-config.h"
-@@ -48,9 +52,24 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -48,9 +52,54 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  
  char *prefix;
  uid_t g_originalUid, g_originalGid;
++
++// darling-lol: the guest path of a host path. A file inside the prefix is the
++// guest's own file, so it gets its macOS path (/Users/..., /Applications/...),
++// as a program started on a Mac sees it; anything else is reached through
++// SYSTEM_ROOT. Returns a malloc'd string.
++static char* guestPathForHostPath(const char* hostPath)
++{
++	char* root = prefix ? realpath(prefix, NULL) : NULL;
++	char* out;
++
++	if (root != NULL)
++	{
++		size_t len = strlen(root);
++		while (len > 1 && root[len - 1] == '/')
++			len--;
++		if (len > 1 && strncmp(hostPath, root, len) == 0
++			&& (hostPath[len] == '/' || hostPath[len] == '\0'))
++		{
++			out = strdup(hostPath[len] ? hostPath + len : "/");
++			free(root);
++			return out;
++		}
++		free(root);
++	}
++
++	out = malloc(strlen(SYSTEM_ROOT) + strlen(hostPath) + 1);
++	strcpy(out, SYSTEM_ROOT);
++	strcat(out, hostPath);
++	return out;
++}
 +
 +// The guest credentials of the user's sessions: macOS gives the first local
 +// account uid 501 and the staff group. They are darlingserver's per-process
@@ -17556,7 +17586,7 @@ index a3f27fbf..8d1afdaf 100644
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -167,6 +186,8 @@ int main(int argc, char ** argv)
+@@ -167,6 +216,8 @@ int main(int argc, char ** argv)
  	// If prefix's init is not running, start it up
  	if (pidInit == 0)
  	{
@@ -17565,7 +17595,7 @@ index a3f27fbf..8d1afdaf 100644
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +195,9 @@ int main(int argc, char ** argv)
+@@ -174,6 +225,9 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
@@ -17575,7 +17605,7 @@ index a3f27fbf..8d1afdaf 100644
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -186,6 +210,9 @@ int main(int argc, char ** argv)
+@@ -186,6 +240,9 @@ int main(int argc, char ** argv)
  		}
  	}
  
@@ -17585,7 +17615,18 @@ index a3f27fbf..8d1afdaf 100644
  #if USE_LINUX_4_11_HACK
  	joinNamespace(pidInit, CLONE_NEWNS, "mnt");
  #endif
-@@ -590,13 +617,12 @@ void setupShellspawnEnv(int sockfd)
+@@ -220,9 +277,7 @@ int main(int argc, char ** argv)
+ 			return 1;
+ 		}
+ 
+-		fullPath = malloc(strlen(SYSTEM_ROOT) + strlen(path) + 1);
+-		strcpy(fullPath, SYSTEM_ROOT);
+-		strcat(fullPath, path);
++		fullPath = guestPathForHostPath(path);
+ 		free(path);
+ 
+ 		argv[argvIndex] = fullPath;
+@@ -590,13 +645,12 @@ void setupShellspawnEnv(int sockfd)
  	char buffer2[4096];
  
  	// Push environment variables
@@ -17605,7 +17646,17 @@ index a3f27fbf..8d1afdaf 100644
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -645,7 +671,7 @@ void setupWorkingDir(int sockfd)
+@@ -638,14 +692,14 @@ void setupShellspawnEnv(int sockfd)
+ 
+ void setupWorkingDir(int sockfd)
+ {
+-	char buffer2[4096];
+-	snprintf(buffer2, sizeof(buffer2), SYSTEM_ROOT "%s", g_workingDirectory);
+-	pushShellspawnCommand(sockfd, SHELLSPAWN_CHDIR, buffer2);
++	char* guestDir = guestPathForHostPath(g_workingDirectory);
++	pushShellspawnCommand(sockfd, SHELLSPAWN_CHDIR, guestDir);
++	free(guestDir);
+ }
  
  void setupIDs(int sockfd)
  {
@@ -17614,7 +17665,7 @@ index a3f27fbf..8d1afdaf 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +964,79 @@ void createDir(const char* path)
+@@ -938,6 +992,79 @@ void createDir(const char* path)
  	}
  }
  
@@ -17694,7 +17745,7 @@ index a3f27fbf..8d1afdaf 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1076,676 @@ int checkPrefixDir()
+@@ -977,12 +1104,676 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -18373,7 +18424,7 @@ index a3f27fbf..8d1afdaf 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -995,10 +1758,8 @@ void setupPrefix()
+@@ -995,10 +1786,8 @@ void setupPrefix()
  		"/private/var/log",
  		"/private/var/db",
  		"/private/etc",
@@ -18386,21 +18437,21 @@ index a3f27fbf..8d1afdaf 100644
  	};
  
  	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
-@@ -1018,68 +1779,10 @@ void setupPrefix()
+@@ -1018,68 +1807,10 @@ void setupPrefix()
  		createDir(path);
  	}
  
 -	// create passwd, master.passwd, and group
--
++	linkGuestVar();
++	writeAccountFiles();
++	writeTimeZoneLink();
+ 
 -	passwd_entry = getpwuid(g_originalUid);
 -	if (!passwd_entry) {
 -		fprintf(stderr, "Failed to find Linux /etc/passwd entry for current user\n");
 -		exit(1);
 -	}
-+	linkGuestVar();
-+	writeAccountFiles();
-+	writeTimeZoneLink();
- 
+-
 -	path[plen] = '\0';
 -	strcat(path, "/private/etc/passwd");
 -	file = fopen(path, "w");
