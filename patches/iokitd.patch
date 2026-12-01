@@ -2427,10 +2427,10 @@ index 82c10db..ecd0b3d 100644
  #endif
 diff --git a/src/LogindSleep.c b/src/LogindSleep.c
 new file mode 100644
-index 0000000..1d6aa79
+index 0000000..fe69c6f
 --- /dev/null
 +++ b/src/LogindSleep.c
-@@ -0,0 +1,455 @@
+@@ -0,0 +1,475 @@
 +/*
 + This file is part of Darling.
 +
@@ -2792,13 +2792,28 @@ index 0000000..1d6aa79
 +	free(l);
 +}
 +
++int iokitd_system_bus_addresses(const struct iokitd_logind_api* api,
++	const char* addresses[IOKITD_SYSTEM_BUS_CANDIDATES])
++{
++	const char* address = api->getenv("DBUS_SYSTEM_BUS_ADDRESS");
++
++	if (address != NULL && address[0] != '\0')
++	{
++		addresses[0] = address;
++		return 1;
++	}
++	addresses[0] = IOKITD_LOGIND_DEFAULT_SYSTEM_BUS;
++	addresses[1] = IOKITD_LOGIND_CONTAINER_SYSTEM_BUS;
++	return 2;
++}
++
 +int iokitd_logind_start(const struct iokitd_logind_api* api,
 +	const struct iokitd_logind_callbacks* callbacks, void* context,
 +	struct iokitd_logind** ret)
 +{
 +	struct iokitd_logind* l;
-+	const char* address;
-+	int r;
++	const char* addresses[IOKITD_SYSTEM_BUS_CANDIDATES];
++	int count, i, r;
 +
 +	*ret = NULL;
 +	if (!api_complete(api) || callbacks == NULL)
@@ -2816,20 +2831,25 @@ index 0000000..1d6aa79
 +		: DEFAULT_LOGIND_DELAY_USEC - USEC_PER_SEC;
 +	pthread_mutex_init(&l->lock, NULL);
 +
-+	address = api->getenv("DBUS_SYSTEM_BUS_ADDRESS");
-+	if (address == NULL || address[0] == '\0')
-+		address = IOKITD_LOGIND_DEFAULT_SYSTEM_BUS;
-+
-+	l->address = strdup(address);
-+	if (!l->address)
++	count = iokitd_system_bus_addresses(api, addresses);
++	r = -IOKITD_LINUX_EINVAL;
++	for (i = 0; i < count; i++)
 +	{
-+		destroy(l);
-+		return -IOKITD_LINUX_ENOMEM;
++		free(l->address);
++		/* Reconnects reuse the address that worked. */
++		l->address = strdup(addresses[i]);
++		if (!l->address)
++		{
++			destroy(l);
++			return -IOKITD_LINUX_ENOMEM;
++		}
++		r = connect_bus(l);
++		if (r >= 0)
++			break;
 +	}
-+	r = connect_bus(l);
 +	if (r < 0)
 +	{
-+		log_message(l, "logind: cannot use the system bus at %s (%d)", address, r);
++		log_message(l, "logind: cannot use the system bus at %s (%d)", l->address, r);
 +		destroy(l);
 +		return r;
 +	}
@@ -2888,10 +2908,10 @@ index 0000000..1d6aa79
 +}
 diff --git a/src/LogindSleep.h b/src/LogindSleep.h
 new file mode 100644
-index 0000000..a161a68
+index 0000000..0f8ca49
 --- /dev/null
 +++ b/src/LogindSleep.h
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,160 @@
 +/*
 + This file is part of Darling.
 +
@@ -2946,6 +2966,9 @@ index 0000000..a161a68
 +#define IOKITD_LINUX_F_DUPFD_CLOEXEC 1030
 +
 +#define IOKITD_LOGIND_DEFAULT_SYSTEM_BUS "unix:path=/run/dbus/system_bus_socket"
++/* The host's system bus inside a distrobox, Toolbx or Flatpak container */
++#define IOKITD_LOGIND_CONTAINER_SYSTEM_BUS "unix:path=/run/host/run/dbus/system_bus_socket"
++#define IOKITD_SYSTEM_BUS_CANDIDATES 2
 +
 +/* Layout of sd_bus_error. */
 +struct iokitd_bus_error
@@ -3000,6 +3023,15 @@ index 0000000..a161a68
 +	uint64_t ack_timeout_usec;
 +};
 +
++/*
++ * System bus addresses to try, in order. DBUS_SYSTEM_BUS_ADDRESS, when set, is
++ * the only one, as for sd-bus and libdbus. Otherwise the standard socket, then
++ * the host's socket under /run/host, where containers that do not mount the
++ * host's /run (distrobox, Toolbx, Flatpak) expose it. Returns the count.
++ */
++int iokitd_system_bus_addresses(const struct iokitd_logind_api* api,
++	const char* addresses[IOKITD_SYSTEM_BUS_CANDIDATES]);
++
 +/* Shared host symbol table. Only implemented in the guest iokitd bridge. */
 +const struct iokitd_logind_api* iokitd_host_power_api(void);
 +
@@ -3014,8 +3046,8 @@ index 0000000..a161a68
 +struct iokitd_logind;
 +
 +/*
-+ * Connects to the system bus (DBUS_SYSTEM_BUS_ADDRESS or the standard
-+ * socket), subscribes to PrepareForSleep, takes the delay inhibitor and
++ * Connects to the first reachable iokitd_system_bus_addresses() entry,
++ * subscribes to PrepareForSleep, takes the delay inhibitor and
 + * starts the bus thread. A missing logind is not an error: no events arrive
 + * then. Returns 0 or a negative errno (no bus, incomplete api).
 + */
@@ -3042,10 +3074,10 @@ index 0000000..a161a68
 +#endif
 diff --git a/src/HostPowerInhibit.c b/src/HostPowerInhibit.c
 new file mode 100644
-index 0000000..cdcb933
+index 0000000..4103f63
 --- /dev/null
 +++ b/src/HostPowerInhibit.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,128 @@
 +/* Host power-save inhibitors. GPL-3.0-or-later, like iokitd. */
 +#include "HostPowerInhibit.h"
 +#include <stdio.h>
@@ -3073,14 +3105,12 @@ index 0000000..cdcb933
 +    return r;
 +}
 +
-+static int take_idle_lock(struct iokitd_power_inhibit* inhibitor)
++static int take_idle_lock_at(struct iokitd_power_inhibit* inhibitor, const char* address)
 +{
 +    const struct iokitd_logind_api* api = &inhibitor->api;
-+    const char* address = api->getenv("DBUS_SYSTEM_BUS_ADDRESS");
 +    struct iokitd_bus_error error = {0};
 +    void *bus = NULL, *reply = NULL;
 +    int fd = -1;
-+    if (!address || !address[0]) address = IOKITD_LOGIND_DEFAULT_SYSTEM_BUS;
 +    int r = connect_bus(api, address, &bus);
 +    if (r >= 0)
 +        r = api->sd_bus_call_method(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
@@ -3094,6 +3124,18 @@ index 0000000..cdcb933
 +    if (reply) api->sd_bus_message_unref(reply);
 +    api->sd_bus_error_free(&error);
 +    if (bus) api->sd_bus_flush_close_unref(bus);
++    return r;
++}
++
++static int take_idle_lock(struct iokitd_power_inhibit* inhibitor)
++{
++    const char* addresses[IOKITD_SYSTEM_BUS_CANDIDATES];
++    int count = iokitd_system_bus_addresses(&inhibitor->api, addresses);
++    int r = -IOKITD_LINUX_EINVAL;
++    /* In a container the standard socket is often missing; the host's is
++     * then under /run/host. */
++    for (int i = 0; i < count && r < 0; i++)
++        r = take_idle_lock_at(inhibitor, addresses[i]);
 +    return r;
 +}
 +
@@ -3189,10 +3231,10 @@ index 0000000..fed7fbe
 +#endif
 +#endif
 diff --git a/src/PowerAssertions.h b/src/PowerAssertions.h
-index 1e4a975..3b0d416 100644
+index 1e4a975..990b561 100644
 --- a/src/PowerAssertions.h
 +++ b/src/PowerAssertions.h
-@@ -28,11 +28,11 @@ void initPM();
+@@ -28,14 +28,17 @@ void initPM();
  class PowerAssertion
  {
  public:
@@ -3203,11 +3245,17 @@ index 1e4a975..3b0d416 100644
  	void delRef();
  protected:
 -	virtual void activate() = 0;
++	// Takes the host inhibitor; on failure deactivate() still runs later.
 +	virtual IOReturn activate() = 0;
  	virtual void deactivate() = 0;
++	virtual const char* name() const = 0;
  private:
  	int m_numHoldingApps = 0;
-@@ -44,15 +44,17 @@ private:
++	bool m_warned = false;
+ };
+ 
+ class AppAssertions
+@@ -44,15 +47,17 @@ private:
  	AppAssertions(int pid);
  	~AppAssertions();
  public:
@@ -3228,10 +3276,10 @@ index 1e4a975..3b0d416 100644
  private:
  	std::unordered_map<int, HeldAssertion> m_heldAssertions;
 diff --git a/src/PowerAssertions.mm b/src/PowerAssertions.mm
-index fa55d2f..810fe04 100644
+index fa55d2f..564b931 100644
 --- a/src/PowerAssertions.mm
 +++ b/src/PowerAssertions.mm
-@@ -19,9 +19,11 @@
+@@ -19,9 +19,12 @@
  
  #include "PowerAssertions.h"
  #include "PowerAssertionsX11.h"
@@ -3240,10 +3288,11 @@ index fa55d2f..810fe04 100644
  #include <iostream>
  #include <string>
 +#include <climits>
++#include <os/log.h>
  #include <CoreFoundation/CoreFoundation.h>
  #include <bsm/libbsm.h>
  #import <Foundation/NSString.h>
-@@ -30,34 +32,52 @@ extern "C" {
+@@ -30,34 +33,64 @@ extern "C" {
  #include "powermanagementServer.h"
  }
  
@@ -3256,6 +3305,7 @@ index fa55d2f..810fe04 100644
 +		return api && iokitd_power_inhibit_create(api, 0, &m_host) == 0
 +			? kIOReturnSuccess : kIOReturnNotReady;
 +	}
++	const char* name() const override { return "system idle sleep"; }
 +	void deactivate() override
 +	{
 +		iokitd_power_inhibit_destroy(m_host);
@@ -3292,11 +3342,22 @@ index fa55d2f..810fe04 100644
 -void PowerAssertion::addRef()
 +IOReturn PowerAssertion::addRef()
  {
++	// macOS always grants a valid assertion; whether the host stays awake is
++	// best effort. Without logind (no system bus, no libsystemd) or a desktop
++	// inhibitor, the assertion is still held and reported, and released as
++	// usual; activation is retried each time the first holder arrives.
  	if (m_numHoldingApps == 0)
 -		activate();
 +	{
 +		IOReturn result = activate();
-+		if (result != kIOReturnSuccess) return result;
++		if (result != kIOReturnSuccess && !m_warned)
++		{
++			os_log(OS_LOG_DEFAULT, "iokitd: cannot inhibit host %{public}s (0x%x); "
++				"assertion granted without a host inhibitor", name(), result);
++			m_warned = true;
++		}
++		else if (result == kIOReturnSuccess)
++			m_warned = false;
 +	}
  	m_numHoldingApps++;
 +	return kIOReturnSuccess;
@@ -3310,7 +3371,7 @@ index fa55d2f..810fe04 100644
  		deactivate();
  }
  
-@@ -66,37 +86,31 @@ AppAssertions::AppAssertions(int pid)
+@@ -66,37 +99,31 @@ AppAssertions::AppAssertions(int pid)
  	m_processSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
  	if (!m_processSource)
  		throw std::runtime_error("dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC) failed");
@@ -3363,7 +3424,7 @@ index fa55d2f..810fe04 100644
  	}
  	catch (const std::exception& e)
  	{
-@@ -108,126 +122,168 @@ AppAssertions* AppAssertions::get(int pid)
+@@ -108,126 +135,168 @@ AppAssertions* AppAssertions::get(int pid)
  AppAssertions::HeldAssertion* AppAssertions::getAssertion(int assertionId)
  {
  	auto it = m_heldAssertions.find(assertionId);
@@ -3624,10 +3685,10 @@ index fa55d2f..810fe04 100644
 +	return KERN_SUCCESS;
  }
 diff --git a/src/PowerAssertionsX11.h b/src/PowerAssertionsX11.h
-index 2905edd..3b4ea10 100644
+index 2905edd..b2a7e02 100644
 --- a/src/PowerAssertionsX11.h
 +++ b/src/PowerAssertionsX11.h
-@@ -20,12 +20,16 @@
+@@ -20,12 +20,17 @@
  #ifndef POWERASSERTIONSX11_H
  #define POWERASSERTIONSX11_H
  #include "PowerAssertions.h"
@@ -3639,6 +3700,7 @@ index 2905edd..3b4ea10 100644
 -	void activate() override;
 +	IOReturn activate() override;
  	void deactivate() override;
++	const char* name() const override { return "display sleep"; }
 +private:
 +	struct iokitd_power_inhibit* m_host = nullptr;
 +	bool m_changedDPMS = false;
@@ -3646,26 +3708,29 @@ index 2905edd..3b4ea10 100644
  
  #endif
 diff --git a/src/PowerAssertionsX11.mm b/src/PowerAssertionsX11.mm
-index 7a6fcfa..26a7d68 100644
+index 7a6fcfa..4c58626 100644
 --- a/src/PowerAssertionsX11.mm
 +++ b/src/PowerAssertionsX11.mm
-@@ -26,28 +26,37 @@
+@@ -26,28 +26,38 @@
  #include <X11/extensions/dpms.h>
  #undef BOOL
  
 -void PowerAssertionPreventDisplaySleep::activate()
 +IOReturn PowerAssertionPreventDisplaySleep::activate()
  {
--	Display* display = IODisplayConnectX11::getDisplay();
--	if (!display)
--		return;
 +	const auto* api = iokitd_host_power_api();
 +	if (api && iokitd_power_inhibit_create(api, 1, &m_host) == 0)
 +		return kIOReturnSuccess;
- 
++
 +	// Desktop inhibition is preferred on Wayland; retain the real X11
-+	// fallback when no ScreenSaver service is available.
-+	Display* display = IODisplayConnectX11::getDisplay();
++	// fallback when no ScreenSaver service is available. A display assertion
++	// also keeps the system awake, so take the idle lock on its own first.
++	if (api)
++		iokitd_power_inhibit_create(api, 0, &m_host);
+ 	Display* display = IODisplayConnectX11::getDisplay();
+-	if (!display)
+-		return;
+-
  	int eventBase, errorBase;
 -	if (DPMSQueryExtension(display, &eventBase, &errorBase))
 -	{
@@ -3675,9 +3740,7 @@ index 7a6fcfa..26a7d68 100644
 +	unsigned char enabled;
 +	if (!display || !DPMSQueryExtension(display, &eventBase, &errorBase) ||
 +		!DPMSCapable(display) || !DPMSInfo(display, &power, &enabled))
-+		return kIOReturnNotReady;
-+	if (api)
-+		iokitd_power_inhibit_create(api, 0, &m_host);
++		return kIOReturnNotReady; // deactivate() releases any idle lock
 +	m_changedDPMS = enabled;
 +	if (m_changedDPMS) DPMSDisable(display);
 +	XFlush(display);

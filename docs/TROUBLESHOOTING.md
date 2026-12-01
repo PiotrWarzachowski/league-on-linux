@@ -1002,6 +1002,12 @@ XAUTHORITY=$(ls /var/run/sddm/* | head -1) DISPLAY=:0 EGL_PLATFORM=x11 darling s
 
 `bash tools/env-check.sh` now probes the display with `xdpyinfo` in the environment Darling inherits, tries the `:0` fallback that `iokitd` uses, and warns only when both fail. That check is advisory: without X11/EGL the runtime still boots, but the game cannot render.
 
+## The PC sleeps or blanks during client videos
+
+`iokitd` holds power assertions (`IOPMAssertionCreate`, such as Chromium's `PreventUserIdleSystemSleep` while a video plays) as a logind `idle` inhibitor on the host's system bus. It uses `DBUS_SYSTEM_BUS_ADDRESS` when that is set. Otherwise it tries `/run/dbus/system_bus_socket` and then `/run/host/run/dbus/system_bus_socket`, where distrobox and Toolbx expose the host bus. Earlier builds tried only the first socket, which a distrobox container does not have, so every assertion failed with `-536870184` (`kIOReturnNotReady`) in the League client log.
+
+As on macOS, creating an assertion now always succeeds. When neither logind nor the desktop ScreenSaver can be reached, `iokitd` logs `cannot inhibit host … assertion granted without a host inhibitor` once, and the host may still idle-sleep or blank the screen. `systemd-inhibit --list` on the host shows the Darling entry while an assertion is held.
+
 ## Blocky video or flickering startup logo
 
 The first dynamically resolved GL call could lose floating-point arguments during ELF symbol lookup. Chromium's linear sampler request then failed and left nearest sampling. The generated resolver now preserves those registers. Install both the rebuilt native `libGL.dylib` in `RuntimeLibraries` and the OpenGL framework's library copy using the paired runtime installer; the framework alone is insufficient.
