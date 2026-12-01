@@ -363,6 +363,10 @@ does (measured on the reference Mac, 2026-11-26):
   `kern.ipc.maxsockbuf` (8 MiB) and `kern.memorystatus_vm_pressure_level`
   (1, normal) exist with the macOS 15.5 defaults, so network and Chromium code
   that reads them gets a value instead of "unknown oid".
+- `kern.num_files` is the system-wide open-file count from
+  `/proc/sys/fs/file-nr` (capped at `kern.maxfiles`); `kern.tcsm_available`
+  and `kern.tcsm_enable` are 0 and `machdep.virtual_address_size` is 47, as on
+  macOS 15.5, which the Riot crash handler and CEF read.
 
 ## Guest system view: /dev, mounts, tools and caches
 
@@ -390,6 +394,20 @@ no devices, volumes or data.
   `/Volumes/SystemRoot`, not the container and host mounts stacked below them,
   and converts mount flags to their `MNT_*` meaning, which also corrects
   `statfs`/`fstatfs` flags.
+- `statfs`, `fstatfs` and `getfsstat` name the guest's volumes as macOS does:
+  the prefix root and the Linux disk file systems behind `/Volumes/SystemRoot`
+  (overlay, ext4, btrfs, xfs, tmpfs and similar) report `apfs` with `f_type`
+  0x1a and APFS's 1 MiB `f_iosize`; the guest `/dev` reports `devfs` on `/dev`.
+  FAT, exFAT, NTFS, ISO 9660, NFS and SMB keep their macOS names and Linux-only
+  file systems such as procfs keep their Linux names. `f_mntonname` is the
+  guest path of the listed volume (`/` or `/Volumes/SystemRoot`), never a host
+  path; `f_mntfromname` keeps the Linux source.
+- `route get` and `netstat -rn` read the host's IPv4 routing table. A
+  `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
+  is read-only (other messages fail with `EPERM`; nothing is broadcast), and
+  the `net.route` sysctl answers `NET_RT_DUMP`, `NET_RT_FLAGS` and
+  `NET_RT_DUMP2`, with interface indexes matching `getifaddrs`. Interface names
+  stay the Linux ones and IPv6 routes are not listed.
 - `ulimit -u` (`RLIMIT_NPROC`) is bounded by `kern.maxprocperuid` (soft) and
   `kern.maxproc` (hard) as in XNU; the Linux limit is left alone.
 - `defaults` behaves like macOS `/usr/bin/defaults`: it uses CFPreferences,

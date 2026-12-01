@@ -29,7 +29,7 @@ index e14e7ea..024981b 100644
  #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
  make_fat(system_kernel)
 diff --git a/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
-index 5b2e765..1603649 100644
+index 5b2e765..1136651 100644
 --- a/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 +++ b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 @@ -6,13 +6,12 @@ enable_language(ASM)
@@ -68,7 +68,15 @@ index 5b2e765..1603649 100644
  	src/linux_premigration/elfcalls_wrapper.c
  	src/linux_premigration/linux-syscall.S
  	src/linux_premigration/vchroot_userspace.c
-@@ -134,6 +135,7 @@ set(xnu_syscall_bsd_sources
+@@ -108,6 +109,7 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
+ 	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
+ 	src/xnu_syscall/bsd/helper/network/duct.c
++	src/xnu_syscall/bsd/helper/network/route.c
+ 
+ 	src/xnu_syscall/bsd/impl/audit/audit_addr.c
+ 	src/xnu_syscall/bsd/impl/audit/audit_session_join.c
+@@ -134,6 +136,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c
  	src/xnu_syscall/bsd/impl/guarded/guarded_kqueue_np.c
  	src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c
@@ -76,7 +84,7 @@ index 5b2e765..1603649 100644
  	src/xnu_syscall/bsd/impl/hfs/stub.c
  	src/xnu_syscall/bsd/impl/ioctl/ioctl.c
  	src/xnu_syscall/bsd/impl/kqueue/kevent.c
-@@ -144,6 +146,7 @@ set(xnu_syscall_bsd_sources
+@@ -144,6 +147,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/clonefile.c
  	src/xnu_syscall/bsd/impl/misc/csops.c
  	src/xnu_syscall/bsd/impl/misc/csrctl.c
@@ -84,7 +92,7 @@ index 5b2e765..1603649 100644
  	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
  	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
  	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
-@@ -153,7 +156,10 @@ set(xnu_syscall_bsd_sources
+@@ -153,7 +157,10 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/getrlimit.c
  	src/xnu_syscall/bsd/impl/misc/getrusage.c
  	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
@@ -95,7 +103,7 @@ index 5b2e765..1603649 100644
  	src/xnu_syscall/bsd/impl/misc/ptrace.c
  	src/xnu_syscall/bsd/impl/misc/reboot.c
  	src/xnu_syscall/bsd/impl/misc/setlogin.c
-@@ -162,6 +168,7 @@ set(xnu_syscall_bsd_sources
+@@ -162,6 +169,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/syscall.c
  	src/xnu_syscall/bsd/impl/misc/sysctl.c
  	src/xnu_syscall/bsd/impl/misc/thread_selfid.c
@@ -103,7 +111,7 @@ index 5b2e765..1603649 100644
  	src/xnu_syscall/bsd/impl/mman/madvise.c
  	src/xnu_syscall/bsd/impl/mman/mman.c
  	src/xnu_syscall/bsd/impl/mman/msync.c
-@@ -359,6 +366,11 @@ set(emulation_sources
+@@ -359,6 +367,11 @@ set(emulation_sources
  	${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c
  )
  
@@ -3803,7 +3811,7 @@ index f273989..d3b372f 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..f337a66 100644
+index bd9cdc2..4e16012 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -3822,7 +3830,7 @@ index bd9cdc2..f337a66 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
-@@ -23,6 +25,20 @@
+@@ -23,6 +25,23 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -3840,10 +3848,13 @@ index bd9cdc2..f337a66 100644
 +	_KERN_NUM_TASKTHREADS,
 +	_KERN_DEVELOPMENT,
 +	_KERN_MEMORYSTATUS_VM_PRESSURE_LEVEL,
++	_KERN_NUM_FILES,
++	_KERN_TCSM_AVAILABLE,
++	_KERN_TCSM_ENABLE,
  
  	_KERN_SEMMNS = 1000,
  };
-@@ -38,7 +54,6 @@ static sysctl_handler(handle_domainname);
+@@ -38,7 +57,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -3851,7 +3862,7 @@ index bd9cdc2..f337a66 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,6 +61,28 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,6 +64,31 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -3877,10 +3888,13 @@ index bd9cdc2..f337a66 100644
 +static sysctl_handler(handle_memorystatus_vm_pressure_level);
 +static sysctl_handler(handle_ipc_maxsockbuf);
 +static sysctl_handler(handle_ipc_somaxconn);
++static sysctl_handler(handle_num_files);
++static sysctl_handler(handle_tcsm_available);
++static sysctl_handler(handle_tcsm_enable);
  
  extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
  extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen);
-@@ -57,6 +94,19 @@ const struct known_sysctl sysctls_kern_sysv[] = {
+@@ -57,6 +100,19 @@ const struct known_sysctl sysctls_kern_sysv[] = {
  	{ .oid = -1 }
  };
  
@@ -3900,7 +3914,7 @@ index bd9cdc2..f337a66 100644
  const struct known_sysctl sysctls_kern[] = {
  	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
  	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
-@@ -76,7 +126,29 @@ const struct known_sysctl sysctls_kern[] = {
+@@ -76,7 +132,32 @@ const struct known_sysctl sysctls_kern[] = {
  	{ .oid = KERN_USRSTACK64, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "usrstack64", .handler = handle_usrstack64 },
  	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osproductversion", .handler = handle_osproductversion },
  	{ .oid = KERN_OSREV, .type = CTLTYPE_INT, .exttype = "I", .name = "osrevision", .handler = handle_osrevision },
@@ -3927,10 +3941,13 @@ index bd9cdc2..f337a66 100644
 +	{ .oid = KERN_IPC, .type = CTLTYPE_NODE, .exttype = "", .name = "ipc", .subctls = sysctls_kern_ipc },
 +	{ .oid = KERN_POSIX1, .type = CTLTYPE_INT, .exttype = "I", .name = "posix1version", .handler = handle_posix1version },
 +	{ .oid = _KERN_MEMORYSTATUS_VM_PRESSURE_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_vm_pressure_level", .handler = handle_memorystatus_vm_pressure_level },
++	{ .oid = _KERN_NUM_FILES, .type = CTLTYPE_INT, .exttype = "I", .name = "num_files", .handler = handle_num_files },
++	{ .oid = _KERN_TCSM_AVAILABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "tcsm_available", .handler = handle_tcsm_available },
++	{ .oid = _KERN_TCSM_ENABLE, .type = CTLTYPE_INT, .exttype = "I", .name = "tcsm_enable", .handler = handle_tcsm_enable },
  	{ .oid = -1 }
  };
  
-@@ -118,18 +190,15 @@ sysctl_handler(handle_procargs32)
+@@ -118,18 +199,15 @@ sysctl_handler(handle_procargs32)
  	return _sysctl_procargs(name[2], (char*) old, oldlen);
  }
  
@@ -3953,7 +3970,7 @@ index bd9cdc2..f337a66 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +208,23 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +217,23 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -3983,7 +4000,7 @@ index bd9cdc2..f337a66 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -242,32 +316,150 @@ sysctl_handler(handle_domainname)
+@@ -242,32 +325,213 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -3999,16 +4016,7 @@ index bd9cdc2..f337a66 100644
 + * maxfiles 49152, maxfilesperproc 24576, num_tasks 4096, num_threads 20480,
 + * num_taskthreads 4096. Darling used to report the host's pid_max here. */
 +struct scaled_limits
- {
--	char buf[16];
--	int fd = sys_open("/proc/sys/kernel/pid_max", BSD_O_RDONLY, 0);
--	int value = 1024;
--	int* ovalue = (int*) old;
--	
--	if (!oldlen)
--		return -EINVAL;
--	
--	if (fd >= 0)
++{
 +	int maxproc;
 +	int maxprocperuid;
 +	int maxfiles;
@@ -4033,26 +4041,15 @@ index bd9cdc2..f337a66 100644
 +
 +	/* scale_setup(), non-server branch */
 +	if (memory >= 3 * GIB)
- 	{
--		int rd = sys_read(fd, buf, sizeof(buf) - 1);
--		close_internal(fd);
--		
--		if (rd > 0)
++	{
 +		if (memory < 8 * GIB)
 +			scale = 2;
 +		else
- 		{
--			buf[rd] = '\0';
--			value = __simple_atoi(buf, NULL);
++		{
 +			unsigned long long s = memory / (4 * GIB);
 +			scale = (s > 16) ? 16 : (int) s;
- 		}
- 	}
--	
--	if (ovalue != NULL)
--		*ovalue = value;
--	*oldlen = sizeof(int);
--	
++		}
++	}
 +
 +	out->maxproc = XNU_X86_64_NPROC;
 +	out->maxprocperuid = XNU_X86_64_NPROC / 2;
@@ -4089,9 +4086,15 @@ index bd9cdc2..f337a66 100644
 +}
 +
 +static long copyout_int(int value, void* old, unsigned long* oldlen)
-+{
-+	if (!oldlen)
-+		return -EINVAL;
+ {
+-	char buf[16];
+-	int fd = sys_open("/proc/sys/kernel/pid_max", BSD_O_RDONLY, 0);
+-	int value = 1024;
+-	int* ovalue = (int*) old;
+-	
+ 	if (!oldlen)
+ 		return -EINVAL;
+-	
 +	sysctl_handle_size(sizeof(int));
 +	*((int*) old) = value;
 +	return 0;
@@ -4141,6 +4144,79 @@ index bd9cdc2..f337a66 100644
 +static sysctl_handler(handle_ipc_maxsockbuf) { return copyout_int(8 * 1024 * 1024, old, oldlen); }
 +static sysctl_handler(handle_ipc_somaxconn) { return copyout_int(128, old, oldlen); }
 +
++// darling-lol: TCSM (thread cross-core state mitigation) is not available on
++// Intel Macs; macOS 15.5 reports kern.tcsm_available 0 and kern.tcsm_enable 0.
++static sysctl_handler(handle_tcsm_available) { return copyout_int(0, old, oldlen); }
++static sysctl_handler(handle_tcsm_enable) { return copyout_int(0, old, oldlen); }
++
++/* darling-lol: kern.num_files is XNU's system-wide count of open files
++ * (nfiles; 6130 on an idle macOS 15.5 Mac). Linux keeps the same count as the
++ * first field of /proc/sys/fs/file-nr ("allocated free max"). XNU refuses to open
++ * a file past kern.maxfiles, so the count is capped there. The first number of
++ * text, or -1 when it starts with none. */
++static long parse_file_nr(const char* p)
++{
++	long value = 0;
++
++	while (*p == ' ' || *p == '\t')
++		p++;
++	if (*p < '0' || *p > '9')
++		return -1;
++	for (; *p >= '0' && *p <= '9'; p++)
++	{
++		if (value < 1000000000L)
++			value = value * 10 + (*p - '0');
++	}
++	return value;
++}
++
++static int num_files_value(long allocated, int maxfiles)
++{
++	if (allocated < 1)
++		return 1;
++	if (allocated > maxfiles)
++		return maxfiles;
++	return (int) allocated;
++}
++
++static sysctl_handler(handle_num_files)
++{
++	char text[96];
++	long allocated = -1, len;
++	int fd;
++	struct scaled_limits limits;
++
++	if (!oldlen)
++		return -EINVAL;
++	sysctl_handle_size(sizeof(int));
++
++	fd = sys_open_nocancel("/proc/sys/fs/file-nr", BSD_O_RDONLY, 0);
+ 	if (fd >= 0)
+ 	{
+-		int rd = sys_read(fd, buf, sizeof(buf) - 1);
++		len = sys_read_nocancel(fd, text, sizeof(text) - 1);
+ 		close_internal(fd);
+-		
+-		if (rd > 0)
++		if (len > 0)
+ 		{
+-			buf[rd] = '\0';
+-			value = __simple_atoi(buf, NULL);
++			text[len] = 0;
++			allocated = parse_file_nr(text);
+ 		}
+ 	}
+-	
+-	if (ovalue != NULL)
+-		*ovalue = value;
+-	*oldlen = sizeof(int);
+-	
++
++	get_scaled_limits(&limits);
++	*((int*) old) = num_files_value(allocated, limits.maxfiles);
++	return 0;
++}
++
 +// darling-lol: the SystemVersionCompat.plist ProductVersion, measured on macOS 15.5
 +static sysctl_handler(handle_osproductversioncompat)
 +{
@@ -4155,7 +4231,7 @@ index bd9cdc2..f337a66 100644
  	return 0;
  }
  
-@@ -342,3 +534,39 @@ static sysctl_handler(handle_osrevision) {
+@@ -342,3 +606,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -4196,7 +4272,7 @@ index bd9cdc2..f337a66 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
-index 4319355..65b2e58 100644
+index 4319355..52536b9 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
 @@ -2,8 +2,12 @@
@@ -4212,7 +4288,15 @@ index 4319355..65b2e58 100644
  #include <darling/emulation/conversion/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
-@@ -25,6 +29,7 @@ enum {
+@@ -14,6 +18,7 @@ extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);;
+ 
+ enum {
+ 	_MACHDEP_CPU = 1000,
++	_MACHDEP_VIRTUAL_ADDRESS_SIZE,
+ };
+ 
+ enum {
+@@ -25,6 +30,7 @@ enum {
  	_CPU_BRAND_STRING,
  	_CPU_FEATURES,
  	_CPU_CORE_COUNT,
@@ -4220,7 +4304,7 @@ index 4319355..65b2e58 100644
  };
  
  static sysctl_handler(handle_vendor);
-@@ -32,9 +37,39 @@ static sysctl_handler(handle_max_basic);
+@@ -32,9 +38,40 @@ static sysctl_handler(handle_max_basic);
  static sysctl_handler(handle_family);
  static sysctl_handler(handle_model);
  static sysctl_handler(handle_stepping);
@@ -4259,10 +4343,11 @@ index 4319355..65b2e58 100644
 +sysctl_handler(handle_features);
  static sysctl_handler(handle_core_count);
 +static sysctl_handler(handle_thread_count);
++static sysctl_handler(handle_virtual_address_size);
  
  const struct known_sysctl sysctls_machdep_cpu[] = {
      { .oid = _CPU_MAX_BASIC, .type = CTLTYPE_INT, .exttype = "I", .name = "max_basic", .handler = handle_max_basic },
-@@ -42,9 +77,10 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
+@@ -42,14 +79,16 @@ const struct known_sysctl sysctls_machdep_cpu[] = {
      { .oid = _CPU_FAMILY, .type = CTLTYPE_INT, .exttype = "I", .name = "family", .handler = handle_family },
  		{ .oid = _CPU_MODEL, .type = CTLTYPE_INT, .exttype = "I", .name = "model", .handler = handle_model },
  		{ .oid = _CPU_STEPPING, .type = CTLTYPE_INT, .exttype = "I", .name = "stepping", .handler = handle_stepping },
@@ -4274,7 +4359,13 @@ index 4319355..65b2e58 100644
  	{ .oid = -1 }
  };
  
-@@ -70,31 +106,100 @@ const struct known_sysctl sysctls_machdep[] = {
+ const struct known_sysctl sysctls_machdep[] = {
+ 	{ .oid = _MACHDEP_CPU, .type = CTLTYPE_NODE, .exttype = "", .name = "cpu", .subctls = sysctls_machdep_cpu },
++	{ .oid = _MACHDEP_VIRTUAL_ADDRESS_SIZE, .type = CTLTYPE_INT, .exttype = "I", .name = "virtual_address_size", .handler = handle_virtual_address_size },
+ 	{ .oid = -1 }
+ };
+ 
+@@ -70,31 +109,109 @@ const struct known_sysctl sysctls_machdep[] = {
  #endif
  
  
@@ -4316,6 +4407,18 @@ index 4319355..65b2e58 100644
 +	return 0;
 +}
 +
++// darling-lol: machdep.virtual_address_size is the number of user virtual
++// address bits; 47 on every x86_64 Mac (macOS 15.5 reports 47), the same
++// 128 TiB user half Linux x86-64 gives a process with 4-level paging.
++#define XNU_X86_64_VIRTUAL_ADDRESS_SIZE 47
++static sysctl_handler(handle_virtual_address_size)
+ {
+-        char tmp[64];
+-        __simple_sprintf(tmp, "%d", value);
+-        copyout_string(tmp, to_copy, to_copy_length);
++	return copyout_int32(XNU_X86_64_VIRTUAL_ADDRESS_SIZE, old, oldlen);
+ }
+ 
 +// ---------------------------------------------------------------------------
 +// The CPU identity node.
 +//
@@ -4335,16 +4438,13 @@ index 4319355..65b2e58 100644
 +
 +// Family/model/stepping from a leaf-1 signature (Intel SDM CPUID.1.EAX).
 +static unsigned int signature_family(unsigned int signature)
- {
--        char tmp[64];
--        __simple_sprintf(tmp, "%d", value);
--        copyout_string(tmp, to_copy, to_copy_length);
++{
 +	unsigned int base = (signature >> 8) & 0xfu;
 +	unsigned int extended = (signature >> 20) & 0xffu;
 +
 +	return base == 0xfu ? base + extended : base;
- }
- 
++}
++
 +static unsigned int signature_model(unsigned int signature)
 +{
 +	unsigned int base_family = (signature >> 8) & 0xfu;
@@ -4385,18 +4485,18 @@ index 4319355..65b2e58 100644
  	v.name[12] = 0;
  	copyout_string(v.name, (char*) old, oldlen);
  
-@@ -103,211 +208,202 @@ sysctl_handler(handle_vendor)
+@@ -103,211 +220,202 @@ sysctl_handler(handle_vendor)
  
  sysctl_handler(handle_max_basic)
  {
 -	setup(0);
+-
 +	unsigned int eax, ebx, ecx, edx;
  
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	if (darling_compat_profile_enabled())
 +		return copyout_int32(darling_compat_cpu_identity()->max_basic, old, oldlen);
  
--    __cpuid(level, eax, ebx, ecx, edx);
--
 -	copyout_int(eax, (char*)old,oldlen);
 -
 -	return 0;
@@ -4407,11 +4507,11 @@ index 4319355..65b2e58 100644
  sysctl_handler(handle_family)
  {
 -    setup(1);
+-
+-    __cpuid(level, eax, ebx, ecx, edx);
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
  
--    __cpuid(level, eax, ebx, ecx, edx);
--
 -    eax = eax >> 7;
 -    eax &= 15;
 -
@@ -4431,14 +4531,14 @@ index 4319355..65b2e58 100644
  sysctl_handler(handle_model)
  {
 -    setup(1);
--
++	unsigned int eax, ebx, ecx, edx;
++	unsigned int signature;
+ 
 -    __cpuid(level, eax, ebx, ecx, edx);
 -
 -    eax = eax >> 3;
 -    eax &= 15;
-+	unsigned int eax, ebx, ecx, edx;
-+	unsigned int signature;
- 
+-
 -    copyout_int(eax,(char*)old, oldlen);
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
@@ -4457,11 +4557,11 @@ index 4319355..65b2e58 100644
 -    setup(1);
 -
 -    __cpuid(level, eax, ebx, ecx, edx);
+-
+-    eax &= 15;
 +	unsigned int eax, ebx, ecx, edx;
 +	unsigned int signature;
  
--    eax &= 15;
--
 -    copyout_int(eax,(char*)old, oldlen);
 +	if (darling_compat_profile_enabled())
 +		signature = darling_compat_cpu_identity()->signature;
@@ -4741,7 +4841,7 @@ index 4319355..65b2e58 100644
  	}
  
  out:
-@@ -319,3 +415,21 @@ out:
+@@ -319,3 +427,21 @@ out:
  		*oldlen = sizeof(uint32_t);
  	return 0;
  }
@@ -4764,10 +4864,24 @@ index 4319355..65b2e58 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
-index 8fabdda..c472a3f 100644
+index 8fabdda..283d27f 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
-@@ -22,6 +22,7 @@ static sysctl_handler(handle_route);
+@@ -9,6 +9,7 @@
+ 
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ 
+@@ -17,18 +18,28 @@ extern void* memcpy(void* destination, const void* source, size_t n);
+ extern size_t strnlen(const char* string, size_t max_length);
+ extern char* strncpy(char* destination, const char* source, size_t length);
+ extern size_t strlcpy(char* destination, const char* source, size_t size);
++extern int strncmp(const char* a, const char* b, size_t length);
+ 
+ static sysctl_handler(handle_route);
  static int do_iflist(void* old, unsigned long* oldlen);
  
  #define LINUX_SIOCGIFCONF 0x8912
@@ -4775,7 +4889,8 @@ index 8fabdda..c472a3f 100644
  #define LINUX_SIOCGIFHWADDR 0x8927
  #define LINUX_SIOCGIFBRDADDR 0x8919
  #define LINUX_SIOCGIFNETMASK 0x891b
-@@ -29,6 +30,13 @@ static int do_iflist(void* old, unsigned long* oldlen);
++#define LINUX_SIOCGIFMTU 0x8921
+ #define LINUX_IFNAMSIZ 16
  
  #define MAC_LENGTH 6
  
@@ -4789,7 +4904,7 @@ index 8fabdda..c472a3f 100644
  struct linux_sockaddr {
  	unsigned short sa_family;
  	char sa_data[14];
-@@ -137,18 +145,37 @@ static int do_iflist(void* old, unsigned long* oldlen) {
+@@ -137,18 +148,37 @@ static int do_iflist(void* old, unsigned long* oldlen) {
  			dl->sdl_len = sizeof(struct sockaddr_dl) + additional_sockaddr_len;
  			dl->sdl_family = AF_LINK;
  			dl->sdl_index = ifm->ifm_index;
@@ -4829,6 +4944,66 @@ index 8fabdda..c472a3f 100644
  
  			old_ptr += ifm_length;
  		}
+@@ -200,6 +230,46 @@ out:
+ 	return status;
+ };
+ 
++// darling-lol: the index NET_RT_IFLIST gives interface name (its position in
++// SIOCGIFCONF, from 1) and its MTU, so routing messages name the interface the
++// way getifaddrs and if_indextoname see it. 0 when found, -1 otherwise.
++int darling_iflist_lookup(const char* name, int* index, int* mtu) {
++	int tmp_sock;
++	char buf[IFC_MAX_INTERFACES * sizeof(struct linux_ifreq)];
++	struct linux_ifconf lifc = {
++		.lifc_len = sizeof(buf),
++		.lifc_buf = buf,
++	};
++	int status = -1;
++
++	*index = 0;
++	*mtu = 0;
++	if ((tmp_sock = sys_socket(AF_INET, SOCK_DGRAM, 0)) < 0)
++		return -1;
++
++	if (__real_ioctl(tmp_sock, LINUX_SIOCGIFCONF, &lifc) >= 0) {
++		for (int i = 0; i + (int)sizeof(struct linux_ifreq) <= lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
++			struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
++			if (strncmp(curr->lifr_name, name, LINUX_IFNAMSIZ) != 0)
++				continue;
++			*index = (i / sizeof(struct linux_ifreq)) + 1;
++			status = 0;
++			break;
++		}
++	}
++
++	if (status == 0) {
++		struct linux_ifreq tmp;
++		memset(&tmp, 0, sizeof(tmp));
++		strncpy(tmp.lifr_name, name, sizeof(tmp.lifr_name) - 1);
++		if (__real_ioctl(tmp_sock, LINUX_SIOCGIFMTU, &tmp) >= 0)
++			*mtu = tmp.lifr_mtu;
++	}
++
++	close_internal(tmp_sock);
++	return status;
++}
++
+ static sysctl_handler(handle_route) {
+ 	int status = 0;
+ 
+@@ -213,6 +283,12 @@ static sysctl_handler(handle_route) {
+ 		case _NET_RT_IFLIST:
+ 			status = do_iflist(old, oldlen);
+ 			break;
++		// darling-lol: the IPv4 routing table (helper/network/route.c)
++		case NET_RT_DUMP:
++		case NET_RT_FLAGS:
++		case NET_RT_DUMP2:
++			status = darling_route_dump(name[3], name[4], name[5], old, oldlen);
++			break;
+ 		default:
+ 			status = -EINVAL;
+ 			goto out;
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_sysctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_sysctl.c
 index 5a49882..84fec26 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_sysctl.c
@@ -6948,20 +7123,25 @@ index c3c33f9..831e8cb 100644
  			ret = errno_linux_to_bsd(ret);
  
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
-index 1098510..1741d5a 100644
+index 1098510..42edbe1 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
-@@ -19,6 +19,9 @@ extern __SIZE_TYPE__ strlen(const char* str);
+@@ -1,4 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstatfs.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/stat/statfs.h>
+ 
+ #include <stddef.h>
+ #include <sys/fcntl.h>
+@@ -19,6 +20,8 @@ extern __SIZE_TYPE__ strlen(const char* str);
  extern int strncmp(const char* s1, const char* s2, __SIZE_TYPE__ len);
  extern int sprintf(char *str, const char *format, ...);
  
-+/* darling-lol M58F140: shared cached /proc/self/mounts lookup (see statfs.c) */
-+VISIBLE void lolsys_fill_mount_names(const char* path, char* mnton, __SIZE_TYPE__ mnton_sz, char* fstype, __SIZE_TYPE__ fstype_sz, char* mntfrom, __SIZE_TYPE__ mntfrom_sz);
++extern void* memset(void* s, int c, __SIZE_TYPE__ n);
 +
  long sys_fstatfs(int fd, struct bsd_statfs* buf)
  {
  #ifdef __x86_64__
-@@ -31,12 +34,9 @@ long sys_fstatfs(int fd, struct bsd_statfs* buf)
+@@ -31,12 +34,11 @@ long sys_fstatfs(int fd, struct bsd_statfs* buf)
  
  long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
  {
@@ -6972,10 +7152,20 @@ index 1098510..1741d5a 100644
 -	char line[512];
  	char path[1024];
 -	int max_len = 0;
++	char host_path[1024];
++	char link[32];
  
  #ifdef __NR_fstatfs64
  	ret = LINUX_SYSCALL3(__NR_fstatfs64, fd, sizeof(lbuf), &lbuf);
-@@ -54,48 +54,11 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
+@@ -47,6 +49,7 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
++	memset(buf, 0, sizeof(*buf));
+ 	statfs_linux_to_bsd64(&lbuf, buf);
+ 
+ 	ret = fdpath(fd, path, sizeof(path));
+@@ -54,48 +57,15 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
  	if (ret < 0)
  		return ret;
  
@@ -6988,8 +7178,8 @@ index 1098510..1741d5a 100644
 -	buf->f_mntonname[0] = 0;
 -	buf->f_fstypename[0] = 0;
 -	buf->f_mntfromname[0] = 0;
- 	buf->f_iosize = 512;
- 
+-	buf->f_iosize = 512;
+-
 -	while (__simple_readline(fd_m, &rbuf, line, sizeof(line)))
 -	{
 -		char* p;
@@ -7020,12 +7210,17 @@ index 1098510..1741d5a 100644
 -		strlcpy(buf->f_fstypename, p, sizeof(buf->f_fstypename));
 -		strlcpy(buf->f_mntfromname, mntfrom, sizeof(buf->f_mntfromname));
 -	}
--
++	/* darling-lol: fdpath gives the guest path; the mount table holds Linux paths. */
++	__simple_sprintf(link, "/proc/self/fd/%d", fd);
++#if defined(__NR_readlink)
++	ret = LINUX_SYSCALL(__NR_readlink, link, host_path, sizeof(host_path) - 1);
++#else
++	ret = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, link, host_path, sizeof(host_path) - 1);
++#endif
++	host_path[ret > 0 ? ret : 0] = 0;
+ 
 -	close_internal(fd_m);
-+	lolsys_fill_mount_names(path,
-+	    buf->f_mntonname, sizeof(buf->f_mntonname),
-+	    buf->f_fstypename, sizeof(buf->f_fstypename),
-+	    buf->f_mntfromname, sizeof(buf->f_mntfromname));
++	lolsys_present_statfs(buf, host_path, path);
  	return 0;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/mkfifo.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/mkfifo.c
@@ -7052,13 +7247,15 @@ index fc2cdb7..9bc58e6 100644
  		ret = LINUX_SYSCALL(__NR_mknod, vc.path, mode | LINUX_S_IFIFO, 0);
  	#else
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-index a6a5162..2155dc4 100644
+index a6a5162..3712eb3 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-@@ -20,6 +20,92 @@ extern __SIZE_TYPE__ strlcpy(char* dst, const char* src, __SIZE_TYPE__ size);
+@@ -19,6 +19,260 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
+ extern __SIZE_TYPE__ strlcpy(char* dst, const char* src, __SIZE_TYPE__ size);
  extern __SIZE_TYPE__ strlen(const char* str);
  extern int strncmp(const char* s1, const char* s2, __SIZE_TYPE__ len);
- 
++extern int strcmp(const char* s1, const char* s2);
++
 +/* darling-lol M58F140: /proc/self/mounts changes slowly, but statfs/fstatfs
 + * used to re-open and re-parse it on every call.  The Riot launcher calls
 + * statfs hundreds of times while scanning its install; the per-call parse was a
@@ -7116,6 +7313,15 @@ index a6a5162..2155dc4 100644
 +	lolsys_mount_sec = now_sec;
 +}
 +
++/* A mount point covers path when path is the mount point or lies below it:
++ * "/tmp" covers "/tmp/x" but not "/tmpx". */
++static int lolsys_mount_covers(const char* mnton, int len, const char* path)
++{
++	if (strncmp(mnton, path, len) != 0)
++		return 0;
++	return mnton[len - 1] == '/' || path[len] == 0 || path[len] == '/';
++}
++
 +VISIBLE
 +void lolsys_fill_mount_names(const char* path, char* mnton, __SIZE_TYPE__ mnton_sz, char* fstype, __SIZE_TYPE__ fstype_sz, char* mntfrom, __SIZE_TYPE__ mntfrom_sz)
 +{
@@ -7136,7 +7342,7 @@ index a6a5162..2155dc4 100644
 +		int len = (int) strlen(e->mnton);
 +		if (len == 0)
 +			continue;
-+		if (strncmp(e->mnton, path, len) != 0 || len < max_len)
++		if (!lolsys_mount_covers(e->mnton, len, path) || len < max_len)
 +			continue;
 +		max_len = len;
 +		strlcpy(mnton, e->mnton, mnton_sz);
@@ -7145,10 +7351,167 @@ index a6a5162..2155dc4 100644
 +	}
 +}
 +
++/* darling-lol: statfs(2) names the volume the way macOS does. The Riot
++ * Client's SQLite picks its locking from f_fstypename, and Foundation and the
++ * Riot Games API read f_fstypename, f_type and f_iosize. The guest's volumes are
++ * local disks to a macOS program, so the Linux disk file systems behind the
++ * prefix and behind /Volumes/SystemRoot (overlay, ext4, btrfs, xfs, tmpfs, ...)
++ * report "apfs", f_type 0x1a and APFS's 1 MiB f_iosize; the guest /dev reports
++ * "devfs" on /dev. FAT, exFAT, NTFS, ISO 9660, NFS and SMB keep their macOS
++ * names. The mount point is the guest path of the volume getfsstat lists: "/"
++ * for anything in the prefix and /Volumes/SystemRoot for the host root and what
++ * the host or a container mounts below it. Linux-only file systems (procfs,
++ * sysfs, ...) keep their Linux name and mount point; getfsstat does not list
++ * them. */
++#define LOLSYS_VFS_NFS 2
++#define LOLSYS_VFS_DEVFS 19
++#define LOLSYS_VFS_APFS 26
++#define LOLSYS_APFS_IOSIZE (1024 * 1024)
++
++struct lolsys_fstype_name {
++	const char* linux_name;
++	const char* macos_name;
++	unsigned int macos_type; /* 0: no fixed macOS number, keep f_type */
++};
++
++static const struct lolsys_fstype_name lolsys_fstype_names[] = {
++	{ "overlay", "apfs", LOLSYS_VFS_APFS },
++	{ "ext2", "apfs", LOLSYS_VFS_APFS },
++	{ "ext3", "apfs", LOLSYS_VFS_APFS },
++	{ "ext4", "apfs", LOLSYS_VFS_APFS },
++	{ "btrfs", "apfs", LOLSYS_VFS_APFS },
++	{ "xfs", "apfs", LOLSYS_VFS_APFS },
++	{ "f2fs", "apfs", LOLSYS_VFS_APFS },
++	{ "zfs", "apfs", LOLSYS_VFS_APFS },
++	{ "bcachefs", "apfs", LOLSYS_VFS_APFS },
++	{ "jfs", "apfs", LOLSYS_VFS_APFS },
++	{ "reiserfs", "apfs", LOLSYS_VFS_APFS },
++	{ "squashfs", "apfs", LOLSYS_VFS_APFS },
++	{ "tmpfs", "apfs", LOLSYS_VFS_APFS },
++	{ "ramfs", "apfs", LOLSYS_VFS_APFS },
++	{ "apfs", "apfs", LOLSYS_VFS_APFS },
++	{ "devtmpfs", "devfs", LOLSYS_VFS_DEVFS },
++	{ "hfs", "hfs", 0 },
++	{ "hfsplus", "hfs", 0 },
++	{ "vfat", "msdos", 0 },
++	{ "msdos", "msdos", 0 },
++	{ "exfat", "exfat", 0 },
++	{ "ntfs", "ntfs", 0 },
++	{ "ntfs3", "ntfs", 0 },
++	{ "iso9660", "cd9660", 0 },
++	{ "udf", "udf", 0 },
++	{ "nfs", "nfs", LOLSYS_VFS_NFS },
++	{ "nfs4", "nfs", LOLSYS_VFS_NFS },
++	{ "cifs", "smbfs", 0 },
++	{ "smb3", "smbfs", 0 },
++	{ NULL, NULL, 0 },
++};
++
++/* The macOS name of a Linux file system type, or NULL to keep the Linux name. */
++static const char* lolsys_macos_fstype(const char* linux_name, unsigned int* macos_type)
++{
++	int i;
++	for (i = 0; lolsys_fstype_names[i].linux_name != NULL; i++)
++	{
++		if (strcmp(linux_name, lolsys_fstype_names[i].linux_name) == 0)
++		{
++			if (macos_type != NULL)
++				*macos_type = lolsys_fstype_names[i].macos_type;
++			return lolsys_fstype_names[i].macos_name;
++		}
++	}
++	return NULL;
++}
++
++static int lolsys_path_in(const char* path, const char* dir)
++{
++	__SIZE_TYPE__ len = strlen(dir);
++	return strncmp(path, dir, len) == 0 && (path[len] == 0 || path[len] == '/');
++}
++
++/* guest_path is the file's guest path; mnton holds the guest path of the Linux mount
++ * point it lies on and fstype/mntfrom the Linux names. Rewrites them as macOS reports
++ * the volume and returns the macOS f_type, or 0 to keep the Linux f_type. */
++static unsigned int lolsys_guest_volume(const char* guest_path,
++	char* mnton, __SIZE_TYPE__ mnton_sz, char* fstype, __SIZE_TYPE__ fstype_sz,
++	char* mntfrom, __SIZE_TYPE__ mntfrom_sz)
++{
++	const char* name;
++	unsigned int type = 0;
++
++	if (lolsys_path_in(guest_path, "/dev"))
++	{
++		strlcpy(fstype, "devfs", fstype_sz);
++		strlcpy(mnton, "/dev", mnton_sz);
++		strlcpy(mntfrom, "devfs", mntfrom_sz);
++		return LOLSYS_VFS_DEVFS;
++	}
++
++	name = lolsys_macos_fstype(fstype, &type);
++	if (name == NULL)
++		return 0;
++	strlcpy(fstype, name, fstype_sz);
++	if (type != LOLSYS_VFS_DEVFS)
++		strlcpy(mnton, lolsys_path_in(mnton, "/Volumes/SystemRoot") ? "/Volumes/SystemRoot" : "/", mnton_sz);
++	return type;
++}
++
++static void lolsys_set_volume_type(struct bsd_statfs64* buf, unsigned int type)
++{
++	if (type != 0)
++		buf->f_type = type;
++	buf->f_iosize = (type == LOLSYS_VFS_APFS) ? LOLSYS_APFS_IOSIZE : (int) buf->f_bsize;
++}
++
++/* Fill the names, f_type and f_iosize of a converted statfs for the file at
++ * host_path (the Linux path) whose guest path is guest_path. */
++VISIBLE
++void lolsys_present_statfs(struct bsd_statfs64* buf, const char* host_path, const char* guest_path)
++{
++	struct vchroot_unexpand_args uargs;
++	unsigned int type;
++	__SIZE_TYPE__ len;
++
++	lolsys_fill_mount_names(host_path,
++	    buf->f_mntonname, sizeof(buf->f_mntonname),
++	    buf->f_fstypename, sizeof(buf->f_fstypename),
++	    buf->f_mntfromname, sizeof(buf->f_mntfromname));
++
++	if (buf->f_mntonname[0] == '/')
++	{
++		strlcpy(uargs.path, buf->f_mntonname, sizeof(uargs.path));
++		if (vchroot_unexpand(&uargs) == 0)
++		{
++			len = strlen(uargs.path);
++			if (len > 1 && uargs.path[len - 1] == '/')
++				uargs.path[len - 1] = 0;
++			strlcpy(buf->f_mntonname, uargs.path, sizeof(buf->f_mntonname));
++		}
++	}
++
++	type = lolsys_guest_volume(guest_path,
++	    buf->f_mntonname, sizeof(buf->f_mntonname),
++	    buf->f_fstypename, sizeof(buf->f_fstypename),
++	    buf->f_mntfromname, sizeof(buf->f_mntfromname));
++	lolsys_set_volume_type(buf, type);
++}
++
++/* getfsstat: f_fstypename holds the Linux name of a listed volume (the guest root
++ * or /Volumes/SystemRoot, already guest paths); give it the name statfs reports. */
++VISIBLE
++void lolsys_present_volume(struct bsd_statfs64* buf)
++{
++	unsigned int type = 0;
++	const char* name = lolsys_macos_fstype(buf->f_fstypename, &type);
++
++	if (name != NULL)
++		strlcpy(buf->f_fstypename, name, sizeof(buf->f_fstypename));
++	lolsys_set_volume_type(buf, type);
++}
+ 
  long sys_statfs(const char* path, struct bsd_statfs* buf)
  {
- #ifdef __x86_64__
-@@ -32,11 +118,8 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
+@@ -32,11 +286,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
  
  long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  {
@@ -7158,11 +7521,15 @@ index a6a5162..2155dc4 100644
  	struct linux_statfs64 lbuf;
 -	char line[512];
 -	int max_len = 0;
++	struct vchroot_unexpand_args uargs;
  
  	struct vchroot_expand_args vc;
  	vc.flags = 0;
-@@ -58,47 +141,9 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+@@ -56,49 +308,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
  
++	memset(buf, 0, sizeof(*buf));
  	statfs_linux_to_bsd64(&lbuf, buf);
  
 -	fd = sys_open("/proc/self/mounts", O_RDONLY, 0);
@@ -7207,10 +7574,10 @@ index a6a5162..2155dc4 100644
 -	}
 -
 -	close_internal(fd);
-+	lolsys_fill_mount_names(vc.path,
-+	    buf->f_mntonname, sizeof(buf->f_mntonname),
-+	    buf->f_fstypename, sizeof(buf->f_fstypename),
-+	    buf->f_mntfromname, sizeof(buf->f_mntfromname));
++	strlcpy(uargs.path, vc.path, sizeof(uargs.path));
++	if (vchroot_unexpand(&uargs) != 0)
++		uargs.path[0] = 0;
++	lolsys_present_statfs(buf, vc.path, uargs.path);
  	return 0;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/futimes.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/futimes.c
@@ -13199,10 +13566,16 @@ index 0000000..1f4176e
 +	return (uint32_t) (highest + 1);
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
-index d1cdd3d..29b7e64 100644
+index d1cdd3d..a59eb45 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
-@@ -10,9 +10,12 @@
+@@ -1,4 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/stat/getfsstat.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/stat/statfs.h>
+ 
+ #include <stddef.h>
+ #include <sys/fcntl.h>
+@@ -10,9 +11,12 @@
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -13215,7 +13588,7 @@ index d1cdd3d..29b7e64 100644
  
  long sys_getfsstat(struct bsd_statfs* buf, int bufsize, int flags)
  {
-@@ -24,61 +27,125 @@ long sys_getfsstat(struct bsd_statfs* buf, int bufsize, int flags)
+@@ -24,61 +28,127 @@ long sys_getfsstat(struct bsd_statfs* buf, int bufsize, int flags)
  #endif
  }
  
@@ -13356,6 +13729,8 @@ index d1cdd3d..29b7e64 100644
 +			strlcpy(buf[count].f_mntonname, uargs.path, sizeof(buf[count].f_mntonname));
 +			strlcpy(buf[count].f_mntfromname, from, sizeof(buf[count].f_mntfromname));
 +			strlcpy(buf[count].f_fstypename, type, sizeof(buf[count].f_fstypename));
++			/* The same macOS file system name, f_type and f_iosize statfs reports. */
++			lolsys_present_volume(&buf[count]);
  		}
  
  		count++;
@@ -13403,3 +13778,723 @@ index acd83d8..d82a48a 100644
 +long sys_task_inspect_for_pid(uint32_t target_tport, int32_t pid, uint32_t* t);
 +
  #endif // LINUX_PROC_INFO_H
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+new file mode 100644
+index 0000000..7172750
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+@@ -0,0 +1,18 @@
++#ifndef NETWORK_ROUTE_H
++#define NETWORK_ROUTE_H
++
++// darling-lol: a read-only PF_ROUTE socket and the net.route dumps (see route.c)
++
++// darling_route_socket_write's answer for a descriptor that is not a routing socket
++#define DARLING_ROUTE_NOT_SOCKET (-0x7fff0000L)
++
++extern int darling_route_socket_count;
++
++long darling_route_socket(int type, int protocol);
++long darling_route_socket_write(int fd, const void* buf, int len);
++long darling_route_dump(int af, int op, int arg, void* old, unsigned long* oldlen);
++
++// sysctl_net.c: the index and MTU NET_RT_IFLIST gives the interface name
++int darling_iflist_lookup(const char* name, int* index, int* mtu);
++
++#endif // NETWORK_ROUTE_H
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
+index 7ea52f0..3cf65b9 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
+@@ -6,4 +6,8 @@
+ long sys_statfs(const char* path, struct bsd_statfs* buf);
+ long sys_statfs64(const char* path, struct bsd_statfs64* buf);
+ 
++// darling-lol: the macOS view of a mount (see statfs.c)
++void lolsys_present_volume(struct bsd_statfs64* buf);
++void lolsys_present_statfs(struct bsd_statfs64* buf, const char* host_path, const char* guest_path);
++
+ #endif // LINUX_STATFS_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+new file mode 100644
+index 0000000..2bb76f1
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+@@ -0,0 +1,583 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++
++#include <sys/errno.h>
++#include <sys/socket.h>
++#include <net/route.h>
++#include <net/if_dl.h>
++#include <netinet/in.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/common/simple.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++extern void* memset(void* destination, int value, __SIZE_TYPE__ length);
++extern void* memcpy(void* destination, const void* source, __SIZE_TYPE__ n);
++extern int memcmp(const void* a, const void* b, __SIZE_TYPE__ n);
++
++/* darling-lol: macOS answers routing queries on a PF_ROUTE socket and in the
++ * net.route sysctl. `route get default` writes an RTM_GET message to a
++ * socket(PF_ROUTE, SOCK_RAW, 0) and reads the reply; `netstat -rn` reads the
++ * NET_RT_DUMP2 table. Linux has neither, so socket(PF_ROUTE) failed with EINVAL
++ * and the dump with "Invalid argument". Both are answered here from Linux's IPv4
++ * table (/proc/net/route), read-only: RTM_GET is the only message a routing
++ * socket accepts (others fail with EPERM, as for a process that may not change
++ * routes), and nothing is broadcast to other routing sockets.
++ *
++ * The socket is a Linux AF_UNIX datagram socket bound to an autobind address and
++ * connected to itself. A write() of an RTM_GET is not sent; the reply is, so the
++ * next read() returns it with its message boundary. The socket is recognized by
++ * its descriptor and its autobind name, so a reused descriptor number is never
++ * mistaken for one. Interface indexes are the ones NET_RT_IFLIST (getifaddrs,
++ * if_indextoname) gives the same interfaces; interface names stay the Linux ones. */
++
++// BEGIN route messages
++#define LOLRT_VERSION 5
++#define LOLRT_RTM_GET 0x4
++#define LOLRT_RTM_GET2 0x14
++#define LOLRT_RTA_DST 0x1
++#define LOLRT_RTA_GATEWAY 0x2
++#define LOLRT_RTA_NETMASK 0x4
++#define LOLRT_RTA_GENMASK 0x8
++#define LOLRT_RTA_IFP 0x10
++#define LOLRT_RTF_UP 0x1
++#define LOLRT_RTF_GATEWAY 0x2
++#define LOLRT_RTF_HOST 0x4
++#define LOLRT_RTF_DONE 0x40
++#define LOLRT_RTF_CLONING 0x100
++#define LOLRT_RTF_STATIC 0x800
++#define LOLRT_RTF_PRCLONING 0x10000
++#define LOLRT_RTF_GLOBAL 0x40000000
++#define LOLRT_AF_INET 2
++#define LOLRT_AF_LINK 18
++#define LOLRT_NET_RT_DUMP 1
++#define LOLRT_NET_RT_FLAGS 2
++#define LOLRT_NET_RT_DUMP2 7
++#define LOLRT_EPERM 1
++#define LOLRT_ESRCH 3
++#define LOLRT_ENOMEM 12
++#define LOLRT_EINVAL 22
++#define LOLRT_IFNAMSIZ 16
++#define LOLRT_MAX_ROUTES 64
++
++/* struct rt_msghdr / rt_msghdr2 from <net/route.h>: the same 92 bytes */
++struct lolrt_msghdr {
++	unsigned short msglen;
++	unsigned char version;
++	unsigned char type;
++	unsigned short index;
++	int flags;
++	int addrs;
++	int pid; /* rt_msghdr2: rtm_refcnt */
++	int seq; /* rt_msghdr2: rtm_parentflags */
++	int error; /* rt_msghdr2: rtm_reserved */
++	int use;
++	unsigned int inits;
++	unsigned int rmx_locks;
++	unsigned int rmx_mtu;
++	unsigned int rmx_hopcount;
++	int rmx_expire;
++	unsigned int rmx_recvpipe;
++	unsigned int rmx_sendpipe;
++	unsigned int rmx_ssthresh;
++	unsigned int rmx_rtt;
++	unsigned int rmx_rttvar;
++	unsigned int rmx_pksent;
++	unsigned int rmx_state;
++	unsigned int rmx_filler[3];
++};
++
++struct lolrt_sockaddr_in {
++	unsigned char len;
++	unsigned char family;
++	unsigned short port;
++	unsigned int addr; /* network byte order */
++	char zero[8];
++};
++
++struct lolrt_sockaddr_dl {
++	unsigned char len;
++	unsigned char family;
++	unsigned short index;
++	unsigned char type;
++	unsigned char nlen;
++	unsigned char alen;
++	unsigned char slen;
++	char data[12];
++};
++
++struct lolrt_route {
++	char name[LOLRT_IFNAMSIZ];
++	unsigned int dst; /* network byte order, as /proc/net/route prints it */
++	unsigned int gateway;
++	unsigned int mask;
++	int flags; /* Linux RTF_UP, RTF_GATEWAY, RTF_HOST share the BSD values */
++	int metric;
++};
++
++/* A sockaddr's size in a routing message, rounded up to four bytes (ROUNDUP in route(8)). */
++static int lolrt_roundup(int len)
++{
++	return len > 0 ? (1 + ((len - 1) | 3)) : 4;
++}
++
++static int lolrt_hex(const char** p, unsigned int* value)
++{
++	int digits = 0;
++	*value = 0;
++	for (;; (*p)++, digits++)
++	{
++		char c = **p;
++		unsigned int v;
++		if (c >= '0' && c <= '9') v = c - '0';
++		else if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
++		else if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
++		else break;
++		*value = (*value << 4) | v;
++	}
++	return digits;
++}
++
++static int lolrt_dec(const char** p, int* value)
++{
++	int digits = 0;
++	*value = 0;
++	for (; **p >= '0' && **p <= '9'; (*p)++, digits++)
++		*value = *value * 10 + (**p - '0');
++	return digits;
++}
++
++static void lolrt_skip(const char** p)
++{
++	while (**p == ' ' || **p == '\t')
++		(*p)++;
++}
++
++/* One line of /proc/net/route:
++ * "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT".
++ * Addresses are the in-memory bytes of the network-order value (x86 is little-endian).
++ * Returns 1 for a route, 0 for the header or a malformed line. */
++static int lolrt_parse_line(const char* line, struct lolrt_route* r)
++{
++	const char* p = line;
++	int n = 0, refcnt, use;
++	unsigned int flags;
++
++	memset(r, 0, sizeof(*r));
++	while (*p && *p != ' ' && *p != '\t' && *p != '\n')
++	{
++		if (n >= LOLRT_IFNAMSIZ - 1)
++			return 0;
++		r->name[n++] = *p++;
++	}
++	if (n == 0)
++		return 0;
++	lolrt_skip(&p);
++	if (lolrt_hex(&p, &r->dst) != 8) return 0;
++	lolrt_skip(&p);
++	if (lolrt_hex(&p, &r->gateway) != 8) return 0;
++	lolrt_skip(&p);
++	if (lolrt_hex(&p, &flags) == 0) return 0;
++	lolrt_skip(&p);
++	if (lolrt_dec(&p, &refcnt) == 0) return 0;
++	lolrt_skip(&p);
++	if (lolrt_dec(&p, &use) == 0) return 0;
++	lolrt_skip(&p);
++	if (lolrt_dec(&p, &r->metric) == 0) return 0;
++	lolrt_skip(&p);
++	if (lolrt_hex(&p, &r->mask) != 8) return 0;
++	r->flags = (int) (flags & (LOLRT_RTF_UP | LOLRT_RTF_GATEWAY | LOLRT_RTF_HOST));
++	return 1;
++}
++
++static int lolrt_mask_bits(unsigned int mask)
++{
++	int bits = 0;
++	for (; mask; mask &= mask - 1)
++		bits++;
++	return bits;
++}
++
++/* The route RTM_GET reports for dst: with a netmask the route for exactly that
++ * network (`route get default` asks for 0.0.0.0/0), otherwise the longest prefix
++ * that matches, the lower metric first. -1 when no usable route matches. */
++static int lolrt_select(const struct lolrt_route* routes, int count, unsigned int dst, int have_mask, unsigned int mask)
++{
++	int i, best = -1;
++	for (i = 0; i < count; i++)
++	{
++		const struct lolrt_route* r = &routes[i];
++		if (!(r->flags & LOLRT_RTF_UP))
++			continue;
++		if (have_mask)
++		{
++			if (r->mask != mask || r->dst != (dst & mask))
++				continue;
++		}
++		else if ((dst & r->mask) != r->dst)
++			continue;
++		if (best < 0 || lolrt_mask_bits(r->mask) > lolrt_mask_bits(routes[best].mask)
++		    || (lolrt_mask_bits(r->mask) == lolrt_mask_bits(routes[best].mask) && r->metric < routes[best].metric))
++			best = i;
++	}
++	return best;
++}
++
++/* The flags macOS shows for such a route: a gateway route is UGScg, an on-link
++ * network UCS, as `netstat -rn` prints them on macOS 15.5. */
++static int lolrt_bsd_flags(const struct lolrt_route* r)
++{
++	int flags = r->flags | LOLRT_RTF_STATIC;
++	if (r->flags & LOLRT_RTF_GATEWAY)
++		flags |= LOLRT_RTF_PRCLONING | LOLRT_RTF_GLOBAL;
++	else if (!(r->flags & LOLRT_RTF_HOST))
++		flags |= LOLRT_RTF_CLONING;
++	return flags;
++}
++
++static int lolrt_put_in(char* out, int at, int size, unsigned int addr)
++{
++	struct lolrt_sockaddr_in sin;
++	if (out != NULL && at + (int) sizeof(sin) <= size)
++	{
++		memset(&sin, 0, sizeof(sin));
++		sin.len = sizeof(sin);
++		sin.family = LOLRT_AF_INET;
++		sin.addr = addr;
++		memcpy(out + at, &sin, sizeof(sin));
++	}
++	return lolrt_roundup(sizeof(sin));
++}
++
++/* A link-level address: the interface name for RTA_IFP, or none (netstat's "link#N"). */
++static int lolrt_put_dl(char* out, int at, int size, int index, const char* name)
++{
++	struct lolrt_sockaddr_dl dl;
++	int nlen = 0, len;
++
++	while (name != NULL && name[nlen])
++		nlen++;
++	len = 8 + nlen;
++	if (len < (int) sizeof(dl))
++		len = sizeof(dl);
++	if (out != NULL && at + lolrt_roundup(len) <= size)
++	{
++		memset(out + at, 0, lolrt_roundup(len));
++		memset(&dl, 0, sizeof(dl));
++		dl.len = len;
++		dl.family = LOLRT_AF_LINK;
++		dl.index = index;
++		dl.nlen = nlen;
++		memcpy(out + at, &dl, 8);
++		if (nlen > 0)
++			memcpy(out + at + 8, name, nlen);
++	}
++	return lolrt_roundup(len);
++}
++
++/* Write the message for route r at out (size bytes; out NULL only measures) and
++ * return its length. type is RTM_GET (a reply or a NET_RT_DUMP entry, then
++ * pid/seq/flags_extra are the reply's) or RTM_GET2 (a NET_RT_DUMP2 entry). */
++static int lolrt_build(char* out, int size, const struct lolrt_route* r, int index, unsigned int mtu,
++	int type, int with_ifp, int pid, int seq, int flags_extra)
++{
++	struct lolrt_msghdr h;
++	int at = sizeof(h);
++
++	at += lolrt_put_in(out, at, size, r->dst);
++	if (r->flags & LOLRT_RTF_GATEWAY)
++		at += lolrt_put_in(out, at, size, r->gateway);
++	else
++		at += lolrt_put_dl(out, at, size, index, NULL);
++	at += lolrt_put_in(out, at, size, r->mask);
++	if (with_ifp)
++		at += lolrt_put_dl(out, at, size, index, r->name);
++
++	if (out != NULL && at <= size)
++	{
++		memset(&h, 0, sizeof(h));
++		h.msglen = at;
++		h.version = LOLRT_VERSION;
++		h.type = type;
++		h.index = index;
++		h.flags = lolrt_bsd_flags(r) | flags_extra;
++		h.addrs = LOLRT_RTA_DST | LOLRT_RTA_GATEWAY | LOLRT_RTA_NETMASK | (with_ifp ? LOLRT_RTA_IFP : 0);
++		h.pid = pid;
++		h.seq = seq;
++		h.rmx_mtu = mtu;
++		memcpy(out, &h, sizeof(h));
++	}
++	return at;
++}
++
++/* Read an RTM_GET request: the destination and, when given, the netmask (a netmask
++ * of length 0 is all zeros, as route(8) sends for "default"). Returns 0, or the
++ * positive BSD errno the write fails with. */
++static int lolrt_parse_request(const void* msg, int len, unsigned int* dst, int* have_mask, unsigned int* mask, int* seq)
++{
++	struct lolrt_msghdr h;
++	const unsigned char* p = (const unsigned char*) msg;
++	int at = sizeof(h), bit;
++
++	if (len < (int) sizeof(h))
++		return LOLRT_EINVAL;
++	memcpy(&h, msg, sizeof(h));
++	if (h.version != LOLRT_VERSION || h.msglen > len || h.msglen < sizeof(h))
++		return LOLRT_EINVAL;
++	if (h.type != LOLRT_RTM_GET)
++		return LOLRT_EPERM;
++	if (!(h.addrs & LOLRT_RTA_DST))
++		return LOLRT_EINVAL;
++
++	*dst = 0;
++	*mask = 0;
++	*have_mask = 0;
++	*seq = h.seq;
++	for (bit = 1; bit <= LOLRT_RTA_NETMASK; bit <<= 1)
++	{
++		unsigned char salen, family;
++		unsigned char addr[4] = { 0, 0, 0, 0 };
++		int i;
++
++		if (!(h.addrs & bit))
++			continue;
++		if (at + 2 > h.msglen)
++			return LOLRT_EINVAL;
++		salen = p[at];
++		family = p[at + 1];
++		if (at + lolrt_roundup(salen) > h.msglen)
++			return LOLRT_EINVAL;
++		for (i = 0; i < 4 && 4 + i < salen; i++)
++			addr[i] = p[at + 4 + i];
++		if (bit == LOLRT_RTA_DST)
++		{
++			if (family != LOLRT_AF_INET)
++				return LOLRT_ESRCH; /* only the IPv4 table is answered */
++			memcpy(dst, addr, 4);
++		}
++		else if (bit == LOLRT_RTA_NETMASK)
++		{
++			memcpy(mask, addr, 4);
++			*have_mask = 1;
++		}
++		at += lolrt_roundup(salen);
++	}
++	if (*have_mask)
++		*dst &= *mask;
++	return 0;
++}
++// END route messages
++
++_Static_assert(sizeof(struct lolrt_msghdr) == sizeof(struct rt_msghdr), "rt_msghdr layout");
++_Static_assert(sizeof(struct lolrt_msghdr) == sizeof(struct rt_msghdr2), "rt_msghdr2 layout");
++_Static_assert(sizeof(struct lolrt_sockaddr_in) == sizeof(struct sockaddr_in), "sockaddr_in layout");
++_Static_assert(sizeof(struct lolrt_sockaddr_dl) == sizeof(struct sockaddr_dl), "sockaddr_dl layout");
++_Static_assert(LOLRT_RTM_GET == RTM_GET && LOLRT_RTM_GET2 == RTM_GET2 && LOLRT_VERSION == RTM_VERSION, "RTM values");
++_Static_assert(LOLRT_RTF_PRCLONING == RTF_PRCLONING && LOLRT_RTF_GLOBAL == RTF_GLOBAL && LOLRT_RTF_STATIC == RTF_STATIC, "RTF values");
++_Static_assert(LOLRT_RTA_IFP == RTA_IFP && LOLRT_AF_LINK == AF_LINK, "RTA values");
++_Static_assert(LOLRT_NET_RT_DUMP == NET_RT_DUMP && LOLRT_NET_RT_FLAGS == NET_RT_FLAGS && LOLRT_NET_RT_DUMP2 == NET_RT_DUMP2, "NET_RT values");
++
++static int lolrt_load(struct lolrt_route* routes, int max)
++{
++	struct simple_readline_buf rbuf;
++	char line[256];
++	int fd, count = 0;
++
++	fd = sys_open_nocancel("/proc/net/route", 0 /* O_RDONLY */, 0);
++	if (fd < 0)
++		return 0;
++	__simple_readline_init(&rbuf);
++	while (count < max && __simple_readline(fd, &rbuf, line, sizeof(line)))
++	{
++		if (lolrt_parse_line(line, &routes[count]))
++			count++;
++	}
++	close_internal(fd);
++	return count;
++}
++
++static void lolrt_interface(const struct lolrt_route* r, int* index, unsigned int* mtu)
++{
++	int linux_mtu = 0;
++	*index = 0;
++	if (darling_iflist_lookup(r->name, index, &linux_mtu) != 0)
++		*index = 0;
++	*mtu = linux_mtu > 0 ? (unsigned int) linux_mtu : 0;
++}
++
++long darling_route_dump(int af, int op, int arg, void* old, unsigned long* oldlen)
++{
++	struct lolrt_route routes[LOLRT_MAX_ROUTES];
++	int count = 0, i, total = 0, size;
++	int type = (op == LOLRT_NET_RT_DUMP2) ? LOLRT_RTM_GET2 : LOLRT_RTM_GET;
++
++	if (oldlen == NULL)
++		return -EINVAL;
++	if (op != LOLRT_NET_RT_DUMP && op != LOLRT_NET_RT_FLAGS && op != LOLRT_NET_RT_DUMP2)
++		return -EINVAL;
++	if (af == 0 || af == LOLRT_AF_INET)
++		count = lolrt_load(routes, LOLRT_MAX_ROUTES);
++
++	size = (old != NULL) ? (int) *oldlen : 0;
++	for (i = 0; i < count; i++)
++	{
++		int index, len;
++		unsigned int mtu;
++
++		if (!(routes[i].flags & LOLRT_RTF_UP))
++			continue;
++		if (op == LOLRT_NET_RT_FLAGS && (lolrt_bsd_flags(&routes[i]) & arg) != arg)
++			continue;
++		lolrt_interface(&routes[i], &index, &mtu);
++		len = lolrt_build(NULL, 0, &routes[i], index, mtu, type, 0, 0, 0, 0);
++		if (old != NULL)
++		{
++			if (total + len > size)
++				return -ENOMEM;
++			lolrt_build((char*) old + total, len, &routes[i], index, mtu, type, 0, 0, 0, 0);
++		}
++		total += len;
++	}
++	*oldlen = total;
++	return 0;
++}
++
++#define LOLRT_MAX_SOCKETS 16
++#define LOLRT_NAME_MAX 16
++
++struct lolrt_socket {
++	int fd;
++	int name_len;
++	char name[LOLRT_NAME_MAX];
++};
++
++static struct lolrt_socket lolrt_sockets[LOLRT_MAX_SOCKETS];
++int darling_route_socket_count = 0;
++
++#define LINUX_AF_UNIX 1
++#define LINUX_SOCK_DGRAM 2
++
++static int lolrt_socket_name(int fd, char* name, int* name_len)
++{
++	char addr[2 + 108];
++	int addr_len = sizeof(addr);
++	int ret = LINUX_SYSCALL(__NR_getsockname, fd, addr, &addr_len);
++
++	if (ret < 0 || addr_len <= 2 || addr_len - 2 > LOLRT_NAME_MAX)
++		return -1;
++	memcpy(name, addr + 2, addr_len - 2);
++	*name_len = addr_len - 2;
++	return 0;
++}
++
++static void lolrt_forget(int slot)
++{
++	lolrt_sockets[slot].name_len = 0;
++	lolrt_sockets[slot].fd = -1;
++	if (darling_route_socket_count > 0)
++		darling_route_socket_count--;
++}
++
++long darling_route_socket(int type, int protocol)
++{
++	unsigned short family = LINUX_AF_UNIX;
++	char addr[2 + LOLRT_NAME_MAX];
++	int fd, ret, slot;
++
++	if (type != SOCK_RAW)
++		return -EPROTOTYPE;
++
++	/* Drop the entries of routing sockets closed since; their numbers may be reused. */
++	for (slot = 0; slot < LOLRT_MAX_SOCKETS; slot++)
++	{
++		char name[LOLRT_NAME_MAX];
++		int name_len;
++		if (lolrt_sockets[slot].name_len == 0)
++			continue;
++		if (lolrt_socket_name(lolrt_sockets[slot].fd, name, &name_len) != 0
++		    || name_len != lolrt_sockets[slot].name_len
++		    || memcmp(name, lolrt_sockets[slot].name, name_len) != 0)
++			lolrt_forget(slot);
++	}
++
++	for (slot = 0; slot < LOLRT_MAX_SOCKETS; slot++)
++	{
++		if (lolrt_sockets[slot].name_len == 0)
++			break;
++	}
++	if (slot == LOLRT_MAX_SOCKETS)
++		return -ENOBUFS;
++
++	fd = LINUX_SYSCALL(__NR_socket, LINUX_AF_UNIX, LINUX_SOCK_DGRAM, 0);
++	if (fd < 0)
++		return errno_linux_to_bsd(fd);
++
++	/* autobind: the kernel picks a unique abstract name */
++	ret = LINUX_SYSCALL(__NR_bind, fd, &family, sizeof(family));
++	if (ret >= 0)
++		ret = lolrt_socket_name(fd, lolrt_sockets[slot].name, &lolrt_sockets[slot].name_len);
++	if (ret >= 0)
++	{
++		memcpy(addr, &family, 2);
++		memcpy(addr + 2, lolrt_sockets[slot].name, lolrt_sockets[slot].name_len);
++		ret = LINUX_SYSCALL(__NR_connect, fd, addr, 2 + lolrt_sockets[slot].name_len);
++	}
++	if (ret < 0)
++	{
++		lolrt_sockets[slot].name_len = 0;
++		close_internal(fd);
++		return errno_linux_to_bsd(ret);
++	}
++
++	lolrt_sockets[slot].fd = fd;
++	darling_route_socket_count++;
++	return fd;
++}
++
++long darling_route_socket_write(int fd, const void* buf, int len)
++{
++	struct lolrt_route routes[LOLRT_MAX_ROUTES];
++	char reply[sizeof(struct lolrt_msghdr) + 4 * 32];
++	char name[LOLRT_NAME_MAX];
++	int slot, name_len, count, best, index, error, have_mask, seq, reply_len, ret;
++	unsigned int dst, mask, mtu;
++
++	for (slot = 0; slot < LOLRT_MAX_SOCKETS; slot++)
++	{
++		if (lolrt_sockets[slot].name_len != 0 && lolrt_sockets[slot].fd == fd)
++			break;
++	}
++	if (slot == LOLRT_MAX_SOCKETS)
++		return DARLING_ROUTE_NOT_SOCKET;
++
++	/* The descriptor may have been closed and reused for something else. */
++	if (lolrt_socket_name(fd, name, &name_len) != 0 || name_len != lolrt_sockets[slot].name_len
++	    || memcmp(name, lolrt_sockets[slot].name, name_len) != 0)
++	{
++		lolrt_forget(slot);
++		return DARLING_ROUTE_NOT_SOCKET;
++	}
++
++	error = lolrt_parse_request(buf, len, &dst, &have_mask, &mask, &seq);
++	if (error != 0)
++		return -error;
++
++	count = lolrt_load(routes, LOLRT_MAX_ROUTES);
++	best = lolrt_select(routes, count, dst, have_mask, mask);
++	if (best < 0)
++		return -ESRCH;
++
++	lolrt_interface(&routes[best], &index, &mtu);
++	reply_len = lolrt_build(reply, sizeof(reply), &routes[best], index, mtu, LOLRT_RTM_GET, 1,
++	    (int) sys_getpid(), seq, LOLRT_RTF_DONE);
++	if (reply_len > (int) sizeof(reply))
++		return -ENOBUFS;
++
++	ret = LINUX_SYSCALL(__NR_write, fd, reply, reply_len);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return len;
++}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+index afd72b7..d007d57 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+@@ -9,6 +9,7 @@
+ #include <darling/emulation/conversion/network/socket.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ 
+ long sys_socket(int domain, int type, int protocol)
+ {
+@@ -25,6 +26,9 @@ long sys_socket(int domain, int type, int protocol)
+ 			linux_domain = LINUX_PF_IPX; break;
+ 		case PF_INET6:
+ 			linux_domain = LINUX_PF_INET6; break;
++		case PF_ROUTE:
++			// darling-lol: a read-only routing socket (helper/network/route.c)
++			return darling_route_socket(type, protocol);
+ 		default:
+ 			return -EINVAL;
+ 	}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index e1c4cc4..ea999e7 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -133,9 +133,25 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 			// Allocate a new argvp
+ 			modargvp = (const char**) __builtin_alloca(sizeof(void*) * (len+3));
+ 
++			strcpy(vc.path, interp);
++
++			ret = vchroot_expand(&vc);
++			if (ret < 0)
++				return ret;
++
++			/* darling-lol: hand mldr the interpreter as "mldr!<host path>", as for a
++			 * Mach-O, so the script's argv[0] is the interpreter path the shebang
++			 * names (/bin/sh), as XNU sets it. Passing the expanded path as
++			 * argv[1] made it the program's argv[0], so ps and KERN_PROCARGS2
++			 * showed the host path of the prefix (/home/<user>/.darling/bin/bash). */
++			char* interp_argv0 = __builtin_alloca(strlen(mldr_path) + 2 + strlen(vc.path));
++			strcpy(interp_argv0, mldr_path);
++			strcat(interp_argv0, "!");
++			strcat(interp_argv0, vc.path);
++
+ 			i = 0;
+-			modargvp[i++] = mldr_path;
+-			modargvp[i++] = vc.path; // expanded later
++			modargvp[i++] = interp_argv0;
++			modargvp[i++] = interp;
+ 			if (arg != NULL)
+ 				modargvp[i++] = arg;
+ 			modargvp[i] = fname;
+@@ -145,12 +161,6 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 				modargvp[i+j] = argvp[j];
+ 
+ 			argvp = modargvp;
+-			strcpy(vc.path, interp);
+-
+-			ret = vchroot_expand(&vc);
+-			if (ret < 0)
+-				return ret;
+-
+ 			path_to_exec = mldr_path;
+ 	} else if (is_macho) {
+ 		const char** modargvp;
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+index cb8b7af..027626a 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+@@ -4,6 +4,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ 
+ long sys_write(int fd, const void* mem, int len)
+ {
+@@ -22,6 +23,14 @@ long sys_write_nocancel(int fd, const void* mem, int len)
+ {
+ 	int ret;
+ 
++	// darling-lol: a PF_ROUTE socket answers the message instead of sending it
++	if (darling_route_socket_count > 0)
++	{
++		long route_ret = darling_route_socket_write(fd, mem, len);
++		if (route_ret != DARLING_ROUTE_NOT_SOCKET)
++			return route_ret;
++	}
++
+ 	ret = LINUX_SYSCALL3(__NR_write, fd, mem, len);
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);

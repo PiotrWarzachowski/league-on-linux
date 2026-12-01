@@ -182,5 +182,75 @@ class SysctlNodeTests(unittest.TestCase):
         self.assertIn('return -ENOENT;', source)
 
 
+class CrashHandlerSysctlTests(unittest.TestCase):
+    """kern.num_files, kern.tcsm_available, kern.tcsm_enable and
+    machdep.virtual_address_size, which the Riot crash handler and CEF read; macOS 15.5
+    reports 6130 (live), 0, 0 and 47 on the reference Mac."""
+
+    def setUp(self):
+        self.kern = added_file(MISC + 'sysctl_kern.c')
+        self.machdep = added_file(MISC + 'sysctl_machdep.c')
+
+    def test_table_entries(self):
+        self.assertEqual(table_entry(self.kern, 'num_files'),
+                         ('_KERN_NUM_FILES', 'CTLTYPE_INT', 'I', 'handle_num_files'))
+        self.assertEqual(table_entry(self.kern, 'tcsm_available'),
+                         ('_KERN_TCSM_AVAILABLE', 'CTLTYPE_INT', 'I', 'handle_tcsm_available'))
+        self.assertEqual(table_entry(self.kern, 'tcsm_enable'),
+                         ('_KERN_TCSM_ENABLE', 'CTLTYPE_INT', 'I', 'handle_tcsm_enable'))
+        self.assertEqual(table_entry(self.machdep, 'virtual_address_size'),
+                         ('_MACHDEP_VIRTUAL_ADDRESS_SIZE', 'CTLTYPE_INT', 'I', 'handle_virtual_address_size'))
+        # The coordinator's keys stay next to them.
+        for name in ('posix1version', 'memorystatus_vm_pressure_level'):
+            table_entry(self.kern, name)
+
+    def test_values(self):
+        self.assertIn('static sysctl_handler(handle_tcsm_available) { return copyout_int(0, old, oldlen); }',
+                      self.kern)
+        self.assertIn('static sysctl_handler(handle_tcsm_enable) { return copyout_int(0, old, oldlen); }',
+                      self.kern)
+        self.assertIn('#define XNU_X86_64_VIRTUAL_ADDRESS_SIZE 47', self.machdep)
+        self.assertIn('return copyout_int32(XNU_X86_64_VIRTUAL_ADDRESS_SIZE, old, oldlen);', self.machdep)
+        self.assertIn('fd = sys_open_nocancel("/proc/sys/fs/file-nr", BSD_O_RDONLY, 0);', self.kern)
+        self.assertIn('*((int*) old) = num_files_value(allocated, limits.maxfiles);', self.kern)
+
+    @staticmethod
+    def c_function(source, name):
+        match = re.search(r'^(?:static )?[\w ]+?\**\s*\b' + name + r'\([^;]*?\)\n\{\n', source, re.M)
+        if not match:
+            raise AssertionError(name + ' not found')
+        return source[match.start():source.index('\n}\n', match.start()) + 3]
+
+    def test_num_files_reads_the_open_file_count(self):
+        import shutil
+        import subprocess
+        import tempfile
+        if not shutil.which('cc'):
+            self.skipTest('needs a C compiler')
+        functions = [self.c_function(self.kern, name) for name in ('parse_file_nr', 'num_files_value')]
+        harness = r"""
+#include <assert.h>
+@FUNCTIONS@
+int main(void)
+{
+	assert(parse_file_nr("6130\t0\t9223372036854775807\n") == 6130);
+	assert(parse_file_nr("  42 0 100") == 42);
+	assert(parse_file_nr("") == -1 && parse_file_nr("x 1") == -1);
+	assert(num_files_value(6130, 49152) == 6130);
+	/* XNU never counts more open files than kern.maxfiles allows. */
+	assert(num_files_value(120000, 49152) == 49152);
+	/* Unreadable: the reading process itself has files open. */
+	assert(num_files_value(-1, 49152) == 1 && num_files_value(0, 49152) == 1);
+	return 0;
+}
+""".replace('@FUNCTIONS@', '\n'.join(functions))
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'harness.c'
+            binary = Path(tmp) / 'harness'
+            src.write_text(harness)
+            subprocess.run(['cc', '-std=gnu11', '-w', '-o', str(binary), str(src)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
+
 if __name__ == '__main__':
     unittest.main()
