@@ -82,6 +82,12 @@ static long host___NR_getsockopt(int fd, int level, int name, void* value, int* 
 	*length = (int) size;
 	return ret < 0 ? -errno : ret;
 }
+/* SO_NOSIGPIPE is answered elsewhere (test_socket_connectx.py) */
+static long darling_nosigpipe_getsockopt(int fd, void* value, int* length)
+{
+	assert(!"SO_NOSIGPIPE is not asked here");
+	return 0;
+}
 ''' + bsd_names(table + conversion) + getsockopt + r'''
 static int refused_socket(void)
 {

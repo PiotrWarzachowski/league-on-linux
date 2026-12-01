@@ -435,6 +435,19 @@ no devices, volumes or data.
   out after 500ms` lines, before its backend starts listening; it connects
   either way. The `errno is 22` in those lines is read after logging, not
   from the socket.
+- `connectx(2)` binds the source interface or address, connects and sends any
+  initial data, reporting `EINPROGRESS` on non-blocking sockets and connection
+  id 1 as XNU does; `disconnectx(2)` shuts a TCP connection down or
+  disconnects a UDP socket. `SO_NOSIGPIPE` is kept per descriptor, read back
+  by `getsockopt`, shared by `dup` and inherited by `accept`: `write`,
+  `writev`, `send`, `sendto` and `sendmsg` on such a socket fail with `EPIPE`
+  without raising SIGPIPE, and macOS's `MSG_NOSIGNAL` is honoured. The option
+  is not carried across `exec` or descriptor passing.
+- `ifconfig` prints the `inet6` and `nd6 options` lines: `SIOCGIFAFLAG_IN6` and
+  `SIOCGIFALIFETIME_IN6` take each address's flags and lifetimes from
+  rtnetlink with their macOS meanings, and `SIOCGIFINFO_IN6` reports
+  neighbour-discovery parameters from `/proc/sys/net/ipv6` with macOS
+  defaults.
 - Network interfaces have macOS names. `getifaddrs`,
   `if_nametoindex`/`if_indextoname`, `NET_RT_IFLIST`/`NET_RT_IFLIST2`,
   `SIOCGIFCONF`, the interface ioctls that take a name, the routing socket's

@@ -29,7 +29,7 @@ index e14e7ea..024981b 100644
  #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
  make_fat(system_kernel)
 diff --git a/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
-index 5b2e765..1136651 100644
+index 5b2e765..6ebf5af 100644
 --- a/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 +++ b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 @@ -6,13 +6,12 @@ enable_language(ASM)
@@ -68,15 +68,16 @@ index 5b2e765..1136651 100644
  	src/linux_premigration/elfcalls_wrapper.c
  	src/linux_premigration/linux-syscall.S
  	src/linux_premigration/vchroot_userspace.c
-@@ -108,6 +109,7 @@ set(xnu_syscall_bsd_sources
+@@ -108,6 +109,8 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
  	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
  	src/xnu_syscall/bsd/helper/network/duct.c
 +	src/xnu_syscall/bsd/helper/network/route.c
++	src/xnu_syscall/bsd/helper/network/nosigpipe.c
  
  	src/xnu_syscall/bsd/impl/audit/audit_addr.c
  	src/xnu_syscall/bsd/impl/audit/audit_session_join.c
-@@ -134,6 +136,7 @@ set(xnu_syscall_bsd_sources
+@@ -134,6 +137,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/guarded/guarded_close_np.c
  	src/xnu_syscall/bsd/impl/guarded/guarded_kqueue_np.c
  	src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c
@@ -84,7 +85,7 @@ index 5b2e765..1136651 100644
  	src/xnu_syscall/bsd/impl/hfs/stub.c
  	src/xnu_syscall/bsd/impl/ioctl/ioctl.c
  	src/xnu_syscall/bsd/impl/kqueue/kevent.c
-@@ -144,6 +147,7 @@ set(xnu_syscall_bsd_sources
+@@ -144,6 +148,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/clonefile.c
  	src/xnu_syscall/bsd/impl/misc/csops.c
  	src/xnu_syscall/bsd/impl/misc/csrctl.c
@@ -92,7 +93,7 @@ index 5b2e765..1136651 100644
  	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
  	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
  	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
-@@ -153,7 +157,10 @@ set(xnu_syscall_bsd_sources
+@@ -153,7 +158,10 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/getrlimit.c
  	src/xnu_syscall/bsd/impl/misc/getrusage.c
  	src/xnu_syscall/bsd/impl/misc/iopolicysys.c
@@ -103,7 +104,7 @@ index 5b2e765..1136651 100644
  	src/xnu_syscall/bsd/impl/misc/ptrace.c
  	src/xnu_syscall/bsd/impl/misc/reboot.c
  	src/xnu_syscall/bsd/impl/misc/setlogin.c
-@@ -162,6 +169,7 @@ set(xnu_syscall_bsd_sources
+@@ -162,6 +170,7 @@ set(xnu_syscall_bsd_sources
  	src/xnu_syscall/bsd/impl/misc/syscall.c
  	src/xnu_syscall/bsd/impl/misc/sysctl.c
  	src/xnu_syscall/bsd/impl/misc/thread_selfid.c
@@ -111,7 +112,15 @@ index 5b2e765..1136651 100644
  	src/xnu_syscall/bsd/impl/mman/madvise.c
  	src/xnu_syscall/bsd/impl/mman/mman.c
  	src/xnu_syscall/bsd/impl/mman/msync.c
-@@ -359,6 +367,11 @@ set(emulation_sources
+@@ -169,6 +178,7 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/impl/network/accept.c
+ 	src/xnu_syscall/bsd/impl/network/bind.c
+ 	src/xnu_syscall/bsd/impl/network/connect.c
++	src/xnu_syscall/bsd/impl/network/connectx.c
+ 	src/xnu_syscall/bsd/impl/network/getpeername.c
+ 	src/xnu_syscall/bsd/impl/network/getsockname.c
+ 	src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -359,6 +369,11 @@ set(emulation_sources
  	${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c
  )
  
@@ -3145,7 +3154,7 @@ index 8c6d5d9..6fd1acf 100644
  }
  
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
-index 7d5ef80..207ce1c 100644
+index 7d5ef80..95c6232 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
 @@ -24,6 +24,7 @@
@@ -3172,7 +3181,15 @@ index 7d5ef80..207ce1c 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/mman/madvise.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/mman/msync.h>
-@@ -427,6 +430,7 @@ void* __bsd_syscall_table[600] = {
+@@ -60,6 +63,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/accept.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/bind.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/connectx.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/getpeername.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockname.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
+@@ -427,6 +431,7 @@ void* __bsd_syscall_table[600] = {
  	[369] = sys_kevent64,
  	[372] = sys_thread_selfid,
  	[374] = sys_kevent_qos,
@@ -3180,15 +3197,17 @@ index 7d5ef80..207ce1c 100644
  	[394] = sys_pselect,
  	[395] = sys_pselect_nocancel,
  	[396] = sys_read_nocancel,
-@@ -462,6 +466,7 @@ void* __bsd_syscall_table[600] = {
+@@ -462,6 +467,9 @@ void* __bsd_syscall_table[600] = {
  	[441] = sys_guarded_open_np,
  	[442] = sys_guarded_close_np,
  	[443] = sys_guarded_kqueue_np,
 +	[444] = sys_change_fdguard_np,
++	[447] = sys_connectx, // darling-lol
++	[448] = sys_disconnectx,
  	[461] = sys_getattrlistbulk,
  	[462] = sys_clonefileat,
  	[463] = sys_openat,
-@@ -479,11 +484,15 @@ void* __bsd_syscall_table[600] = {
+@@ -479,11 +487,15 @@ void* __bsd_syscall_table[600] = {
  	[475] = sys_mkdirat,
  	[476] = sys_getattrlistat,
  	[478] = sys_bsdthread_ctl,
@@ -6475,10 +6494,18 @@ index 10c412b..2a8f36e 100644
  		ret = errno_linux_to_bsd(ret);
  
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
-index 4daa631..5aeedd0 100644
+index 4daa631..3280278 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
-@@ -34,9 +34,16 @@ long sys_accept_nocancel(int fd, void* from, int* socklen)
+@@ -12,6 +12,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ long sys_accept(int fd, void* from, int* socklen)
+ {
+@@ -34,9 +35,16 @@ long sys_accept_nocancel(int fd, void* from, int* socklen)
  		ret = errno_linux_to_bsd(ret);
  	else
  	{
@@ -6498,6 +6525,16 @@ index 4daa631..5aeedd0 100644
  
  		// on macOS (and BSD), accept-ed sockets inherit O_NONBLOCK
  		int parent_flags = sys_fcntl_nocancel(fd, F_GETFL, 0);
+@@ -45,6 +53,9 @@ long sys_accept_nocancel(int fd, void* from, int* socklen)
+ 		if (parent_flags >= 0 && child_flags >= 0 && (parent_flags & BSD_O_NONBLOCK) != 0) {
+ 			sys_fcntl_nocancel(ret, F_SETFL, child_flags | BSD_O_NONBLOCK);
+ 		}
++
++		// darling-lol: and SO_NOSIGPIPE (so_flags' SOF_NOSIGPIPE)
++		darling_nosigpipe_copy(fd, ret);
+ 	}
+ 
+ 	return ret;
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
 index 1419bed..ea83e75 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
@@ -7773,10 +7810,18 @@ index e2c5634..9dfdac8 100644
  		ret = LINUX_SYSCALL(__NR_chmod, vc.path, mode);
  	#else
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
-index 6fad87f..e77e786 100644
+index 6fad87f..3d901bf 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
-@@ -16,6 +16,8 @@ __attribute__((weak))
+@@ -7,6 +7,7 @@
+ #include <darling/emulation/other/mach/lkm.h>
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/common/guarded/table.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ __attribute__((weak))
+ __attribute__((visibility("default")))
+@@ -16,6 +17,8 @@ __attribute__((weak))
  __attribute__((visibility("default")))
  void kqueue_closed_fd(int fd) {}
  
@@ -7785,7 +7830,16 @@ index 6fad87f..e77e786 100644
  long sys_close(int fd)
  {
  	CANCELATION_POINT();
-@@ -39,6 +41,7 @@ long sys_close_nocancel(int fd)
+@@ -33,12 +36,16 @@ long sys_close_nocancel(int fd)
+ 		return 0;
+ 	}
+ 
++	// darling-lol: the descriptor no longer names a socket with SO_NOSIGPIPE
++	darling_nosigpipe_forget(fd);
++
+ 	if (kqueue_close(fd)) {
+ 		// this FD belongs to libkqueue and it will take care of closing it
+ 		return 0;
  	}
  
  	ret = LINUX_SYSCALL1(__NR_close, fd);
@@ -7793,6 +7847,14 @@ index 6fad87f..e77e786 100644
  	if (ret < 0)
  		ret = errno_linux_to_bsd(ret);
  	else
+@@ -51,6 +58,7 @@ long close_internal(int fd)
+ {
+ 	int ret;
+ 
++	darling_nosigpipe_forget(fd);
+ 	ret = LINUX_SYSCALL1(__NR_close, fd);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c
 index 87f0d90..8abba57 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c
@@ -10248,7 +10310,7 @@ index f1ce3d3..791899c 100644
 +	return csops_common(pid, ops, useraddr, usersize);
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
-index 49bac54..ab71f04 100644
+index 49bac54..e4b2a4a 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
 @@ -1,7 +1,13 @@
@@ -10265,7 +10327,15 @@ index 49bac54..ab71f04 100644
  
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/common/base.h>
-@@ -65,6 +71,47 @@ static int cmd_bsd_to_linux(int bsd) {
+@@ -11,6 +17,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ #ifndef O_NOFOLLOW
+ #   define O_NOFOLLOW 0x0100
+@@ -65,6 +72,47 @@ static int cmd_bsd_to_linux(int bsd) {
  	};
  };
  
@@ -10313,7 +10383,7 @@ index 49bac54..ab71f04 100644
  long sys_fcntl(int fd, int cmd, long arg)
  {
  	CANCELATION_POINT();
-@@ -78,8 +125,54 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+@@ -78,8 +126,54 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
  
  	switch (cmd)
  	{
@@ -10369,7 +10439,7 @@ index 49bac54..ab71f04 100644
  		case F_SETFD:
  			if (arg & ~FD_CLOEXEC)
  				return -EINVAL;
-@@ -89,7 +182,7 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+@@ -89,7 +183,7 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
  			break;
  		case F_GETPATH:
  		{
@@ -10378,7 +10448,7 @@ index 49bac54..ab71f04 100644
  			if (ret < 0)
  				return errno_linux_to_bsd(ret);
  
-@@ -98,14 +191,14 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+@@ -98,14 +192,14 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
  		case F_SETLK:
  		case F_SETLKW:
  		case F_GETLK: {
@@ -10395,7 +10465,7 @@ index 49bac54..ab71f04 100644
  		} break;
  		case F_FULLFSYNC: {
  			ret = LINUX_SYSCALL1(__NR_fsync, fd);
-@@ -138,8 +231,8 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+@@ -138,8 +232,8 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
  		case F_SETLK:
  		case F_SETLKW:
  		case F_GETLK: {
@@ -10406,6 +10476,14 @@ index 49bac54..ab71f04 100644
  			bsd_struct->l_type = flock_type_linux_to_bsd(linux_struct->l_type);
  			bsd_struct->l_whence = linux_struct->l_whence;
  			bsd_struct->l_start = linux_struct->l_start;
+@@ -149,6 +243,7 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+ 		case F_DUPFD:
+ 		case F_DUPFD_CLOEXEC:
+ 			kqueue_dup(fd, ret);
++			darling_nosigpipe_copy(fd, ret);
+ 			break;
+ 	}
+ 
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/csops.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/csops.h
 index 6dc66b0..ce6f2cc 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/csops.h
@@ -11219,10 +11297,10 @@ index 7fd6d41..cbcef44 100644
  	if (linux_flags == LINUX_AT_INVALID)
 
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
-index f890ab2..9ec450b 100644
+index f890ab2..623be9a 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
-@@ -2,23 +2,336 @@
+@@ -2,23 +2,593 @@
  
  #include <sys/errno.h>
  #include <sys/socket.h>
@@ -11235,8 +11313,14 @@ index f890ab2..9ec450b 100644
  #include <netinet/in.h>
  #include <sys/sockio.h>
  #include <netinet6/in6_var.h>
++#include <netinet6/nd6.h>
  
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
 +#include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
 +
 +extern int strcmp(const char* a, const char* b);
@@ -11297,6 +11381,257 @@ index f890ab2..9ec450b 100644
 +
 +static int handle_socket_request(int fd, unsigned int cmd, void* arg, int* retval);
 +
++// darling-lol: the IPv6 requests macOS's ifconfig makes on an AF_INET6 socket for
++// every interface (SIOCGIFINFO_IN6: its "nd6 options" line) and every IPv6 address
++// (SIOCGIFAFLAG_IN6 and SIOCGIFALIFETIME_IN6, before it prints the "inet6" line).
++// Linux knows none of them, so ifconfig warned "Inappropriate ioctl for device" and
++// showed no IPv6 address. They are answered from the rtnetlink address dump and
++// /proc/sys/net/ipv6, for interfaces named as the guest knows them.
++//
++// As on macOS 15.5: a descriptor that is not a socket is ENOTTY, a name no interface
++// has ENXIO, and a socket of another family EOPNOTSUPP. An address must be AF_INET6
++// and on the interface (else EADDRNOTAVAIL); a link-local one may carry the interface
++// index as sin6_scope_id or embedded in bytes 2-3, any other index being EINVAL. An
++// interface without IPv6 has no ND information (EINVAL, which ifconfig does not print).
++
++#define LOLIN6_SOL_SOCKET 1
++#define LOLIN6_SO_DOMAIN 39
++#define LOLIN6_AF_INET6 10
++#define LOLIN6_ENOTSOCK 88
++#define LOLIN6_SIOCGIFINDEX 0x8933
++#define LOLIN6_CLOCK_REALTIME 0
++#define LOLIN6_FOREVER 0xffffffffu
++// Linux IFA_F_*
++#define LOLIN6_IFA_F_TEMPORARY 0x01
++#define LOLIN6_IFA_F_OPTIMISTIC 0x04
++#define LOLIN6_IFA_F_DADFAILED 0x08
++#define LOLIN6_IFA_F_DEPRECATED 0x20
++#define LOLIN6_IFA_F_TENTATIVE 0x40
++#define LOLIN6_IFA_F_PERMANENT 0x80
++#define LOLIN6_IFA_F_STABLE_PRIVACY 0x800
++// nd6.c's defaults: REACHABLE_TIME, RETRANS_TIMER, IPV6_DEFHLIM, nd6_recalc_reachtm_interval
++#define LOLIN6_REACHABLE_TIME 30000
++#define LOLIN6_RETRANS_TIMER 1000
++#define LOLIN6_DEFHLIM 64
++#define LOLIN6_RECALC_REACHTM 7200
++#define LOLIN6_ND6_IFF_IFDISABLED 0x8 // nd6.h, PRIVATE
++
++static int in6_request(unsigned int cmd)
++{
++	return cmd == SIOCGIFAFLAG_IN6 || cmd == SIOCGIFALIFETIME_IN6 || cmd == SIOCGIFINFO_IN6;
++}
++
++static int in6_link_local(const unsigned char* addr)
++{
++	return addr[0] == 0xfe && (addr[1] & 0xc0) == 0x80;
++}
++
++// The IN6_IFF_* flags of an address from Linux's IFA_F_*. Linux marks the addresses it
++// did not get from the administrator (SLAAC, DHCPv6) by leaving out IFA_F_PERMANENT;
++// one with a /128 prefix is taken for a DHCPv6 lease, the others for autoconfigured.
++// A stable-privacy address (RFC 7217) is what macOS calls secured.
++static int in6_flags_bsd(const struct darling_ifaddr* a)
++{
++	int flags = 0;
++
++	if (a->flags & LOLIN6_IFA_F_TENTATIVE)
++		flags |= IN6_IFF_TENTATIVE;
++	if (a->flags & LOLIN6_IFA_F_OPTIMISTIC)
++		flags |= IN6_IFF_OPTIMISTIC;
++	if (a->flags & LOLIN6_IFA_F_DADFAILED)
++		flags |= IN6_IFF_DUPLICATED;
++	if (a->flags & LOLIN6_IFA_F_DEPRECATED)
++		flags |= IN6_IFF_DEPRECATED;
++	if (a->flags & LOLIN6_IFA_F_STABLE_PRIVACY)
++		flags |= IN6_IFF_SECURED;
++	if (a->flags & LOLIN6_IFA_F_TEMPORARY)
++		flags |= IN6_IFF_AUTOCONF | IN6_IFF_TEMPORARY;
++	else if (!(a->flags & LOLIN6_IFA_F_PERMANENT) && !in6_link_local(a->addr))
++		flags |= (a->prefixlen == 128) ? IN6_IFF_DYNAMIC : IN6_IFF_AUTOCONF;
++	return flags;
++}
++
++static int in6_append(char* out, int at, int size, const char* text)
++{
++	while (*text != '\0' && at < size - 1)
++		out[at++] = *text++;
++	out[at] = '\0';
++	return at;
++}
++
++// One number from /proc/sys/net/ipv6/<section>/<interface>/<key>: 0, or -1 when the
++// file is missing (no IPv6 on the interface) or holds no number.
++static int in6_proc(const char* section, const char* linux_name, const char* key, unsigned int* value)
++{
++	char path[128], text[24];
++	int at = 0, fd, length, i;
++	unsigned int number = 0;
++
++	at = in6_append(path, at, sizeof(path), "/proc/sys/net/ipv6/");
++	at = in6_append(path, at, sizeof(path), section);
++	at = in6_append(path, at, sizeof(path), "/");
++	at = in6_append(path, at, sizeof(path), linux_name);
++	at = in6_append(path, at, sizeof(path), "/");
++	in6_append(path, at, sizeof(path), key);
++
++	fd = sys_open_nocancel(path, 0 /* O_RDONLY */, 0);
++	if (fd < 0)
++		return -1;
++	length = LINUX_SYSCALL(__NR_read, fd, text, sizeof(text) - 1);
++	close_internal(fd);
++	for (i = 0; i < length && text[i] >= '0' && text[i] <= '9'; i++)
++		number = number * 10 + (text[i] - '0');
++	if (i == 0)
++		return -1;
++	*value = number;
++	return 0;
++}
++
++// ND_COMPUTE_RTIME: base +-50% in seconds, the random part fixed per interface
++static unsigned int in6_reachable(unsigned int base, int index)
++{
++	unsigned int random = (unsigned int) index * 2654435761u;
++	return ((512 * (base >> 10)) + (random & ((1536 - 512) * (base >> 10)))) / 1000;
++}
++
++static int in6_info(const struct darling_ifmap* map, const char* linux_name, int index, struct in6_ondireq* nd)
++{
++	unsigned int disabled, mtu = 0, base = LOLIN6_REACHABLE_TIME, retrans = LOLIN6_RETRANS_TIMER;
++	unsigned int hops = LOLIN6_DEFHLIM;
++	int i;
++
++	if (in6_proc("conf", linux_name, "disable_ipv6", &disabled) != 0)
++		return -EINVAL;
++	if (in6_proc("conf", linux_name, "mtu", &mtu) != 0)
++	{
++		for (i = 0; i < map->count; i++)
++		{
++			if (strncmp(map->entries[i].linux_name, linux_name, DARLING_IFNAMSIZ) == 0)
++				mtu = map->entries[i].mtu;
++		}
++	}
++	in6_proc("neigh", linux_name, "base_reachable_time_ms", &base);
++	in6_proc("neigh", linux_name, "retrans_time_ms", &retrans);
++	in6_proc("conf", linux_name, "hop_limit", &hops);
++
++	memset(&nd->ndi, 0, sizeof(nd->ndi));
++	nd->ndi.linkmtu = mtu;
++	nd->ndi.maxmtu = mtu;
++	nd->ndi.basereachable = base;
++	nd->ndi.reachable = in6_reachable(base, index);
++	nd->ndi.retrans = retrans;
++	nd->ndi.flags = ND6_IFF_PERFORMNUD | ND6_IFF_DAD | (disabled ? LOLIN6_ND6_IFF_IFDISABLED : 0);
++	nd->ndi.recalctm = LOLIN6_RECALC_REACHTM;
++	nd->ndi.chlim = (unsigned char) hops;
++	return 0;
++}
++
++static int in6_address(int index, unsigned int cmd, struct in6_ifreq* ifr)
++{
++	struct sockaddr_in6 sin6;
++	struct darling_ifaddr found;
++	unsigned char addr[16];
++	int status;
++
++	memcpy(&sin6, &ifr->ifr_addr, sizeof(sin6));
++	if (sin6.sin6_family != AF_INET6)
++		return -EADDRNOTAVAIL;
++	memcpy(addr, &sin6.sin6_addr, sizeof(addr));
++	if (in6_link_local(addr))
++	{
++		int embedded = (addr[2] << 8) | addr[3];
++		if ((sin6.sin6_scope_id != 0 && sin6.sin6_scope_id != (unsigned int) index)
++		    || (embedded != 0 && embedded != index))
++			return -EINVAL;
++		addr[2] = addr[3] = 0;
++	}
++
++	status = darling_ifaddr6_find(index, addr, &found);
++	if (status != 0)
++		return status;
++
++	if (cmd == SIOCGIFAFLAG_IN6)
++		ifr->ifr_ifru.ifru_flags6 = in6_flags_bsd(&found);
++	else
++	{
++		// in6ifa_getlifetime: the lifetimes, and when they run out (0 for never)
++		struct in6_addrlifetime lifetime;
++		struct { long sec, nsec; } now = { 0, 0 };
++
++		LINUX_SYSCALL(__NR_clock_gettime, LOLIN6_CLOCK_REALTIME, &now);
++		memset(&lifetime, 0, sizeof(lifetime));
++		lifetime.ia6t_vltime = found.valid;
++		lifetime.ia6t_pltime = found.preferred;
++		if (found.valid != LOLIN6_FOREVER)
++			lifetime.ia6t_expire = now.sec + found.valid;
++		if (found.preferred != LOLIN6_FOREVER)
++			lifetime.ia6t_preferred = now.sec + found.preferred;
++		memcpy(&ifr->ifr_ifru.ifru_lifetime, &lifetime, sizeof(lifetime));
++	}
++	return 0;
++}
++
++int handle_socket_in6(int fd, unsigned int cmd, void* arg, int* retval)
++{
++	struct darling_ifmap map;
++	struct linux_ifreq lifr;
++	char guest_name[IFNAMSIZ];
++	char linux_name[DARLING_IFNAMSIZ];
++	int domain = 0, length = sizeof(domain), index;
++	long status;
++
++	if (!in6_request(cmd))
++		return IOCTL_PASS;
++	if (arg == NULL)
++	{
++		*retval = -EFAULT;
++		return IOCTL_HANDLED;
++	}
++
++	// soo_ioctl: only sockets know these requests
++	status = LINUX_SYSCALL(__NR_getsockopt, fd, LOLIN6_SOL_SOCKET, LOLIN6_SO_DOMAIN, &domain, &length);
++	if (status < 0)
++	{
++		*retval = (status == -LOLIN6_ENOTSOCK) ? -ENOTTY : errno_linux_to_bsd(status);
++		return IOCTL_HANDLED;
++	}
++
++	// ifioctl: the interface, by its macOS name
++	darling_ifmap_load(&map, NULL);
++	memcpy(guest_name, arg, IFNAMSIZ);
++	if (darling_ifmap_linux(&map, guest_name, linux_name) != 0)
++	{
++		*retval = -ENXIO;
++		return IOCTL_HANDLED;
++	}
++	index = darling_ifmap_index(&map, linux_name);
++	if (index <= 0)
++	{
++		// without a map (a failed dump), ask Linux
++		memset(&lifr, 0, sizeof(lifr));
++		memcpy(lifr.lifr_name, linux_name, LINUX_IFNAMSIZ - 1);
++		if (__real_ioctl(fd, LOLIN6_SIOCGIFINDEX, &lifr) < 0 || lifr.lifr_mtu <= 0)
++		{
++			*retval = -ENXIO;
++			return IOCTL_HANDLED;
++		}
++		index = lifr.lifr_mtu; // ifr_ifindex
++	}
++
++	// in6_control and nd6_ioctl belong to the AF_INET6 protocols
++	if (domain != LOLIN6_AF_INET6)
++	{
++		*retval = -EOPNOTSUPP;
++		return IOCTL_HANDLED;
++	}
++
++	if (cmd == SIOCGIFINFO_IN6)
++		*retval = in6_info(&map, linux_name, index, (struct in6_ondireq*) arg);
++	else
++		*retval = in6_address(index, cmd, (struct in6_ifreq*) arg);
++	return IOCTL_HANDLED;
++}
++
 +// darling-lol: the requests answered here that name an interface in their first
 +// IFNAMSIZ bytes. The guest knows interfaces by their macOS names (en0, lo0, ...;
 +// helper/network/route.c, "interface names"), Linux by its own.
@@ -11313,7 +11648,7 @@ index f890ab2..9ec450b 100644
 +// The request runs with the Linux name in place of the macOS one, which is put
 +// back before returning; a name no interface has fails with ENXIO, as on macOS.
  int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
-+{
+ {
 +	struct darling_ifmap map;
 +	char guest_name[IFNAMSIZ];
 +	char linux_name[DARLING_IFNAMSIZ];
@@ -11367,9 +11702,10 @@ index f890ab2..9ec450b 100644
 +		return IOCTL_HANDLED;
 +	}
 +
-+	switch (cmd)
-+	{
-+		case SIOCGIFFLAGS:
+ 	switch (cmd)
+ 	{
+-		// TODO: This has to be implemented for container with separate networking
+ 		case SIOCGIFFLAGS:
 +			// The flags getifaddrs shows (helper/network/route.c, darling_ifflags_bsd).
 +			ifr->ifr_flags = (short) darling_ifflags_bsd((unsigned short) lifr.lifr_flags);
 +			break;
@@ -11388,11 +11724,10 @@ index f890ab2..9ec450b 100644
 +}
 +
 +static int handle_socket_request(int fd, unsigned int cmd, void* arg, int* retval)
- {
- 	switch (cmd)
- 	{
--		// TODO: This has to be implemented for container with separate networking
- 		case SIOCGIFFLAGS:
++{
++	switch (cmd)
++	{
++		case SIOCGIFFLAGS:
 +		case SIOCGIFMTU:
 +		case SIOCGIFADDR:
 +		case SIOCGIFDSTADDR:
@@ -13987,10 +14322,10 @@ index acd83d8..d82a48a 100644
  #endif // LINUX_PROC_INFO_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
 new file mode 100644
-index 0000000..688d7f9
+index 0000000..2f0fc76
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,109 @@
 +#ifndef NETWORK_ROUTE_H
 +#define NETWORK_ROUTE_H
 +
@@ -14074,6 +14409,9 @@ index 0000000..688d7f9
 +	unsigned char has_dst; // dst holds the IPv4 broadcast address or the peer
 +	unsigned char addr[16];
 +	unsigned char dst[16];
++	unsigned int flags; // Linux IFA_F_* (IFA_FLAGS, else ifa_flags)
++	unsigned int valid; // remaining lifetimes in seconds (IFA_CACHEINFO);
++	unsigned int preferred; // 0xffffffff is forever, as without IFA_CACHEINFO
 +};
 +
 +struct darling_ifaddrs {
@@ -14088,6 +14426,13 @@ index 0000000..688d7f9
 +
 +// NET_RT_IFLIST (v2 0) or NET_RT_IFLIST2 (v2 1) into old (*oldlen bytes; NULL measures).
 +long darling_iflist_sysctl(void* old, unsigned long* oldlen, int v2);
++
++// darling-lol: the IPv6 address addr (16 bytes, no embedded scope) of the interface with
++// Linux ifindex index into found (SIOCGIFAFLAG_IN6, SIOCGIFALIFETIME_IN6): 0, -EADDRNOTAVAIL
++// when the interface has no such address, or another negative errno.
++int darling_ifaddr6_find(int index, const unsigned char* addr, struct darling_ifaddr* found);
++int darling_ifaddr6_match(const struct darling_ifaddrs* addrs, int index, const unsigned char* addr,
++	struct darling_ifaddr* found);
 +
 +#endif // NETWORK_ROUTE_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
@@ -14105,10 +14450,10 @@ index 7ea52f0..3cf65b9 100644
  #endif // LINUX_STATFS_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
 new file mode 100644
-index 0000000..8c2b954
+index 0000000..bba629a
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
-@@ -0,0 +1,1548 @@
+@@ -0,0 +1,1602 @@
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
 +
 +#include <sys/errno.h>
@@ -14545,6 +14890,9 @@ index 0000000..8c2b954
 +#define LOLIF_IFA_ADDRESS 1
 +#define LOLIF_IFA_LOCAL 2
 +#define LOLIF_IFA_BROADCAST 4
++#define LOLIF_IFA_CACHEINFO 6
++#define LOLIF_IFA_FLAGS 8
++#define LOLIF_FOREVER 0xffffffffu
 +#define LOLIF_LINUX_AF_INET 2
 +#define LOLIF_LINUX_AF_INET6 10
 +#define LOLIF_AF_INET 2 // BSD
@@ -14737,7 +15085,9 @@ index 0000000..8c2b954
 +	else
 +		return;
 +	a.prefixlen = p[1];
++	a.flags = p[2];
 +	a.index = (int) lolif_u32(p + 4);
++	a.valid = a.preferred = LOLIF_FOREVER;
 +	if (a.prefixlen > size * 8 || a.index <= 0)
 +		return;
 +	while (at + 4 <= len)
@@ -14745,7 +15095,15 @@ index 0000000..8c2b954
 +		int alen = lolif_u16(p + at), atype = lolif_u16(p + at + 2) & LOLIF_NLA_TYPE_MASK;
 +		if (alen < 4 || alen > len - at)
 +			break;
-+		if (alen == 4 + size)
++		/* the 32-bit flags; struct ifa_cacheinfo: ifa_prefered, ifa_valid, cstamp, tstamp */
++		if (atype == LOLIF_IFA_FLAGS && alen >= 8)
++			a.flags = lolif_u32(p + at + 4);
++		else if (atype == LOLIF_IFA_CACHEINFO && alen >= 4 + 16)
++		{
++			a.preferred = lolif_u32(p + at + 4);
++			a.valid = lolif_u32(p + at + 8);
++		}
++		else if (alen == 4 + size)
 +		{
 +			if (atype == LOLIF_IFA_ADDRESS)
 +				address = p + at + 4;
@@ -15441,6 +15799,47 @@ index 0000000..8c2b954
 +	return ret;
 +}
 +
++/* The IPv6 address addr of interface index among addrs into found: 0, or
++ * -EADDRNOTAVAIL when that interface has no such address. */
++int darling_ifaddr6_match(const struct darling_ifaddrs* addrs, int index, const unsigned char* addr,
++	struct darling_ifaddr* found)
++{
++	int i;
++	for (i = 0; i < addrs->count; i++)
++	{
++		const struct darling_ifaddr* a = &addrs->entries[i];
++		if (a->index == index && a->family == LOLIF_AF_INET6 && memcmp(a->addr, addr, 16) == 0)
++		{
++			*found = *a;
++			return 0;
++		}
++	}
++	return -EADDRNOTAVAIL;
++}
++
++int darling_ifaddr6_find(int index, const unsigned char* addr, struct darling_ifaddr* found)
++{
++	unsigned long size = (sizeof(struct darling_ifaddrs) + LOLIF_RECV_SIZE + 4095) & ~4095ul;
++	struct darling_ifaddrs* addrs = lolif_pages(size);
++	int fd, ret, overflow = 0;
++
++	if (addrs == NULL)
++		return -ENOMEM;
++	addrs->count = 0;
++	fd = LINUX_SYSCALL(__NR_socket, LINUX_AF_NETLINK, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, LINUX_NETLINK_ROUTE);
++	if (fd < 0)
++		ret = errno_linux_to_bsd(fd);
++	else
++	{
++		ret = lolif_dump(fd, LOLIF_RTM_GETADDR, NULL, addrs, (unsigned char*) (addrs + 1), LOLIF_RECV_SIZE, &overflow);
++		close_internal(fd);
++	}
++	if (ret == 0)
++		ret = darling_ifaddr6_match(addrs, index, addr, found);
++	LINUX_SYSCALL(__NR_munmap, addrs, size);
++	return ret;
++}
++
 +long darling_iflist_sysctl(void* old, unsigned long* oldlen, int v2)
 +{
 +	unsigned long size = (sizeof(struct darling_iflist) + LOLIF_RECV_SIZE + 4095) & ~4095ul;
@@ -15658,18 +16057,19 @@ index 0000000..8c2b954
 +	return len;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
-index afd72b7..d007d57 100644
+index afd72b7..ac0f764 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,8 @@
  #include <darling/emulation/conversion/network/socket.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
  
  long sys_socket(int domain, int type, int protocol)
  {
-@@ -25,6 +26,9 @@ long sys_socket(int domain, int type, int protocol)
+@@ -25,6 +27,9 @@ long sys_socket(int domain, int type, int protocol)
  			linux_domain = LINUX_PF_IPX; break;
  		case PF_INET6:
  			linux_domain = LINUX_PF_INET6; break;
@@ -15679,6 +16079,15 @@ index afd72b7..d007d57 100644
  		default:
  			return -EINVAL;
  	}
+@@ -38,6 +43,8 @@ long sys_socket(int domain, int type, int protocol)
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else
++		darling_nosigpipe_copy(-1, ret); // darling-lol: a new socket has no SO_NOSIGPIPE
+ 
+ 	return ret;
+ }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
 index e1c4cc4..ea999e7 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
@@ -15725,18 +16134,19 @@ index e1c4cc4..ea999e7 100644
  	} else if (is_macho) {
  		const char** modargvp;
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
-index cb8b7af..027626a 100644
+index cb8b7af..d7bb048 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  #include <darling/emulation/conversion/errno.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
  
  long sys_write(int fd, const void* mem, int len)
  {
-@@ -22,6 +23,14 @@ long sys_write_nocancel(int fd, const void* mem, int len)
+@@ -22,6 +24,22 @@ long sys_write_nocancel(int fd, const void* mem, int len)
  {
  	int ret;
  
@@ -15748,6 +16158,866 @@ index cb8b7af..027626a 100644
 +			return route_ret;
 +	}
 +
++	// darling-lol: a socket with SO_NOSIGPIPE fails with EPIPE without SIGPIPE
++	if (darling_nosigpipe_fd(fd))
++	{
++		long sent = darling_nosigpipe_write(fd, mem, (unsigned int) len);
++		if (sent != DARLING_NOSIGPIPE_NOT_SOCKET)
++			return sent;
++	}
++
  	ret = LINUX_SYSCALL3(__NR_write, fd, mem, len);
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/network/duct.h b/darling/src/libsystem_kernel/emulation/include/conversion/network/duct.h
+index c9e80e8..46c8d31 100644
+--- a/darling/src/libsystem_kernel/emulation/include/conversion/network/duct.h
++++ b/darling/src/libsystem_kernel/emulation/include/conversion/network/duct.h
+@@ -42,6 +42,7 @@
+ #define BSD_MSG_HAVEMORE    0x2000
+ #define BSD_MSG_RCVMORE     0x4000
+ #define BSD_MSG_NEEDSA      0x10000
++#define BSD_MSG_NOSIGNAL    0x80000
+ 
+ int sfamily_linux_to_bsd(int family);
+ int sfamily_bsd_to_linux(int family);
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h
+index b493faf..97dd07d 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/ioctl/socket.h
+@@ -4,5 +4,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ 
+ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval);
++// darling-lol: SIOCGIFAFLAG_IN6, SIOCGIFALIFETIME_IN6 and SIOCGIFINFO_IN6
++int handle_socket_in6(int fd, unsigned int cmd, void* arg, int* retval);
+ 
+ #endif // EMU_SOCKET_H
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/nosigpipe.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/nosigpipe.h
+new file mode 100644
+index 0000000..eb7316d
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/nosigpipe.h
+@@ -0,0 +1,48 @@
++#ifndef NETWORK_NOSIGPIPE_H
++#define NETWORK_NOSIGPIPE_H
++
++// darling-lol: SO_NOSIGPIPE, which Linux does not have (see nosigpipe.c)
++
++struct iovec;
++
++// What darling_nosigpipe_write/_writev answer for a descriptor they did not write to
++#define DARLING_NOSIGPIPE_NOT_SOCKET (-0x7fff0001L)
++
++// Set once any socket got SO_NOSIGPIPE; until then nothing else here is looked at.
++extern int darling_nosigpipe_used;
++
++int darling_nosigpipe_get(int fd);
++void darling_nosigpipe_set(int fd, int on);
++
++// The descriptor has SO_NOSIGPIPE: one load while no socket has ever had it.
++static inline int darling_nosigpipe_fd(int fd)
++{
++	return __atomic_load_n(&darling_nosigpipe_used, __ATOMIC_RELAXED) && darling_nosigpipe_get(fd);
++}
++
++// close: the descriptor no longer names the socket.
++static inline void darling_nosigpipe_forget(int fd)
++{
++	if (__atomic_load_n(&darling_nosigpipe_used, __ATOMIC_RELAXED))
++		darling_nosigpipe_set(fd, 0);
++}
++
++// dup, dup2, F_DUPFD and accept: to names the same socket as from (or, for accept,
++// a socket that inherits from's options); socket and socketpair pass from = -1.
++static inline void darling_nosigpipe_copy(int from, int to)
++{
++	if (__atomic_load_n(&darling_nosigpipe_used, __ATOMIC_RELAXED) && from != to)
++		darling_nosigpipe_set(to, from >= 0 && darling_nosigpipe_get(from));
++}
++
++// setsockopt/getsockopt(SOL_SOCKET, SO_NOSIGPIPE) as macOS answers them.
++long darling_nosigpipe_setsockopt(int fd, const void* optval, int optlen);
++long darling_nosigpipe_getsockopt(int fd, void* optval, int* optlen);
++
++// write/writev on a descriptor with SO_NOSIGPIPE: sent with MSG_NOSIGNAL, so a
++// broken connection fails with EPIPE and raises no SIGPIPE. A descriptor that is
++// not a socket (any more) is forgotten and DARLING_NOSIGPIPE_NOT_SOCKET returned.
++long darling_nosigpipe_write(int fd, const void* buf, unsigned long len);
++long darling_nosigpipe_writev(int fd, const struct iovec* iov, unsigned int iovcnt);
++
++#endif // NETWORK_NOSIGPIPE_H
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connectx.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connectx.h
+new file mode 100644
+index 0000000..692fbbe
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connectx.h
+@@ -0,0 +1,14 @@
++#ifndef LINUX_CONNECTX_H
++#define LINUX_CONNECTX_H
++
++#include <stddef.h>
++
++struct sa_endpoints;
++struct iovec;
++
++// darling-lol: connectx (447) and disconnectx (448)
++long sys_connectx(int fd, const struct sa_endpoints* endpoints, unsigned int associd, unsigned int flags,
++		const struct iovec* iov, unsigned int iovcnt, size_t* len, unsigned int* connid);
++long sys_disconnectx(int fd, unsigned int associd, unsigned int connid);
++
++#endif // LINUX_CONNECTX_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/conversion/network/duct.c b/darling/src/libsystem_kernel/emulation/src/conversion/network/duct.c
+index 19138b4..e04fda4 100644
+--- a/darling/src/libsystem_kernel/emulation/src/conversion/network/duct.c
++++ b/darling/src/libsystem_kernel/emulation/src/conversion/network/duct.c
+@@ -56,6 +56,9 @@ int msgflags_bsd_to_linux(int flags)
+ 		oflags |= LINUX_MSG_WAITALL;
+ 	if (flags & BSD_MSG_DONTWAIT)
+ 		oflags |= LINUX_MSG_DONTWAIT;
++	// darling-lol: send(MSG_NOSIGNAL) fails with EPIPE without SIGPIPE, as on macOS
++	if (flags & BSD_MSG_NOSIGNAL)
++		oflags |= LINUX_MSG_NOSIGNAL;
+ 
+ 	return oflags;
+ }
+diff --git a/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c b/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
+index 36b559b..e5f75db 100644
+--- a/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
++++ b/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
+@@ -78,7 +78,9 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+ 			case BSD_SO_LINGER_SEC:
+ 				*optname = LINUX_SO_LINGER; break;
+ 			case BSD_SO_NOSIGNAL:
+-				*optname = 0; break; // FIXME: send() with MSG_NOSIGNAL...
++				// darling-lol: SO_NOSIGPIPE never gets here: sys_setsockopt and
++				// sys_getsockopt answer it (helper/network/nosigpipe.c)
++				*optname = 0; break;
+ 			default:
+ 				return -EINVAL;
+ 		}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/nosigpipe.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/nosigpipe.c
+new file mode 100644
+index 0000000..1e18f15
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/nosigpipe.c
+@@ -0,0 +1,191 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
++
++#include <stddef.h>
++#include <sys/errno.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/conversion/network/duct.h>
++#include <darling/emulation/conversion/network/recvmsg.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++/* darling-lol: macOS's SO_NOSIGPIPE makes a write, writev, send, sendto or sendmsg
++ * on a broken connection fail with EPIPE without raising SIGPIPE. Linux has only the
++ * per-call MSG_NOSIGNAL, so setsockopt accepted the option and did nothing, and
++ * getsockopt reported whatever its buffer held: a client that sets the option, as
++ * Chromium and the League client's transport do on every socket, was killed by the
++ * first SIGPIPE unless it ignored the signal.
++ *
++ * The option is kept per descriptor in a bitmap and applied by sending with
++ * MSG_NOSIGNAL; write and writev on such a descriptor become send and sendmsg. Until
++ * a socket gets the option, the write path only reads darling_nosigpipe_used. As on
++ * macOS a dup shares the option and an accepted socket inherits it from its
++ * listening socket; close forgets it. It is not kept across exec (the bitmap is
++ * process memory) or for a descriptor received over a UNIX socket, and a dup taken
++ * before the option is set does not see it. */
++
++#define LINUX_SOL_SOCKET 1
++#define LINUX_SO_TYPE 3
++#define LINUX_PROT_READ_WRITE 3
++#define LINUX_MAP_PRIVATE_ANONYMOUS 0x22
++#define NOSIGPIPE_UIO_MAXIOV 1024
++
++/* One bit per descriptor, in chunks of 65536 descriptors: the first is static, the
++ * others (up to Linux's default nr_open, 1 << 20) are mapped when first needed. */
++#define NOSIGPIPE_CHUNK_SHIFT 16
++#define NOSIGPIPE_CHUNKS 16
++#define NOSIGPIPE_WORD_BITS (8 * sizeof(unsigned long))
++#define NOSIGPIPE_CHUNK_WORDS ((1UL << NOSIGPIPE_CHUNK_SHIFT) / NOSIGPIPE_WORD_BITS)
++
++int darling_nosigpipe_used = 0;
++
++#ifndef VARIANT_DYLD
++static unsigned long nosigpipe_first[NOSIGPIPE_CHUNK_WORDS];
++static unsigned long* nosigpipe_chunks[NOSIGPIPE_CHUNKS] = { nosigpipe_first };
++
++static unsigned long* nosigpipe_chunk(int fd, int create)
++{
++	unsigned long* chunk;
++	unsigned long* expected = NULL;
++	unsigned long size = NOSIGPIPE_CHUNK_WORDS * sizeof(unsigned long);
++	long p;
++	int index;
++
++	if (fd < 0 || (fd >> NOSIGPIPE_CHUNK_SHIFT) >= NOSIGPIPE_CHUNKS)
++		return NULL;
++	index = fd >> NOSIGPIPE_CHUNK_SHIFT;
++	chunk = __atomic_load_n(&nosigpipe_chunks[index], __ATOMIC_ACQUIRE);
++	if (chunk != NULL || !create)
++		return chunk;
++
++#ifdef __NR_mmap2
++	p = LINUX_SYSCALL(__NR_mmap2, 0, size, LINUX_PROT_READ_WRITE, LINUX_MAP_PRIVATE_ANONYMOUS, -1, 0);
++#else
++	p = LINUX_SYSCALL(__NR_mmap, 0, size, LINUX_PROT_READ_WRITE, LINUX_MAP_PRIVATE_ANONYMOUS, -1, 0);
++#endif
++	if (p < 0 && p > -4096)
++		return NULL;
++	chunk = (unsigned long*) p;
++	if (!__atomic_compare_exchange_n(&nosigpipe_chunks[index], &expected, chunk, 0,
++	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++	{
++		/* another thread mapped it first */
++		LINUX_SYSCALL(__NR_munmap, chunk, size);
++		chunk = expected;
++	}
++	return chunk;
++}
++#endif
++
++int darling_nosigpipe_get(int fd)
++{
++#ifndef VARIANT_DYLD
++	unsigned long* chunk = nosigpipe_chunk(fd, 0);
++	unsigned long bit;
++
++	if (chunk == NULL)
++		return 0;
++	bit = fd & ((1UL << NOSIGPIPE_CHUNK_SHIFT) - 1);
++	return (__atomic_load_n(&chunk[bit / NOSIGPIPE_WORD_BITS], __ATOMIC_RELAXED) >> (bit % NOSIGPIPE_WORD_BITS)) & 1;
++#else
++	return 0;
++#endif
++}
++
++void darling_nosigpipe_set(int fd, int on)
++{
++#ifndef VARIANT_DYLD
++	unsigned long* chunk = nosigpipe_chunk(fd, on);
++	unsigned long bit;
++
++	if (chunk == NULL)
++		return;
++	bit = fd & ((1UL << NOSIGPIPE_CHUNK_SHIFT) - 1);
++	if (on)
++	{
++		__atomic_fetch_or(&chunk[bit / NOSIGPIPE_WORD_BITS], 1UL << (bit % NOSIGPIPE_WORD_BITS), __ATOMIC_RELAXED);
++		__atomic_store_n(&darling_nosigpipe_used, 1, __ATOMIC_RELAXED);
++	}
++	else
++		__atomic_fetch_and(&chunk[bit / NOSIGPIPE_WORD_BITS], ~(1UL << (bit % NOSIGPIPE_WORD_BITS)), __ATOMIC_RELAXED);
++#endif
++}
++
++/* 0 for a socket, else EBADF or ENOTSOCK (macOS's order: the descriptor first). */
++static long nosigpipe_socket(int fd)
++{
++	int type = 0, length = sizeof(type);
++	long ret = LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, LINUX_SO_TYPE, &type, &length);
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
++}
++
++long darling_nosigpipe_setsockopt(int fd, const void* optval, int optlen)
++{
++	long ret;
++
++	/* the order of macOS's setsockopt and sooptcopyin */
++	if (optval == NULL && optlen != 0)
++		return -EFAULT;
++	ret = nosigpipe_socket(fd);
++	if (ret != 0)
++		return ret;
++	if (optlen < (int) sizeof(int))
++		return -EINVAL;
++	darling_nosigpipe_set(fd, *(const int*) optval != 0);
++	return 0;
++}
++
++long darling_nosigpipe_getsockopt(int fd, void* optval, int* optlen)
++{
++	int value, size;
++	long ret;
++	const char* from = (const char*) &value;
++	char* to = (char*) optval;
++
++	if (optlen == NULL)
++		return -EFAULT;
++	if (*optlen < 0)
++		return -EINVAL;
++	ret = nosigpipe_socket(fd);
++	if (ret != 0)
++		return ret;
++	/* sooptcopyout: as much of the int as fits, and that size */
++	value = darling_nosigpipe_get(fd);
++	size = *optlen < (int) sizeof(value) ? *optlen : (int) sizeof(value);
++	if (optval != NULL)
++	{
++		for (int i = 0; i < size; i++)
++			to[i] = from[i];
++	}
++	*optlen = size;
++	return 0;
++}
++
++static long nosigpipe_result(int fd, long ret)
++{
++	if (ret == -LINUX_ENOTSOCK || ret == -LINUX_EBADF)
++	{
++		/* not the socket the option was set on: write it as before */
++		darling_nosigpipe_set(fd, 0);
++		return DARLING_NOSIGPIPE_NOT_SOCKET;
++	}
++	return ret < 0 ? errno_linux_to_bsd(ret) : ret;
++}
++
++long darling_nosigpipe_write(int fd, const void* buf, unsigned long len)
++{
++	return nosigpipe_result(fd, LINUX_SYSCALL(__NR_sendto, fd, buf, len, LINUX_MSG_NOSIGNAL, NULL, 0));
++}
++
++long darling_nosigpipe_writev(int fd, const struct iovec* iov, unsigned int iovcnt)
++{
++	struct linux_msghdr msg = { 0 };
++
++	/* writev's limit; sendmsg would fail with EMSGSIZE */
++	if (iovcnt > NOSIGPIPE_UIO_MAXIOV)
++		return -EINVAL;
++	msg.msg_iov = (struct iovec*) iov;
++	msg.msg_iovlen = iovcnt;
++	return nosigpipe_result(fd, LINUX_SYSCALL(__NR_sendmsg, fd, &msg, LINUX_MSG_NOSIGNAL));
++}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
+index cbfba07..a0128c1 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
+@@ -17,6 +17,7 @@
+ long sys_ioctl(int fd, int cmd, void* arg)
+ {
+ 	IOCTL_STEP(handle_filio(fd, cmd, arg, &retval));
++	IOCTL_STEP(handle_socket_in6(fd, cmd, arg, &retval));
+ 	IOCTL_STEP(handle_socket(fd, cmd, arg, &retval));
+ 	IOCTL_STEP(handle_termios(fd, cmd, arg, &retval));
+ 	
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c
+new file mode 100644
+index 0000000..90fe753
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c
+@@ -0,0 +1,324 @@
++#include <darling/emulation/xnu_syscall/bsd/impl/network/connectx.h>
++
++#include <stddef.h>
++#include <sys/errno.h>
++#include <sys/socket.h>
++#include <sys/uio.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/conversion/network/duct.h>
++#include <darling/emulation/conversion/network/recvmsg.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/bind.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++
++/* darling-lol: connectx (BSD syscall 447) and disconnectx (448), which Darling did
++ * not implement ("Unimplemented syscall (447)": `nc -z host port` and other users of
++ * Network.framework-style connects failed). They are built from bind, connect and
++ * sendmsg, the way XNU's TCP and UDP pru_connectx do it (bsd/kern/uipc_syscalls.c,
++ * bsd/netinet/tcp_usrreq.c, udp_usrreq.c), with what the macOS 15.5 reference gives:
++ *
++ * - the descriptor is checked first (EBADF, ENOTSOCK); then endpoints and the
++ *   destination must be given (EINVAL), addresses must be 2 to 255 bytes long
++ *   (EINVAL, ENAMETOOLONG), and data needs 1 to 1024 iovecs and a len (EINVAL).
++ *   These leave *len and *connid alone; every later outcome sets both (0 bytes and
++ *   SAE_CONNID_ANY unless something was sent or a connection started);
++ * - only TCP and UDP over IPv4 and IPv6 connect this way: a UNIX or raw socket, or a
++ *   listening one, fails with EOPNOTSUPP;
++ * - sae_srcif scopes the socket to that interface (IP_BOUND_IF; here SO_BINDTOIFINDEX,
++ *   indexes being Linux's), ENXIO when there is none; sae_srcaddr is bound;
++ * - the connection id is 1 (one connection per TCP or UDP socket); the association
++ *   id and unknown flags are ignored;
++ * - data is sent once connected and *len says how much; on a non-blocking TCP socket
++ *   macOS queues it before the handshake, which Linux cannot, so the call fails with
++ *   EINPROGRESS and *len = 0: the caller sends it once connected. UDP masks a full
++ *   send buffer (0 bytes, no error) and disconnects on other send errors;
++ * - CONNECT_RESUME_ON_READ_WRITE (TCP, no data) returns at once, the handshake
++ *   running in the background as macOS does: a later write or read waits for it.
++ *   CONNECT_DATA_IDEMPOTENT asks for TCP Fast Open, which is not used here.
++ *
++ * disconnectx closes a TCP connection (FIN; one being set up is dropped), succeeding
++ * when there is none, and dissolves a UDP association (ENOTCONN when there is none).
++ * An association id other than SAE_ASSOCID_ANY or _ALL is EINVAL. */
++
++#define LINUX_SOL_SOCKET 1
++#define LINUX_SO_TYPE 3
++#define LINUX_SO_BINDTODEVICE 25
++#define LINUX_SO_ACCEPTCONN 30
++#define LINUX_SO_DOMAIN 39
++#define LINUX_SO_BINDTOIFINDEX 62
++#define LINUX_SIOCGIFNAME 0x8910
++#define LINUX_AF_INET 2
++#define LINUX_AF_INET6 10
++#define LINUX_SOCK_STREAM 1
++#define LINUX_SOCK_DGRAM 2
++#define LINUX_F_GETFL 3
++#define LINUX_F_SETFL 4
++#define LINUX_O_NONBLOCK 04000
++#define LINUX_SHUT_RDWR 2
++#define CONNECTX_UIO_MAXIOV 1024
++#define CONNECTX_SOCK_MAXADDRLEN 255
++#define CONNECTX_CONNID 1
++
++static long cx_sockopt(int fd, int name, int* value)
++{
++	int length = sizeof(*value);
++	*value = 0;
++	return LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, name, value, &length);
++}
++
++static int cx_flags(int fd)
++{
++#ifdef __NR_fcntl64
++	long ret = LINUX_SYSCALL(__NR_fcntl64, fd, LINUX_F_GETFL, 0);
++#else
++	long ret = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFL, 0);
++#endif
++	return ret < 0 ? 0 : (int) ret;
++}
++
++static void cx_set_flags(int fd, int flags)
++{
++#ifdef __NR_fcntl64
++	LINUX_SYSCALL(__NR_fcntl64, fd, LINUX_F_SETFL, flags);
++#else
++	LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_SETFL, flags);
++#endif
++}
++
++/* getsockaddr's checks of an address length */
++static long cx_address(unsigned int length)
++{
++	if (length > CONNECTX_SOCK_MAXADDRLEN)
++		return -ENAMETOOLONG;
++	if (length < offsetof(struct sockaddr, sa_data))
++		return -EINVAL;
++	return 0;
++}
++
++/* The handshake was started (macOS sets the connection id before waiting for it). */
++static int cx_started(long ret)
++{
++	return ret == 0 || ret == -EINPROGRESS || ret == -ECONNREFUSED || ret == -ETIMEDOUT
++		|| ret == -ECONNRESET || ret == -EINTR;
++}
++
++/* inp_bindif: scope the socket to interface index. Linux's SO_BINDTOIFINDEX takes any
++ * number, so the interface is looked up first: ENXIO, as on macOS, when there is none. */
++static long cx_bind_interface(int fd, int index)
++{
++	struct { char name[16]; int index; char pad[20]; } ifr = { { 0 }, 0, { 0 } };
++	int length = 0;
++	long ret;
++
++	ifr.index = index;
++	ret = LINUX_SYSCALL(__NR_ioctl, fd, LINUX_SIOCGIFNAME, &ifr);
++	if (ret == -LINUX_ENODEV)
++		return -ENXIO;
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	ret = LINUX_SYSCALL(__NR_setsockopt, fd, LINUX_SOL_SOCKET, LINUX_SO_BINDTOIFINDEX, &index, sizeof(index));
++	if (ret == -LINUX_ENOPROTOOPT)
++	{
++		/* before Linux 5.0: by name */
++		while (length < (int) sizeof(ifr.name) - 1 && ifr.name[length] != '\0')
++			length++;
++		ret = LINUX_SYSCALL(__NR_setsockopt, fd, LINUX_SOL_SOCKET, LINUX_SO_BINDTODEVICE, ifr.name, length + 1);
++	}
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
++}
++
++static long cx_send(int fd, const struct iovec* iov, unsigned int iovcnt, size_t* sent)
++{
++	struct linux_msghdr msg = { 0 };
++	long ret;
++
++	msg.msg_iov = (struct iovec*) iov;
++	msg.msg_iovlen = iovcnt;
++	/* sosend raises no SIGPIPE */
++	ret = LINUX_SYSCALL(__NR_sendmsg, fd, &msg, LINUX_MSG_NOSIGNAL);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	*sent = (size_t) ret;
++	return 0;
++}
++
++static long cx_connect(int fd, int type, const sa_endpoints_t* ep, unsigned int flags,
++		const struct iovec* iov, unsigned int iovcnt, size_t* sent, unsigned int* connid)
++{
++	int domain, listening, file_flags, nonblocking;
++	long ret;
++
++	cx_sockopt(fd, LINUX_SO_DOMAIN, &domain);
++	cx_sockopt(fd, LINUX_SO_ACCEPTCONN, &listening);
++	if (listening)
++		return -EOPNOTSUPP;
++	if ((domain != LINUX_AF_INET && domain != LINUX_AF_INET6)
++	    || (type != LINUX_SOCK_STREAM && type != LINUX_SOCK_DGRAM))
++		return -EOPNOTSUPP;
++
++	/* soconnectxlocked: a connected TCP socket fails before anything is bound */
++	if (type == LINUX_SOCK_STREAM && (ep->sae_srcif != 0 || ep->sae_srcaddr != NULL))
++	{
++		char peer[128];
++		int peer_len = sizeof(peer);
++		if (LINUX_SYSCALL(__NR_getpeername, fd, peer, &peer_len) == 0)
++			return -EISCONN;
++	}
++
++	if (ep->sae_srcif != 0)
++	{
++		ret = cx_bind_interface(fd, (int) ep->sae_srcif);
++		if (ret != 0)
++			return ret;
++	}
++	if (ep->sae_srcaddr != NULL)
++	{
++		ret = sys_bind(fd, ep->sae_srcaddr, ep->sae_srcaddrlen);
++		if (ret < 0)
++			return ret;
++	}
++
++	if (type == LINUX_SOCK_DGRAM)
++	{
++		ret = sys_connect_nocancel(fd, ep->sae_dstaddr, ep->sae_dstaddrlen);
++		if (ret != 0)
++			return ret;
++		if (iov != NULL)
++		{
++			ret = cx_send(fd, iov, iovcnt, sent);
++			if (ret == -EAGAIN)
++				ret = 0; /* udp_connectx_common: the connect still succeeded */
++			else if (ret != 0)
++			{
++				/* EMSGSIZE, for example: disconnect */
++				unsigned short unspec[8] = { 0 };
++				LINUX_SYSCALL(__NR_connect, fd, unspec, sizeof(unspec));
++				return ret;
++			}
++		}
++		*connid = CONNECTX_CONNID;
++		return 0;
++	}
++
++	if (iov == NULL && (flags & CONNECT_RESUME_ON_READ_WRITE))
++	{
++		/* Return at once and let the handshake run, even on a blocking socket. */
++		file_flags = cx_flags(fd);
++		nonblocking = (file_flags & LINUX_O_NONBLOCK) != 0;
++		if (!nonblocking)
++			cx_set_flags(fd, file_flags | LINUX_O_NONBLOCK);
++		ret = sys_connect_nocancel(fd, ep->sae_dstaddr, ep->sae_dstaddrlen);
++		if (!nonblocking)
++			cx_set_flags(fd, file_flags);
++		if (ret == -EINPROGRESS)
++			ret = 0;
++		if (ret == 0)
++			*connid = CONNECTX_CONNID;
++		return ret;
++	}
++
++	ret = sys_connect_nocancel(fd, ep->sae_dstaddr, ep->sae_dstaddrlen);
++	if (iov == NULL || ret != 0)
++	{
++		/* with data, the connection id is only set once it is sent */
++		if (cx_started(ret) && (iov == NULL || ret != -EINPROGRESS))
++			*connid = CONNECTX_CONNID;
++		return ret;
++	}
++
++	ret = cx_send(fd, iov, iovcnt, sent);
++	if (ret == -EAGAIN)
++		return -EINPROGRESS; /* tcp_usr_connectx_common: EWOULDBLOCK is EINPROGRESS */
++	if (ret == 0)
++		*connid = CONNECTX_CONNID;
++	return ret;
++}
++
++static long sys_connectx_nocancel(int fd, const sa_endpoints_t* endpoints, unsigned int associd,
++		unsigned int flags, const struct iovec* iov, unsigned int iovcnt, size_t* len, unsigned int* connid)
++{
++	sa_endpoints_t ep;
++	size_t sent = 0;
++	unsigned int cid = SAE_CONNID_ANY;
++	int type;
++	long ret;
++
++	/* file_socket */
++	ret = cx_sockopt(fd, LINUX_SO_TYPE, &type);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	if (endpoints == NULL)
++		return -EINVAL;
++	ep = *endpoints;
++	if (ep.sae_srcaddr != NULL && (ret = cx_address(ep.sae_srcaddrlen)) != 0)
++		return ret;
++	if (ep.sae_dstaddr == NULL)
++		return -EINVAL;
++	if ((ret = cx_address(ep.sae_dstaddrlen)) != 0)
++		return ret;
++	if (iov != NULL && (iovcnt == 0 || iovcnt > CONNECTX_UIO_MAXIOV || len == NULL))
++		return -EINVAL;
++
++	ret = cx_connect(fd, type, &ep, flags, iov, iovcnt, &sent, &cid);
++
++	if (len != NULL)
++		*len = sent;
++	if (connid != NULL)
++		*connid = cid;
++	return ret;
++}
++
++long sys_connectx(int fd, const struct sa_endpoints* endpoints, unsigned int associd, unsigned int flags,
++		const struct iovec* iov, unsigned int iovcnt, size_t* len, unsigned int* connid)
++{
++	CANCELATION_POINT();
++	return sys_connectx_nocancel(fd, endpoints, associd, flags, iov, iovcnt, len, connid);
++}
++
++static long sys_disconnectx_nocancel(int fd, unsigned int associd, unsigned int connid)
++{
++	int type, domain;
++	long ret;
++
++	ret = cx_sockopt(fd, LINUX_SO_TYPE, &type);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	cx_sockopt(fd, LINUX_SO_DOMAIN, &domain);
++	if ((domain != LINUX_AF_INET && domain != LINUX_AF_INET6)
++	    || (type != LINUX_SOCK_STREAM && type != LINUX_SOCK_DGRAM))
++		return -EOPNOTSUPP;
++	if (associd != SAE_ASSOCID_ANY && associd != SAE_ASSOCID_ALL)
++		return -EINVAL;
++
++	if (type == LINUX_SOCK_STREAM)
++	{
++		/* tcp_disconnect: nothing to disconnect is not an error */
++		ret = LINUX_SYSCALL(__NR_shutdown, fd, LINUX_SHUT_RDWR);
++		if (ret == -LINUX_ENOTCONN)
++			ret = 0;
++	}
++	else
++	{
++		/* udp_disconnect: ENOTCONN without a peer */
++		char peer[128];
++		int peer_len = sizeof(peer);
++		unsigned short unspec[8] = { 0 };
++
++		ret = LINUX_SYSCALL(__NR_getpeername, fd, peer, &peer_len);
++		if (ret == 0)
++			ret = LINUX_SYSCALL(__NR_connect, fd, unspec, sizeof(unspec));
++	}
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
++}
++
++long sys_disconnectx(int fd, unsigned int associd, unsigned int connid)
++{
++	CANCELATION_POINT();
++	return sys_disconnectx_nocancel(fd, associd, connid);
++}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+index 941c0e6..341f7fe 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -7,11 +7,16 @@
+ #include <darling/emulation/conversion/network/getsockopt.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+ 
+ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ {
+ 	int ret, linux_level, linux_optname;
++
++	// darling-lol: the SO_NOSIGPIPE setsockopt kept (helper/network/nosigpipe.c)
++	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGNAL)
++		return darling_nosigpipe_getsockopt(fd, optval, optlen);
+ 	
+ 	linux_level = level;
+ 	linux_optname = optname;
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+index 9f5101a..c8ae172 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -8,6 +8,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ extern void *malloc(__SIZE_TYPE__ size);
+ extern void free(void* ptr);
+@@ -75,6 +76,9 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ 	lmsg.msg_flags = 0; // ignored
+ 
+ 	linux_flags = msgflags_bsd_to_linux(flags);
++	// darling-lol: SO_NOSIGPIPE (helper/network/nosigpipe.c)
++	if (darling_nosigpipe_fd(socket))
++		linux_flags |= LINUX_MSG_NOSIGNAL;
+ 
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDMSG,
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+index 820a7eb..22dfd78 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+@@ -9,6 +9,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+ 
+@@ -37,6 +38,9 @@ long sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
+ 	}
+ 
+ 	linux_flags = msgflags_bsd_to_linux(flags);
++	// darling-lol: SO_NOSIGPIPE (helper/network/nosigpipe.c)
++	if (darling_nosigpipe_fd(fd))
++		linux_flags |= LINUX_MSG_NOSIGNAL;
+ 
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO,
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+index 6070082..bc0a654 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+@@ -10,6 +10,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ #define LINGER_TICKS_PER_SEC	100 // Is this the right number of ticks per sec?
+ 
+@@ -17,6 +18,10 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
+ {
+ 	int ret, linux_level, linux_optname;
+ 	char buf[100];
++
++	// darling-lol: Linux has no SO_NOSIGPIPE; it is kept here (helper/network/nosigpipe.c)
++	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGNAL)
++		return darling_nosigpipe_setsockopt(fd, optval, optlen);
+ 	
+ 	linux_level = level;
+ 	linux_optname = optname;
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c
+index 9d9d019..c4d11d2 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c
+@@ -8,6 +8,7 @@
+ #include <darling/emulation/conversion/network/duct.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ long sys_socketpair(int domain, int type, int protocol, int sv[2])
+ {
+@@ -37,6 +38,12 @@ long sys_socketpair(int domain, int type, int protocol, int sv[2])
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else
++	{
++		// darling-lol: new sockets have no SO_NOSIGPIPE
++		darling_nosigpipe_copy(-1, sv[0]);
++		darling_nosigpipe_copy(-1, sv[1]);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c
+index 88aff18..dc5ec66 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c
+@@ -3,6 +3,7 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ __attribute__((weak))
+ __attribute__((visibility("default")))
+@@ -16,7 +17,10 @@ long sys_dup(int fd)
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else
++	{
+ 		kqueue_dup(fd, ret);
++		darling_nosigpipe_copy(fd, ret);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+index 62c0a2a..d09b2a5 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+@@ -7,6 +7,7 @@
+ #include <darling/emulation/other/mach/lkm.h>
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/common/guarded/table.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ extern void kqueue_dup(int oldfd, int newfd);
+ 
+@@ -32,7 +33,10 @@ long sys_dup2(int fd_from, int fd_to)
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else
++	{
+ 		kqueue_dup(fd_from, fd_to);
++		darling_nosigpipe_copy(fd_from, fd_to);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+index 247e992..6fae53d 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+@@ -4,6 +4,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/nosigpipe.h>
+ 
+ long sys_writev(int fd, struct iovec* iovp, unsigned int len)
+ {
+@@ -15,6 +16,14 @@ long sys_writev_nocancel(int fd, struct iovec* iovp, unsigned int len)
+ {
+ 	int ret;
+ 
++	// darling-lol: a socket with SO_NOSIGPIPE fails with EPIPE without SIGPIPE
++	if (darling_nosigpipe_fd(fd))
++	{
++		long sent = darling_nosigpipe_writev(fd, iovp, len);
++		if (sent != DARLING_NOSIGPIPE_NOT_SOCKET)
++			return sent;
++	}
++
+ 	ret = LINUX_SYSCALL3(__NR_writev, fd, iovp, len);
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);

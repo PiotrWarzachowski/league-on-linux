@@ -415,7 +415,7 @@
       "revision": "fa29287aa2f0115271e091f1031f53c9e024005d",
       "repository": "https://github.com/darlinghq/darling-xnu.git",
       "patch": "patches/xnu.patch",
-      "modified_files": 116,
+      "modified_files": 129,
       "new_files": [
         "darling/src/libsystem_kernel/emulation/include/common/cpu_topology.h",
         "darling/src/libsystem_kernel/emulation/include/common/private_mutex.h",
@@ -442,7 +442,11 @@
         "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/proc_fdinfo.h",
         "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_fdinfo.c",
         "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h",
-        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c"
+        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c",
+        "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/nosigpipe.h",
+        "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connectx.h",
+        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/nosigpipe.c",
+        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c"
       ]
     },
     {
