@@ -8366,7 +8366,7 @@ index 927ccbb..ae353d3 100644
  	if (ret < 0)
  		ret = errno_linux_to_bsd(ret);
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
-index 76b6f53..a6c24ff 100644
+index 76b6f53..cf2e3f7 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
 @@ -4,6 +4,7 @@
@@ -8419,6 +8419,28 @@ index 76b6f53..a6c24ff 100644
  		// create a new dserver RPC socket
  		__dserver_per_thread_socket_refresh();
  		int newReadFd = __dserver_process_lifetime_pipe_refresh();
+@@ -66,6 +75,21 @@ long sys_fork(void)
+ 
+ 		__dserver_close_process_lifetime_pipe(newReadFd);
+ 	}
++	else
++	{
++		/* darling-lol: in the parent, wait until this child has checked in.
++		 * The child's task copies our special ports when it checks in, and
++		 * callers such as launchd change their bootstrap port right after
++		 * fork() returns. The wait used to happen in libSystem's atfork parent
++		 * handler without naming the child, so a raise left by another child
++		 * (a vfork() child, or an orphan reparented to launchd) let fork()
++		 * return early and launchd's jobs started without a bootstrap port.
++		 * vfork() and posix_spawn() come through here too. */
++		int result;
++		do {
++			result = dserver_rpc_fork_wait_for_child(ret);
++		} while (result == -LINUX_EINTR);
++	}
+ 
+ 	return ret;
+ }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
 index d093b73..b5d0ab1 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
@@ -21780,3 +21802,27 @@ index 1577b3d..505adf2 100644
  
  	return ret;
  }
+diff --git a/libsyscall/mach/mach_init.c b/libsyscall/mach/mach_init.c
+index 74a72ee..ffdf280 100644
+--- a/libsyscall/mach/mach_init.c
++++ b/libsyscall/mach/mach_init.c
+@@ -145,16 +145,9 @@ _mach_fork_child(void)
+ 
+ #ifdef DARLING
+ int _mach_fork_parent(void) {
+-	int result;
+-
+-retry:
+-	result = dserver_rpc_fork_wait_for_child();
+-	if (result < 0) {
+-		if (result == -LINUX_EINTR) {
+-			goto retry;
+-		}
+-		__builtin_unreachable();
+-	}
++	/* darling-lol: sys_fork() now waits for its own child to check in with
++	 * darlingserver before it returns (it knows the child's PID; this atfork
++	 * handler does not), so there is nothing left to wait for here. */
+ 	return 0;
+ };
+ #endif

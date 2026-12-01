@@ -2418,10 +2418,10 @@ index 708f3f3..0052d2e 100644
  
  		bool sendMany(int socket);
 diff --git a/internal-include/darlingserver/process.hpp b/internal-include/darlingserver/process.hpp
-index c97be30..9b659de 100644
+index c97be30..30d6a57 100644
 --- a/internal-include/darlingserver/process.hpp
 +++ b/internal-include/darlingserver/process.hpp
-@@ -21,6 +21,8 @@
+@@ -21,10 +21,13 @@
  #define _DARLINGSERVER_PROCESS_HPP_
  
  #include <sys/types.h>
@@ -2430,7 +2430,12 @@ index c97be30..9b659de 100644
  #include <memory>
  #include <vector>
  #include <mutex>
-@@ -32,6 +34,7 @@
+ #include <shared_mutex>
++#include <chrono>
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+@@ -32,6 +35,7 @@
  #include <darlingserver/utility.hpp>
  #include <darlingserver/kqchan.hpp>
  #include <darlingserver/rpc.h>
@@ -2438,7 +2443,7 @@ index c97be30..9b659de 100644
  #include <darlingserver/logging.hpp>
  #include <darlingserver/registry.hpp>
  
-@@ -86,6 +89,7 @@ namespace DarlingServer {
+@@ -86,6 +90,7 @@ namespace DarlingServer {
  	private:
  		pid_t _pid;
  		pid_t _nspid;
@@ -2446,7 +2451,7 @@ index c97be30..9b659de 100644
  		EternalID _eid;
  		std::shared_ptr<FD> _pidfd;
  		mutable std::shared_mutex _rwlock;
-@@ -94,6 +98,14 @@ namespace DarlingServer {
+@@ -94,14 +99,42 @@ namespace DarlingServer {
  		std::shared_ptr<FD> _vchrootDescriptor;
  		dtape_task_t* _dtapeTask;
  		std::weak_ptr<Process> _parentProcess;
@@ -2461,7 +2466,12 @@ index c97be30..9b659de 100644
  		bool _startSuspended = false;
  		bool _pendingReplacement = false;
  		std::unordered_map<uintptr_t, std::shared_ptr<Kqchan>> _kqchannels;
-@@ -102,6 +114,22 @@ namespace DarlingServer {
+ 		std::unordered_map<uintptr_t, std::weak_ptr<Kqchan::Process>> _listeningKqchannels;
+ 		dtape_semaphore_t* _dtapeForkWaitSemaphore;
++		// darling-lol: fork children (by NSID) that have checked in but that no
++		// waitForChildAfterFork() has claimed yet, with the time each one died
++		// (time_point::max() while it lives); guarded by _rwlock.
++		std::unordered_map<pid_t, std::chrono::steady_clock::time_point> _checkedInForkChildren;
  		Architecture _architecture;
  		std::weak_ptr<Process> _tracerProcess;
  		std::string _executablePath;
@@ -2484,7 +2494,19 @@ index c97be30..9b659de 100644
  		bool _dead = false;
  		std::shared_ptr<Process> _selfReference = nullptr;
  		std::vector<uint32_t> _groups;
-@@ -187,6 +215,7 @@ namespace DarlingServer {
+@@ -180,13 +213,18 @@ namespace DarlingServer {
+ 		void registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan);
+ 		void unregisterListeningKqchan(uintptr_t kqchanID);
+ 
+-		void waitForChildAfterFork();
++		/**
++		 * Waits until the fork child with the given NSID has checked in.
++		 * Returns `false` if the wait was interrupted (the caller retries).
++		 */
++		bool waitForChildAfterFork(NSID child);
+ 
+ 		bool is64Bit() const;
+ 		Architecture architecture() const;
  
  		MemoryInfo memoryInfo() const;
  		MemoryRegionInfo memoryRegionInfo(uintptr_t address) const;
@@ -2492,7 +2514,7 @@ index c97be30..9b659de 100644
  
  		std::shared_ptr<Process> tracerProcess() const;
  		bool setTracerProcess(std::shared_ptr<Process> tracerProcess);
-@@ -194,6 +223,22 @@ namespace DarlingServer {
+@@ -194,6 +232,22 @@ namespace DarlingServer {
  		std::string executablePath() const;
  		void setExecutablePath(std::string path);
  
@@ -2627,10 +2649,21 @@ index 57117f2..837a4ad 100644
  		void doWork();
  
 diff --git a/scripts/generate-rpc-wrappers.py b/scripts/generate-rpc-wrappers.py
-index e35221c..e0528f9 100755
+index e35221c..ba297d6 100755
 --- a/scripts/generate-rpc-wrappers.py
 +++ b/scripts/generate-rpc-wrappers.py
-@@ -268,6 +268,22 @@ calls = [
+@@ -160,7 +160,9 @@ calls = [
+ 		('length', 'uint64_t'),
+ 	]),
+ 
+-	('fork_wait_for_child', [], [], ALLOW_INTERRUPTIONS),
++	('fork_wait_for_child', [
++		('child_pid', 'int32_t'),
++	], [], ALLOW_INTERRUPTIONS),
+ 
+ 	('sigprocess', [
+ 		('bsd_signal_number', 'int32_t'),
+@@ -268,6 +270,22 @@ calls = [
  		('socket', '@fd'),
  	]),
  
@@ -2653,7 +2686,7 @@ index e35221c..e0528f9 100755
  	#
  	# pthread cancelation
  	#
-@@ -643,6 +659,89 @@ calls = [
+@@ -643,6 +661,89 @@ calls = [
  		('message_count', 'uint64_t'),
  		('fd', '@fd'),
  	], UNMANAGED_CALL),
@@ -2744,7 +2777,7 @@ index e35221c..e0528f9 100755
  
  ALLOWED_PRIVATE_TYPES = [
 diff --git a/src/call.cpp b/src/call.cpp
-index cc10f1d..add0633 100644
+index cc10f1d..cb31ab3 100644
 --- a/src/call.cpp
 +++ b/src/call.cpp
 @@ -18,27 +18,256 @@
@@ -3101,7 +3134,7 @@ index cc10f1d..add0633 100644
  		} else {
  			code = -ESRCH;
  		}
-@@ -694,6 +979,60 @@ void DarlingServer::Call::KqchanProcOpen::processCall() {
+@@ -694,12 +979,70 @@ void DarlingServer::Call::KqchanProcOpen::processCall() {
  	_sendReply(code, socket);
  };
  
@@ -3162,7 +3195,18 @@ index cc10f1d..add0633 100644
  void DarlingServer::Call::ForkWaitForChild::processCall() {
  	int code = 0;
  
-@@ -714,6 +1053,24 @@ void DarlingServer::Call::Sigprocess::processCall() {
+ 	if (auto thread = _thread.lock()) {
+ 		if (auto process = thread->process()) {
+-			process->waitForChildAfterFork();
++			/* darling-lol: an interrupted wait must not report success; the
++			 * caller retries on EINTR (see sys_fork). */
++			if (!process->waitForChildAfterFork(_body.child_pid)) {
++				code = -EINTR;
++			}
+ 		} else {
+ 			code = -ESRCH;
+ 		}
+@@ -714,6 +1057,24 @@ void DarlingServer::Call::Sigprocess::processCall() {
  	int code = 0;
  	int newBSDSignal = 0;
  
@@ -3187,7 +3231,7 @@ index cc10f1d..add0633 100644
  	if (auto thread = _thread.lock()) {
  		try {
  			thread->processSignal(_body.bsd_signal_number, _body.linux_signal_number, _body.code, _body.signal_address, _body.thread_state, _body.float_state);
-@@ -1040,6 +1397,262 @@ void DarlingServer::Call::GetExecutablePath::processCall() {
+@@ -1040,6 +1401,262 @@ void DarlingServer::Call::GetExecutablePath::processCall() {
  	_sendReply(code, fullLength);
  }
  
@@ -4499,7 +4543,7 @@ index 414c1d6..5799721 100644
 +	}
 +};
 diff --git a/src/process.cpp b/src/process.cpp
-index 9cd7b81..546b68e 100644
+index 9cd7b81..d287964 100644
 --- a/src/process.cpp
 +++ b/src/process.cpp
 @@ -25,17 +25,34 @@
@@ -4701,7 +4745,7 @@ index 9cd7b81..546b68e 100644
  	if (didExec) {
  		// exec case
  
-@@ -369,7 +486,18 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture) {
+@@ -369,7 +486,21 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture) {
  	} else {
  		// notify the parent process (if we have one) that we've arrived
  		if (auto parent = _parentProcess.lock()) {
@@ -4715,13 +4759,64 @@ index 9cd7b81..546b68e 100644
 +			 * parent died. Take the parent's lock and skip when gone. */
 +			std::unique_lock parentLock(parent->_rwlock);
 +			if (parent->_dtapeForkWaitSemaphore != nullptr) {
++				/* darling-lol: record which child arrived, so the parent's
++				 * fork() waits for its own child; see waitForChildAfterFork. */
++				parent->_checkedInForkChildren[_nspid] = std::chrono::steady_clock::time_point::max();
 +				dtape_semaphore_up(parent->_dtapeForkWaitSemaphore);
 +			}
 +			parentLock.unlock();
  			parent->_notifyListeningKqchannels(NOTE_FORK, nsid());
  		}
  	}
-@@ -465,7 +593,106 @@ DarlingServer::Process::MemoryInfo DarlingServer::Process::memoryInfo() const {
+@@ -395,9 +526,45 @@ void DarlingServer::Process::unregisterKqchan(std::shared_ptr<Kqchan> kqchan) {
+ 	_kqchannels.erase(kqchan->_idForProcess());
+ };
+ 
+-void DarlingServer::Process::waitForChildAfterFork() {
++bool DarlingServer::Process::waitForChildAfterFork(NSID child) {
+ 	// this function is always called within a microthread
+-	dtape_semaphore_down_simple(_dtapeForkWaitSemaphore);
++
++	/* darling-lol: wait for this particular child. The semaphore is raised by
++	 * every child that checks in with us as its parent, including ones no
++	 * fork() waits for (a vfork() child, an orphan whose first call reaches
++	 * darlingserver after its parent died and it was reparented to launchd).
++	 * Each such extra raise used to let a later fork() return before its own
++	 * child had checked in. The child's task copies the parent's special
++	 * ports when it checks in, so launchd, which resets its bootstrap port as
++	 * soon as fork() returns, started jobs without a bootstrap port: they
++	 * failed their first launchd call and exited 1 before exec. */
++	for (;;) {
++		dtape_semaphore_t* semaphore = nullptr;
++		{
++			std::unique_lock lock(_rwlock);
++			// A child may check in and exit before its parent asks, so a dead
++			// entry still counts. Entries nobody claimed long after the child
++			// died (an orphan whose PID could be reused) are dropped.
++			auto stale = std::chrono::steady_clock::now() - std::chrono::seconds(10);
++			for (auto it = _checkedInForkChildren.begin(); it != _checkedInForkChildren.end();) {
++				if (it->first != child && it->second < stale) {
++					it = _checkedInForkChildren.erase(it);
++				} else {
++					++it;
++				}
++			}
++			if (_checkedInForkChildren.erase(child) > 0) {
++				return true;
++			}
++			semaphore = _dtapeForkWaitSemaphore;
++		}
++		if (!semaphore) {
++			return true;
++		}
++		if (!dtape_semaphore_down_simple(semaphore)) {
++			return false;
++		}
++	}
+ };
+ 
+ void DarlingServer::Process::registerListeningKqchan(std::shared_ptr<Kqchan::Process> kqchan) {
+@@ -465,7 +632,106 @@ DarlingServer::Process::MemoryInfo DarlingServer::Process::memoryInfo() const {
  	return info;
  };
  
@@ -4829,7 +4924,7 @@ index 9cd7b81..546b68e 100644
  
  DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInfo(uintptr_t address) const {
  	if (isDead()) {
-@@ -473,31 +700,55 @@ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInf
+@@ -473,31 +739,55 @@ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInf
  	}
  
  	MemoryRegionInfo info;
@@ -4892,7 +4987,7 @@ index 9cd7b81..546b68e 100644
  
  		info.protection = 0;
  
-@@ -520,6 +771,56 @@ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInf
+@@ -520,6 +810,56 @@ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInf
  	throw std::system_error(EFAULT, std::generic_category());
  };
  
@@ -4949,7 +5044,7 @@ index 9cd7b81..546b68e 100644
  #if DSERVER_EXTENDED_DEBUG
  
  void DarlingServer::Process::_registerName(uint32_t name, uintptr_t pointer) {
-@@ -607,6 +908,126 @@ void DarlingServer::Process::setExecutablePath(std::string path) {
+@@ -607,6 +947,126 @@ void DarlingServer::Process::setExecutablePath(std::string path) {
  	_executablePath = std::move(path);
  };
  
@@ -5076,7 +5171,7 @@ index 9cd7b81..546b68e 100644
  uintptr_t DarlingServer::Process::allocatePages(size_t pageCount, int protection, uintptr_t addressHint, bool fixed, bool overwrite) {
  	auto thread = _pickS2CThread();
  
-@@ -657,27 +1078,38 @@ void DarlingServer::Process::syncMemory(uintptr_t address, size_t size, int sync
+@@ -657,27 +1117,38 @@ void DarlingServer::Process::syncMemory(uintptr_t address, size_t size, int sync
  	return thread->syncMemory(address, size, sync_flags);
  };
  
@@ -5122,6 +5217,31 @@ index 9cd7b81..546b68e 100644
  		if (startAddress <= address) {
  			continue;
  		}
+@@ -701,6 +1172,7 @@ void DarlingServer::Process::notifyDead() {
+ 		processLog.info() << *this << ": process dying" << processLog.endLog;
+ 		_dead = true;
+ 		threads = _threads;
++		_checkedInForkChildren.clear();
+ 
+ 		// clear out all kqchannels we own
+ 		_kqchannels.clear();
+@@ -709,6 +1181,16 @@ void DarlingServer::Process::notifyDead() {
+ 	// keep ourselves alive until the duct-taped context is done
+ 	_selfReference = shared_from_this();
+ 
++	/* darling-lol: note when we died, so an entry that no fork() of the
++	 * parent claims can be dropped later (see waitForChildAfterFork). */
++	if (auto parent = _parentProcess.lock()) {
++		std::unique_lock parentLock(parent->_rwlock);
++		auto it = parent->_checkedInForkChildren.find(_nspid);
++		if (it != parent->_checkedInForkChildren.end() && it->second == std::chrono::steady_clock::time_point::max()) {
++			it->second = std::chrono::steady_clock::now();
++		}
++	}
++
+ 	// TODO: get exit status
+ 	_notifyListeningKqchannels(NOTE_EXIT, 0);
+ 
 diff --git a/src/server.cpp b/src/server.cpp
 index e502e28..8cc3b39 100644
 --- a/src/server.cpp
