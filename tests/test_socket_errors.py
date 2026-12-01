@@ -15,8 +15,10 @@ source and feeds with a real refused connect on the host.
 The client's many fast retries in the guest come from a kernel difference, not
 from this translation: macOS drops a SYN to a port that is bound but not yet
 listening (connect stays pending, select times out), while Linux answers it with
-a reset (ECONNREFUSED). The "errno is 22" in the client's log is read after two
-log calls, not from the socket call.
+a reset (ECONNREFUSED). The "errno is 22" in the client's log is not this
+connect, write or read, which give 61 or 32 in the guest too; the guest did answer
+macOS's own socket options and fcntl(F_GETNOSIGPIPE) with EINVAL
+(test_socket_options.py).
 
 Never starts Darling.
 """
@@ -54,7 +56,10 @@ class SocketErrorChecks(unittest.TestCase):
         table = errno_c[errno_c.index('static const int linux_to_darwin'):]
         table = table[:table.index('int errno_linux_to_bsd')] + sources.function(errno_c, 'errno_linux_to_bsd')
         conversion = sources.function(self.patched('xnu', SOCKOPT_C), 'sockopt_bsd_to_linux')
-        getsockopt = sources.function(self.patched('xnu', GETSOCKOPT_C), 'sys_getsockopt')
+        getsockopt_c = self.patched('xnu', GETSOCKOPT_C)
+        queued = re.search(r'^#define LINUX_FIONREAD.*?\n#define LINUX_TIOCOUTQ.*?\n', getsockopt_c, re.M | re.S).group(0)
+        getsockopt = bsd_names(queued + sources.function(getsockopt_c, 'sockopt_queued') +
+                               sources.function(getsockopt_c, 'sys_getsockopt'))
         return r'''
 #define _GNU_SOURCE
 #include <assert.h>
@@ -81,6 +86,17 @@ static long host___NR_getsockopt(int fd, int level, int name, void* value, int* 
 	int ret = getsockopt(fd, level, name, value, &size);
 	*length = (int) size;
 	return ret < 0 ? -errno : ret;
+}
+static long host___NR_ioctl(int fd, unsigned long request, void* value)
+{
+	assert(!"SO_NREAD and SO_NWRITE are not asked here (test_socket_options.py)");
+	return 0;
+}
+/* the descriptor checks are answered elsewhere (test_socket_options.py) */
+static long darling_socket_fd_check(int fd)
+{
+	assert(!"no unknown option is asked here");
+	return 0;
 }
 /* SO_NOSIGPIPE is answered elsewhere (test_socket_connectx.py) */
 static long darling_nosigpipe_getsockopt(int fd, void* value, int* length)

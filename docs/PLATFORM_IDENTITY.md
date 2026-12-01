@@ -571,14 +571,22 @@ no devices, volumes or data.
   `sin6_addr` bytes 2-3, the KAME way, which `getifaddrs` moves to
   `sin6_scope_id`.
 - Socket calls report macOS errno values (`EINPROGRESS` 36, `ECONNREFUSED`
-  61, `EPIPE` 32 from a refused non-blocking connect). One kernel difference
-  remains: macOS silently drops a TCP connection attempt to a port that is
-  bound but not yet listening, so the connect stays pending, while Linux
-  refuses it at once. The League client therefore logs about 90 fast
-  `SSL_ERROR_SYSCALL` retries in the guest, instead of about 9 `select() timed
-  out after 500ms` lines, before its backend starts listening; it connects
-  either way. The `errno is 22` in those lines is read after logging, not
-  from the socket.
+  61, `EPIPE` 32 from a refused non-blocking connect). macOS's own
+  `SOL_SOCKET` options `SO_NREAD` and `SO_NWRITE` give the bytes queued, an
+  unknown option is `ENOPROTOOPT` (42), `fcntl(F_SETNOSIGPIPE)` and
+  `fcntl(F_GETNOSIGPIPE)` work on sockets, and `poll` reports a refused or
+  reset socket as `POLLIN|POLLHUP` without `POLLOUT` or `POLLERR`; the guest
+  used to answer all of these with `EINVAL` (22) or Linux's bits. One kernel
+  difference remains: macOS silently drops a TCP connection attempt to a port
+  that is bound but not yet listening, so the connect stays pending (it
+  completes at the next SYN retransmit once the port listens, and fails with
+  `ETIMEDOUT` after about 7.8 s otherwise), while Linux refuses it at once.
+  The League client therefore logs about 100 `SSL_ERROR_SYSCALL` retries 50 ms
+  apart in the guest, instead of about 9 `select() timed out after 500ms`
+  lines, before its backend starts listening; it connects at the same time
+  either way. The guest does not emulate the pending connect: Linux gives no
+  way to tell a bound port from a closed one, and a refused socket is ready in
+  every readiness call.
 - `connectx(2)` binds the source interface or address, connects and sends any
   initial data, reporting `EINPROGRESS` on non-blocking sockets and connection
   id 1 as XNU does; `disconnectx(2)` shuts a TCP connection down or
