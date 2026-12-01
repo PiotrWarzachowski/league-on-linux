@@ -258,7 +258,14 @@ part's CPU family (`0x0f817246`, as `hw.cpufamily`) and 64-byte cache line
 size. Leaf 0x15 keeps the part's 24 MHz crystal but
 encodes the host's TSC rate, because guest `rdtsc` runs at the host rate (a
 2592 MHz host sees the real 216/2); leaf 0x16 reports the 2600 MHz base clock,
-the same as `hw.cpufrequency`. `profile=host` reports the real host CPU,
+the same as `hw.cpufrequency`. Like every leaf between the basic and extended
+ranges, the hypervisor leaves (0x40000000-0x4fffffff) return the highest basic
+leaf, as on a bare-metal Intel part, and leaf 1 has no hypervisor bit
+(`kern.hv_vmm_present` 0), whatever the host runs on. The clocks keep the
+host's real time: `mach_absolute_time()` (timebase 1/1) stops in suspend,
+`mach_continuous_time()` adds the host's time asleep (`CLOCK_BOOTTIME` minus
+`CLOCK_MONOTONIC`), and the commpage boot time, `kern.boottime` and libc's
+`CLOCK_MONOTONIC` share one microsecond boot time. `profile=host` reports the real host CPU,
 GPU, VRAM and memory. `RCLOL_PLATFORM_PROFILE=host|compat` overrides
 the file for one launch; `RCLOL_SYSTEM_PROP=/path/to/system.prop` selects a different
 file for diagnostics.

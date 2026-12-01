@@ -51,7 +51,7 @@ class CommpageCpuIdentityTests(unittest.TestCase):
 
     def test_compat_capabilities_mask_host_words_with_the_identity(self):
         commpage = patched_lines('src/startup/mldr/commpage.c')
-        get_caps = commpage[commpage.index('uint64_t get_cpu_caps(void)'):]
+        get_caps = commpage[commpage.index('uint64_t get_cpu_caps(void)\n{'):]
         get_caps = get_caps[:get_caps.index('\n}\n')]
         self.assertIn('ecx1 &= COMMPAGE_COMPAT_LEAF1_ECX;', get_caps)
         self.assertIn('edx1 &= COMMPAGE_COMPAT_LEAF1_EDX;', get_caps)

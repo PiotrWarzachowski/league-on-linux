@@ -408,16 +408,17 @@ int main(void) {{
 
     // Above the maximum basic or extended leaf: the highest basic leaf, as on
     // Intel; the host's AMD topology leaves never show through.
-    static const uint32_t beyond[] = {{ 0x17u, 0x1fu, 0x3fffffffu, 0x80000009u, 0x8000001du, 0x8000001eu, 0xffffffffu }};
+    // The hypervisor range is no exception: a bare-metal Intel part has no
+    // hypervisor leaves, so a KVM or other host signature never shows through.
+    static const uint32_t beyond[] = {{ 0x17u, 0x1fu, 0x3fffffffu, 0x40000000u, 0x40000001u, 0x400000ffu,
+        0x4fffffffu, 0x7fffffffu, 0x80000009u, 0x8000001du, 0x8000001eu, 0xffffffffu }};
     for (uint32_t i = 0; i < sizeof(beyond) / sizeof(beyond[0]); ++i) {{
         a = b = c = d = 0xdeadbeefu;
         rclol_cpuid_trace_spoof(beyond[i], 0u, &a, &b, &c, &d);
         assert(a == 2600u && b == 4500u && c == 100u && d == 0u);
     }}
-    // The hypervisor range and XSAVE leaf (0xd) pass through.
+    // The XSAVE leaf (0xd) passes through.
     a = b = c = d = 0x12345678u;
-    rclol_cpuid_trace_spoof(0x40000000u, 0u, &a, &b, &c, &d);
-    assert(a == 0x12345678u && b == 0x12345678u && c == 0x12345678u && d == 0x12345678u);
     rclol_cpuid_trace_spoof(0xdu, 0u, &a, &b, &c, &d);
     assert(a == 0x12345678u && b == 0x12345678u && c == 0x12345678u && d == 0x12345678u);
 

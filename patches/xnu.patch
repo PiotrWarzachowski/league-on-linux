@@ -1190,10 +1190,10 @@ index d077d04..3dcafea 100644
  void _start()
  {
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
-index f27a888..1bbfc73 100644
+index f27a888..ae35cbc 100644
 --- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
 +++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
-@@ -3,13 +3,334 @@
+@@ -3,13 +3,351 @@
  #include <darling/emulation/common/base.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
  
@@ -1507,6 +1507,23 @@ index f27a888..1bbfc73 100644
 +	return fc_resync(clockid, res);
 +}
 +#endif
++
++/* darling-lol: nanoseconds on a Linux clock id (CLOCK_BOOTTIME for
++ * mach_continuous_time()), from the vDSO when it serves the clock, else the
++ * syscall; 0 when the clock cannot be read. */
++__attribute__((visibility("hidden")))
++unsigned long long __darling_linux_clock_ns(int clockid)
++{
++	struct timespec ts;
++
++#if defined(__x86_64__)
++	if (__darling_vdso_clock_gettime(clockid, &ts) == 0)
++		return (unsigned long long) ts.tv_sec * 1000000000ull + ts.tv_nsec;
++#endif
++	if (LINUX_SYSCALL(__NR_clock_gettime, clockid, &ts) < 0)
++		return 0;
++	return (unsigned long long) ts.tv_sec * 1000000000ull + ts.tv_nsec;
++}
 +
  VISIBLE
  int clock_gettime (int __clockid, struct timespec* __res)
@@ -1961,10 +1978,10 @@ index 0000000..9901d10
 +#endif // _RCLOL_CPUID_TRACE_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/cpuid_trace.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/cpuid_trace.c
 new file mode 100644
-index 0000000..66c7f1e
+index 0000000..1c71693
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/cpuid_trace.c
-@@ -0,0 +1,1191 @@
+@@ -0,0 +1,1197 @@
 +// darling-lol: cpuid execute-breakpoint tracer. See cpuid_trace.h for the why.
 +//
 +// Mechanism
@@ -2228,8 +2245,13 @@ index 0000000..66c7f1e
 +// part's words, its instruction-set bits only where the host has them, so newer
 +// host extensions (AVX-512, SHA, etc.) do not contradict the profile. Leaf 0x15
 +// is the part's 24 MHz crystal with the ratio of the host's TSC rate, which is
-+// the rate guest rdtsc runs at. The hypervisor range (0x40000000..0x4fffffff)
-+// and XSAVE leaf (0xd) pass through.
++// the rate guest rdtsc runs at. The XSAVE leaf (0xd) passes through. The
++// hypervisor range (0x40000000..0x4fffffff) is not the host's either: a
++// bare-metal Intel part has no hypervisor leaves and returns its highest basic
++// leaf there, as for every other leaf between the basic and extended ranges,
++// and leaf 1 already reports no hypervisor. Passing the host's leaves through
++// showed a Linux host's KVM signature when the host is itself a virtual
++// machine, and a bare-metal host's own highest basic leaf otherwise.
 +//
 +// The identity itself lives in one table shared with the sysctls
 +// (common/cpu_identity.h, src/common/cpu_identity.c). The brand string there is
@@ -2391,8 +2413,9 @@ index 0000000..66c7f1e
 +	const struct darling_cpu_identity* id = rclol_identity();
 +
 +	/* Intel returns the highest basic leaf for any leaf above the maximum
-+	 * basic or extended leaf; the hypervisor range is left to the host. */
-+	if ((leaf > id->max_basic && leaf < 0x40000000u) || leaf > id->max_ext) {
++	 * basic or extended leaf, the hypervisor range included: the identity
++	 * is a bare-metal part (leaf 1 has no hypervisor bit). */
++	if ((leaf > id->max_basic && leaf < 0x80000000u) || leaf > id->max_ext) {
 +		rclol_frequency_leaf(id, eax, ebx, ecx, edx);
 +		return;
 +	}
@@ -4221,7 +4244,7 @@ index f273989..7cc2306 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..2ea17d5 100644
+index bd9cdc2..ac3ac40 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -4601,7 +4624,7 @@ index bd9cdc2..2ea17d5 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +390,23 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +390,37 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -4615,11 +4638,25 @@ index bd9cdc2..2ea17d5 100644
  	tv = (struct bsd_timeval*) old;
  	if (tv != NULL)
  	{
++		/* darling-lol: like xnu, report the boot time the commpage publishes
++		 * (_COMM_PAGE_BOOTTIME_USEC, written by the loader), so kern.boottime,
++		 * mach_boottime_usec() and CLOCK_MONOTONIC agree to the microsecond. */
++		extern uint64_t mach_boottime_usec(void);
++		uint64_t boot_usec;
++
  		if (*oldlen < sizeof(*tv))
  			return -EINVAL;
 -		sys_gettimeofday(tv, NULL);
 -
 -		tv->tv_sec -= info.uptime;
++		boot_usec = mach_boottime_usec();
++		if (boot_usec != 0)
++		{
++			tv->tv_sec = boot_usec / 1000000;
++			tv->tv_usec = boot_usec % 1000000;
++			*oldlen = sizeof(*tv);
++			return 0;
++		}
 +		if (boot_sec == 0)
 +		{
 +			if (__linux_sysinfo(&info) == -1)
@@ -4631,7 +4668,7 @@ index bd9cdc2..2ea17d5 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -208,21 +464,255 @@ struct linux_utsname* need_uname(void)
+@@ -208,21 +478,255 @@ struct linux_utsname* need_uname(void)
  	return &lu;
  }
  
@@ -4898,7 +4935,7 @@ index bd9cdc2..2ea17d5 100644
  }
  
  sysctl_handler(handle_domainname)
-@@ -230,7 +720,13 @@ sysctl_handler(handle_domainname)
+@@ -230,7 +734,13 @@ sysctl_handler(handle_domainname)
  	int rv = 0;
  	
  	need_uname();
@@ -4913,7 +4950,7 @@ index bd9cdc2..2ea17d5 100644
  	
  	if (_new && newlen > 0)
  	{
-@@ -242,49 +738,397 @@ sysctl_handler(handle_domainname)
+@@ -242,49 +752,397 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -5198,11 +5235,11 @@ index bd9cdc2..2ea17d5 100644
 +	int stathz;
 +	int profhz;
 +};
-+
+ 
 +static sysctl_handler(handle_clockrate)
 +{
 +	struct darling_clockinfo* info = (struct darling_clockinfo*) old;
- 
++
 +	sysctl_handle_size(sizeof(*info));
 +	info->hz = 100;
 +	info->tick = 1000000 / 100;
@@ -5336,7 +5373,7 @@ index bd9cdc2..2ea17d5 100644
  {
  	int* ovalue = (int*) old;
  	if (!oldlen)
-@@ -297,17 +1141,38 @@ sysctl_handler(handle_safeboot)
+@@ -297,17 +1155,38 @@ sysctl_handler(handle_safeboot)
  	return 0;
  }
  
@@ -5377,7 +5414,7 @@ index bd9cdc2..2ea17d5 100644
  sysctl_handler(handle_usrstack32)
  {
  	unsigned int* ovalue = (unsigned int*) old;
-@@ -342,3 +1207,39 @@ static sysctl_handler(handle_osrevision) {
+@@ -342,3 +1221,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -21440,3 +21477,140 @@ index 0f7645c..a5ecb8c 100644
  
  	union {
  		const struct known_sysctl* subctls; // for CTLTYPE_NODE
+diff --git a/libsyscall/wrappers/mach_continuous_time.c b/libsyscall/wrappers/mach_continuous_time.c
+index e07aba3..67fa964 100644
+--- a/libsyscall/wrappers/mach_continuous_time.c
++++ b/libsyscall/wrappers/mach_continuous_time.c
+@@ -22,10 +22,123 @@
+  */
+ #include <stddef.h>
+ #include <stdbool.h>
++#include <stdint.h>
+ #include <sys/types.h>
+ #include <machine/cpu_capabilities.h>
+ #include <mach/mach_time.h>
+ 
++#ifdef DARLING
++/*
++ * darling-lol: xnu keeps the time spent asleep (mach_absolutetime_asleep) in
++ * _COMM_PAGE_CONT_TIMEBASE and updates it on every wake, so
++ * mach_continuous_time() = mach_absolute_time() + time asleep. Darling has no
++ * kernel to update a commpage field, and the loader left it at 0, so
++ * mach_continuous_time() equalled mach_absolute_time() even after the host had
++ * suspended. Linux keeps the same quantity: CLOCK_MONOTONIC (Darling's
++ * mach_absolute_time()) stops in suspend and CLOCK_BOOTTIME does not, and
++ * CLOCK_BOOTTIME - CLOCK_MONOTONIC changes only at a resume. That difference is
++ * published here in place of the commpage field, and every continuous reading
++ * is mach_absolute_time() plus it, as on macOS: mach_continuous_time(),
++ * mach_get_times() and mach_continuous_approximate_time() agree, and
++ * mach_continuous_time() - mach_absolute_time() is the time asleep. Nothing is
++ * scaled: both Linux clocks run at the same rate.
++ */
++extern uint64_t __darling_linux_clock_ns(int linux_clockid);
++#define DARLING_LINUX_CLOCK_BOOTTIME 7
++/* Two reads are never simultaneous: a later sample above the published one by
++ * less than this is read jitter or preemption, not a suspend. */
++#define DARLING_ASLEEP_STEP_NS 1000000ull
++#define DARLING_ASLEEP_UNSET UINT64_MAX
++
++static uint64_t darling_asleep_ns = DARLING_ASLEEP_UNSET;
++
++/* CLOCK_BOOTTIME - CLOCK_MONOTONIC from a BOOTTIME read followed by a
++ * mach_absolute_time() read. The monotonic read comes second, so the sample
++ * never exceeds the true time asleep; *absolute receives that read. */
++static uint64_t
++darling_asleep_sample(uint64_t *absolute)
++{
++	uint64_t boot = __darling_linux_clock_ns(DARLING_LINUX_CLOCK_BOOTTIME);
++	uint64_t mono = mach_absolute_time();
++
++	*absolute = mono;
++	if (boot == 0) {
++		return 0;
++	}
++	return boot > mono ? boot - mono : 0;
++}
++
++/* The published time asleep only grows, and only by a whole suspend, like the
++ * commpage field: a stable value lets mach_get_times() finish its retry loop
++ * and keeps continuous readings monotonic across threads. */
++static uint64_t
++__darling_asleep_update(uint64_t *published, uint64_t sample, uint64_t step)
++{
++	uint64_t current = __atomic_load_n(published, __ATOMIC_ACQUIRE);
++
++	while (current == DARLING_ASLEEP_UNSET || sample > current + step) {
++		if (__atomic_compare_exchange_n(published, &current, sample, false,
++		    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			return sample;
++		}
++	}
++	return current;
++}
++
++/* The published time asleep, refreshed from a new sample; *absolute receives
++ * the mach_absolute_time() read of the last sample. */
++static uint64_t
++darling_continuous_base(uint64_t *absolute)
++{
++	uint64_t sample = darling_asleep_sample(absolute);
++
++	if (__builtin_expect(__atomic_load_n(&darling_asleep_ns, __ATOMIC_RELAXED) == DARLING_ASLEEP_UNSET, 0)) {
++		/* The first sample sets the base. Every sample is at most the true
++		 * time asleep, so keep the largest of a few. */
++		for (int i = 0; i < 3; ++i) {
++			uint64_t again = darling_asleep_sample(absolute);
++			if (again > sample) {
++				sample = again;
++			}
++		}
++	}
++	return __darling_asleep_update(&darling_asleep_ns, sample, DARLING_ASLEEP_STEP_NS);
++}
++
++__attribute__((visibility("hidden")))
++uint64_t
++_mach_continuous_time_base(void)
++{
++	uint64_t absolute;
++
++	return darling_continuous_base(&absolute);
++}
++
++__attribute__((visibility("hidden")))
++kern_return_t
++_mach_continuous_time(uint64_t* absolute_time, uint64_t* cont_time)
++{
++	uint64_t absolute;
++	uint64_t base = darling_continuous_base(&absolute);
++
++	if (absolute_time) {
++		*absolute_time = absolute;
++	}
++	if (cont_time) {
++		*cont_time = absolute + base;
++	}
++	return KERN_SUCCESS;
++}
++
++uint64_t
++mach_continuous_time(void)
++{
++	uint64_t cont_time;
++
++	_mach_continuous_time(NULL, &cont_time);
++	return cont_time;
++}
++#else /* !DARLING */
+ __attribute__((visibility("hidden")))
+ uint64_t
+ _mach_continuous_time_base(void)
+@@ -112,6 +225,8 @@ mach_continuous_time(void)
+ 	return cont_time;
+ }
+ 
++#endif /* DARLING */
++
+ uint64_t
+ mach_continuous_approximate_time(void)
+ {
