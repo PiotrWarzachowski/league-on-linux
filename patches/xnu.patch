@@ -4921,10 +4921,15 @@ index 4319355..52536b9 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
-index 8fabdda..31b7665 100644
+index 8fabdda..47379f1 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
-@@ -9,6 +9,7 @@
+@@ -5,10 +5,12 @@
+ #include <sys/socket.h>
+ #include <net/if.h>
+ #include <net/if_dl.h>
++#include <net/if_mib.h>
+ #include <netinet/in.h>
  
  #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
  #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
@@ -4932,11 +4937,14 @@ index 8fabdda..31b7665 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
  
-@@ -19,12 +20,14 @@ extern char* strncpy(char* destination, const char* source, size_t length);
+@@ -19,12 +21,17 @@ extern char* strncpy(char* destination, const char* source, size_t length);
  extern size_t strlcpy(char* destination, const char* source, size_t size);
  
  static sysctl_handler(handle_route);
 -static int do_iflist(void* old, unsigned long* oldlen);
++static sysctl_handler(handle_ifcount);
++static sysctl_handler(handle_ifdata);
++static sysctl_handler(handle_ifalldata);
 +static int do_iflist(void* old, unsigned long* oldlen, int v2);
  
  #define LINUX_SIOCGIFCONF 0x8912
@@ -4948,7 +4956,46 @@ index 8fabdda..31b7665 100644
  #define LINUX_IFNAMSIZ 16
  
  #define MAC_LENGTH 6
-@@ -79,6 +82,7 @@ enum {
+@@ -75,130 +82,90 @@ struct linux_ifconf {
+ 
+ enum {
+ 	_NET_ROUTE = 17,
++	_NET_LINK = 18, // PF_LINK
++};
++
++// darling-lol: net.link.generic (if_mib.h): NETLINK_GENERIC, IFMIB_SYSTEM, IFMIB_IFDATA,
++// IFMIB_IFALLDATA and IFMIB_IFCOUNT
++enum {
++	_NETLINK_GENERIC = 0,
++	_IFMIB_SYSTEM = 1,
++	_IFMIB_IFDATA = 2,
++	_IFMIB_IFALLDATA = 3,
++	_IFMIB_IFCOUNT = 1,
++};
++
++_Static_assert(_NET_LINK == PF_LINK && _NETLINK_GENERIC == NETLINK_GENERIC && _IFMIB_SYSTEM == IFMIB_SYSTEM
++	&& _IFMIB_IFDATA == IFMIB_IFDATA && _IFMIB_IFALLDATA == IFMIB_IFALLDATA && _IFMIB_IFCOUNT == IFMIB_IFCOUNT
++	&& _IFMIB_SYSTEM == DARLING_IFMIB_SYSTEM && _IFMIB_IFDATA == DARLING_IFMIB_IFDATA
++	&& _IFMIB_IFALLDATA == DARLING_IFMIB_IFALLDATA, "net.link.generic OIDs");
++
++static const struct known_sysctl sysctls_net_link_generic_system[] = {
++	{ .oid = _IFMIB_IFCOUNT, .type = CTLTYPE_INT, .exttype = "I", .name = "ifcount", .handler = handle_ifcount },
++	{ .oid = -1 },
++};
++
++// ifdata and ifalldata are nodes with a handler in XNU, which reads the index and the
++// IFDATA_* tag after them; here they are leaves that read them, like route.
++static const struct known_sysctl sysctls_net_link_generic[] = {
++	{ .oid = _IFMIB_SYSTEM, .type = CTLTYPE_NODE, .exttype = "", .name = "system", .subctls = sysctls_net_link_generic_system },
++	{ .oid = _IFMIB_IFDATA, .type = CTLTYPE_OPAQUE, .exttype = "", .name = "ifdata", .handler = handle_ifdata },
++	{ .oid = _IFMIB_IFALLDATA, .type = CTLTYPE_OPAQUE, .exttype = "", .name = "ifalldata", .handler = handle_ifalldata },
++	{ .oid = -1 },
++};
++
++static const struct known_sysctl sysctls_net_link[] = {
++	{ .oid = _NETLINK_GENERIC, .type = CTLTYPE_NODE, .exttype = "", .name = "generic", .subctls = sysctls_net_link_generic },
++	{ .oid = -1 },
+ };
  
  enum {
  	_NET_RT_IFLIST = 3,
@@ -4956,7 +5003,10 @@ index 8fabdda..31b7665 100644
  };
  
  const struct known_sysctl sysctls_net[] = {
-@@ -88,117 +92,40 @@ const struct known_sysctl sysctls_net[] = {
+ 	// technically a CTLTYPE_NODE in XNU, but for us that means that it has children and isn't a variable in and of itself.
+ 	// the actual value doesn't really matter as long as it's not CTLTYPE_NODE
+ 	{ .oid = _NET_ROUTE, .type = CTLTYPE_OPAQUE, .exttype = "", .name = "route", .handler = handle_route },
++	{ .oid = _NET_LINK, .type = CTLTYPE_NODE, .exttype = "", .name = "link", .subctls = sysctls_net_link },
  	{ .oid = -1 },
  };
  
@@ -5102,7 +5152,7 @@ index 8fabdda..31b7665 100644
  
  static sysctl_handler(handle_route) {
  	int status = 0;
-@@ -211,7 +138,16 @@ static sysctl_handler(handle_route) {
+@@ -211,7 +178,16 @@ static sysctl_handler(handle_route) {
  	// name[4] is the desired operation
  	switch (name[4]) {
  		case _NET_RT_IFLIST:
@@ -5120,6 +5170,40 @@ index 8fabdda..31b7665 100644
  			break;
  		default:
  			status = -EINVAL;
+@@ -221,3 +197,33 @@ static sysctl_handler(handle_route) {
+ out:
+ 	return status;
+ }
++
++// darling-lol: net.link.generic.system.ifcount, read-only (EPERM for a write, as XNU
++// answers for a read-only OID, and EISDIR for name components after it). sysctlbyname
++// gives no name.
++static sysctl_handler(handle_ifcount) {
++	if (_new != NULL)
++		return -EPERM;
++	if (name != NULL && nlen != 5)
++		return -EISDIR;
++	return darling_ifmib_sysctl(DARLING_IFMIB_SYSTEM, 0, _IFMIB_IFCOUNT, old, oldlen);
++}
++
++// net.link.generic.ifdata.<index>.<IFDATA_*> and net.link.generic.ifalldata.<any>.<IFDATA_*>:
++// exactly two components after the node, as XNU's sysctl_ifdata and sysctl_ifalldata
++// want (helper/network/route.c, "interface MIB").
++static sysctl_handler(handle_ifdata) {
++	if (_new != NULL)
++		return -EPERM;
++	if (name == NULL || nlen != 6)
++		return -EINVAL;
++	return darling_ifmib_sysctl(DARLING_IFMIB_IFDATA, name[4], name[5], old, oldlen);
++}
++
++static sysctl_handler(handle_ifalldata) {
++	if (_new != NULL)
++		return -EPERM;
++	if (name == NULL || nlen != 6)
++		return -EINVAL;
++	return darling_ifmib_sysctl(DARLING_IFMIB_IFALLDATA, name[4], name[5], old, oldlen);
++}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_sysctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_sysctl.c
 index 5a49882..84fec26 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_sysctl.c
@@ -12857,7 +12941,7 @@ index 0000000..844d3b1
 +
 +#endif
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
-index d127afc..5f874d1 100644
+index d127afc..908bca7 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
 @@ -4,7 +4,7 @@
@@ -12881,7 +12965,27 @@ index d127afc..5f874d1 100644
  	{ .oid = _NAME_TO_OID, .type = CTLTYPE_STRUCT, .exttype = "I,oid", .name = "name_to_oid", .handler = handle_name_to_oid },
  	{ .oid = _GET_DATA_TYPE, .type = CTLTYPE_STRUCT, .exttype = "I,type", .name = "get_data_type", .handler = handle_get_data_type },
  	{ .oid = -1 }
-@@ -165,3 +167,93 @@ sysctl_handler(handle_get_data_type)
+@@ -70,7 +72,9 @@ sysctl_handler(handle_oid_to_name)
+ sysctl_handler(handle_name_to_oid)
+ {
+ 	const struct known_sysctl* current = &sysctls_root;
+-	int oid[4];
++	// darling-lol: up to CTL_MAXNAME components; net.link.generic.system.ifcount has
++	// five, and four overflowed the array
++	int oid[12];
+ 	int oid_len = 0;
+ 	char* saveptr;
+ 	const char* token;
+@@ -96,7 +100,7 @@ sysctl_handler(handle_name_to_oid)
+ 			}
+ 		}
+ 
+-		if (next == NULL)
++		if (next == NULL || oid_len == (int) (sizeof(oid) / sizeof(oid[0])))
+ 			return -ENOENT;
+ 
+ 		oid[oid_len++] = next->oid;
+@@ -165,3 +169,93 @@ sysctl_handler(handle_get_data_type)
  	}
  	return 0;
  }
@@ -14331,10 +14435,10 @@ index acd83d8..d82a48a 100644
  #endif // LINUX_PROC_INFO_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
 new file mode 100644
-index 0000000..2f0fc76
+index 0000000..aeb8b6b
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,136 @@
 +#ifndef NETWORK_ROUTE_H
 +#define NETWORK_ROUTE_H
 +
@@ -14388,9 +14492,26 @@ index 0000000..2f0fc76
 +	unsigned char addr[6]; // hardware address
 +};
 +
++// An interface's counters (Linux's struct rtnl_link_stats64, IFLA_STATS64, in its
++// order) and promiscuous listeners (route.c, "interface MIB")
++struct darling_ifstats {
++	unsigned long long rx_packets, tx_packets, rx_bytes, tx_bytes;
++	unsigned long long rx_errors, tx_errors, rx_dropped, tx_dropped;
++	unsigned long long multicast, collisions;
++	unsigned long long rx_length_errors, rx_over_errors, rx_crc_errors, rx_frame_errors;
++	unsigned long long rx_fifo_errors, rx_missed_errors;
++	unsigned long long tx_aborted_errors, tx_carrier_errors, tx_fifo_errors;
++	unsigned long long tx_heartbeat_errors, tx_window_errors;
++	unsigned long long rx_compressed, tx_compressed, rx_nohandler;
++	unsigned int promiscuity; // IFLA_PROMISCUITY
++};
++
 +struct darling_ifmap {
 +	int count;
 +	int complete; // every host interface is listed; otherwise unknown names pass unchanged
++	// NULL, or DARLING_IFMAP_MAX entries kept parallel to entries: the link dump then
++	// asks for statistics and stores each interface's here
++	struct darling_ifstats* stats;
 +	struct darling_ifmap_entry entries[DARLING_IFMAP_MAX];
 +};
 +
@@ -14431,10 +14552,20 @@ index 0000000..2f0fc76
 +struct darling_iflist {
 +	struct darling_ifmap map;
 +	struct darling_ifaddrs addrs;
++	struct darling_ifstats stats[DARLING_IFMAP_MAX]; // map.stats
 +};
 +
 +// NET_RT_IFLIST (v2 0) or NET_RT_IFLIST2 (v2 1) into old (*oldlen bytes; NULL measures).
 +long darling_iflist_sysctl(void* old, unsigned long* oldlen, int v2);
++
++// darling-lol: net.link.generic (route.c, "interface MIB"): IFMIB_SYSTEM.IFMIB_IFCOUNT
++// (table DARLING_IFMIB_SYSTEM, which IFMIB_IFCOUNT), and the IFDATA_* record which of
++// the interface with index index (DARLING_IFMIB_IFDATA) or of every interface
++// (DARLING_IFMIB_IFALLDATA), into old (*oldlen bytes; NULL measures).
++#define DARLING_IFMIB_SYSTEM 1
++#define DARLING_IFMIB_IFDATA 2
++#define DARLING_IFMIB_IFALLDATA 3
++long darling_ifmib_sysctl(int table, int index, int which, void* old, unsigned long* oldlen);
 +
 +// darling-lol: the IPv6 address addr (16 bytes, no embedded scope) of the interface with
 +// Linux ifindex index into found (SIOCGIFAFLAG_IN6, SIOCGIFALIFETIME_IN6): 0, -EADDRNOTAVAIL
@@ -14459,10 +14590,10 @@ index 7ea52f0..3cf65b9 100644
  #endif // LINUX_STATFS_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
 new file mode 100644
-index 0000000..bba629a
+index 0000000..5f70258
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
-@@ -0,0 +1,1602 @@
+@@ -0,0 +1,1991 @@
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
 +
 +#include <sys/errno.h>
@@ -14471,6 +14602,7 @@ index 0000000..bba629a
 +#include <net/if.h>
 +#include <net/if_dl.h>
 +#include <net/if_types.h>
++#include <net/if_mib.h>
 +#include <netinet/in.h>
 +
 +#include <darling/emulation/common/base.h>
@@ -14884,6 +15016,8 @@ index 0000000..bba629a
 +#define LOLIF_IFLA_ADDRESS 1
 +#define LOLIF_IFLA_IFNAME 3
 +#define LOLIF_IFLA_MTU 4
++#define LOLIF_IFLA_STATS64 23
++#define LOLIF_IFLA_PROMISCUITY 30
 +#define LOLIF_IFLA_LINKINFO 18
 +#define LOLIF_IFLA_PARENT_DEV_NAME 56
 +#define LOLIF_IFLA_INFO_KIND 1
@@ -15007,15 +15141,19 @@ index 0000000..bba629a
 +}
 +
 +/* One RTM_NEWLINK message after its nlmsghdr: struct ifinfomsg, then attributes.
-+ * Entries are kept in ifindex order. */
++ * Entries are kept in ifindex order, and so are their statistics when the map keeps
++ * them: struct rtnl_link_stats64 (as long as the kernel's, which grows at its end)
++ * and the promiscuous listeners. */
 +static void lolif_add_link(struct darling_ifmap* map, const unsigned char* p, int len, int* overflow)
 +{
 +	struct darling_ifmap_entry e;
++	struct darling_ifstats st;
 +	int at = 16, i;
 +
 +	if (len < 16)
 +		return;
 +	memset(&e, 0, sizeof(e));
++	memset(&st, 0, sizeof(st));
 +	e.type = lolif_u16(p + 2);
 +	e.index = (int) lolif_u32(p + 4);
 +	e.flags = lolif_u32(p + 8);
@@ -15035,6 +15173,13 @@ index 0000000..bba629a
 +		}
 +		else if (atype == LOLIF_IFLA_PARENT_DEV_NAME)
 +			e.parent = 1;
++		else if (atype == LOLIF_IFLA_STATS64)
++		{
++			int n = alen - 4, room = (int) __builtin_offsetof(struct darling_ifstats, promiscuity);
++			memcpy(&st, p + at + 4, n < room ? n : room);
++		}
++		else if (atype == LOLIF_IFLA_PROMISCUITY && alen >= 8)
++			st.promiscuity = lolif_u32(p + at + 4);
 +		else if (atype == LOLIF_IFLA_LINKINFO)
 +		{
 +			int in = at + 4;
@@ -15063,8 +15208,14 @@ index 0000000..bba629a
 +		return;
 +	}
 +	for (i = map->count; i > 0 && map->entries[i - 1].index > e.index; i--)
++	{
 +		map->entries[i] = map->entries[i - 1];
++		if (map->stats != NULL)
++			map->stats[i] = map->stats[i - 1];
++	}
 +	map->entries[i] = e;
++	if (map->stats != NULL)
++		map->stats[i] = st;
 +	map->count++;
 +}
 +
@@ -15356,7 +15507,15 @@ index 0000000..bba629a
 + * address a full netmask, a destination only on loopback and point-to-point links
 + * (an empty one when there is none), and a link-local address its scope (the
 + * interface index) in bytes 2 and 3, the KAME way: getifaddrs moves it to
-+ * sin6_scope_id and clears those bytes. */
++ * sin6_scope_id and clears those bytes.
++ *
++ * An interface's struct if_data (if_data64 in RTM_IFINFO2, which netstat -i reads)
++ * carries Linux's counters for it (IFLA_STATS64): packets, bytes, errors, multicasts
++ * received, collisions, input drops and packets for no protocol (rx_nohandler); the
++ * 32-bit if_data keeps their low 32 bits, as macOS does. RTM_IFINFO2's send queue
++ * holds what macOS 15.5's does (lo0 256 packets, gif and stf none, every other
++ * interface 128), with Linux's transmit drops. Linux keeps no multicasts sent, link
++ * rate or last change time: those are 0. */
 +
 +#define LOLIF_RTM_VERSION 5
 +#define LOLIF_RTM_IFA 0xc // RTM_NEWADDR
@@ -15397,7 +15556,26 @@ index 0000000..bba629a
 +	unsigned short pad;
 +};
 +
-+/* The head struct if_data and struct if_data64 share */
++/* struct if_data64 and struct if_data (pragma pack(4), as in if_var.h) */
++#pragma pack(push, 4)
++struct lolif_if_data64 {
++	unsigned char type;
++	unsigned char typelen;
++	unsigned char physical;
++	unsigned char addrlen;
++	unsigned char hdrlen;
++	unsigned char recvquota;
++	unsigned char xmitquota;
++	unsigned char unused1;
++	unsigned int mtu;
++	unsigned int metric;
++	unsigned long long baudrate;
++	unsigned long long ipackets, ierrors, opackets, oerrors, collisions, ibytes, obytes;
++	unsigned long long imcasts, omcasts, iqdrops, noproto;
++	unsigned int recvtiming, xmittiming;
++	int lastchange_sec, lastchange_usec; // struct timeval32
++};
++
 +struct lolif_if_data {
 +	unsigned char type;
 +	unsigned char typelen;
@@ -15408,7 +15586,28 @@ index 0000000..bba629a
 +	unsigned char xmitquota;
 +	unsigned char unused1;
 +	unsigned int mtu;
++	unsigned int metric;
++	unsigned int baudrate;
++	unsigned int ipackets, ierrors, opackets, oerrors, collisions, ibytes, obytes;
++	unsigned int imcasts, omcasts, iqdrops, noproto;
++	unsigned int recvtiming, xmittiming;
++	int lastchange_sec, lastchange_usec;
++	unsigned int unused2, hwassist, reserved1, reserved2;
 +};
++
++/* if_msghdr2's send queue, between ifm_index and ifm_data */
++struct lolif_snd {
++	int len, maxlen, drops, timer;
++};
++#pragma pack(pop)
++
++#define LOLIF_IFD_LEN 96 // sizeof(struct if_data)
++#define LOLIF_IFD64_LEN 128 // sizeof(struct if_data64)
++#define LOLIF_IFM2_SND 16 // offsetof(struct if_msghdr2, ifm_snd_len)
++_Static_assert(sizeof(struct lolif_if_data) == LOLIF_IFD_LEN && sizeof(struct lolif_if_data64) == LOLIF_IFD64_LEN,
++	"if_data layouts");
++_Static_assert(LOLIF_IFM_DATA + LOLIF_IFD_LEN == LOLIF_IFM_LEN && LOLIF_IFM2_DATA + LOLIF_IFD64_LEN == LOLIF_IFM2_LEN
++	&& LOLIF_IFM2_SND + (int) sizeof(struct lolif_snd) == LOLIF_IFM2_DATA, "if_msghdr layouts");
 +
 +static int lolif_round(int len)
 +{
@@ -15452,11 +15651,75 @@ index 0000000..bba629a
 +		*ifi_type = LOLIF_IFT_IEEE8023ADLAG;
 +}
 +
-+/* An RTM_IFINFO (v2: RTM_IFINFO2) message for e at out (NULL only measures); its length. */
-+static int lolif_put_ifinfo(char* out, const struct darling_ifmap_entry* e, int v2)
++/* The struct if_data64 of e, with its counters s (NULL: none) */
++static void lolif_data64(struct lolif_if_data64* d, const struct darling_ifmap_entry* e, const struct darling_ifstats* s)
++{
++	int sdl_type, ifi_type, hdrlen;
++
++	memset(d, 0, sizeof(*d));
++	lolif_link_type(e, &sdl_type, &ifi_type, &hdrlen);
++	d->type = ifi_type;
++	d->addrlen = (sdl_type == LOLIF_IFT_ETHER) ? e->alen : 0;
++	d->hdrlen = hdrlen;
++	d->mtu = e->mtu;
++	if (s == NULL)
++		return;
++	d->ipackets = s->rx_packets;
++	d->ierrors = s->rx_errors;
++	d->opackets = s->tx_packets;
++	d->oerrors = s->tx_errors;
++	d->collisions = s->collisions;
++	d->ibytes = s->rx_bytes;
++	d->obytes = s->tx_bytes;
++	d->imcasts = s->multicast;
++	d->iqdrops = s->rx_dropped;
++	d->noproto = s->rx_nohandler;
++}
++
++/* The same as a struct if_data, counters cut to their low 32 bits */
++static void lolif_data32(struct lolif_if_data* d, const struct lolif_if_data64* w)
++{
++	memset(d, 0, sizeof(*d));
++	memcpy(d, w, 8); // ifi_type through ifi_unused1
++	d->mtu = w->mtu;
++	d->metric = w->metric;
++	d->baudrate = (unsigned int) w->baudrate;
++	d->ipackets = (unsigned int) w->ipackets;
++	d->ierrors = (unsigned int) w->ierrors;
++	d->opackets = (unsigned int) w->opackets;
++	d->oerrors = (unsigned int) w->oerrors;
++	d->collisions = (unsigned int) w->collisions;
++	d->ibytes = (unsigned int) w->ibytes;
++	d->obytes = (unsigned int) w->obytes;
++	d->imcasts = (unsigned int) w->imcasts;
++	d->omcasts = (unsigned int) w->omcasts;
++	d->iqdrops = (unsigned int) w->iqdrops;
++	d->noproto = (unsigned int) w->noproto;
++	d->recvtiming = w->recvtiming;
++	d->xmittiming = w->xmittiming;
++	d->lastchange_sec = w->lastchange_sec;
++	d->lastchange_usec = w->lastchange_usec;
++}
++
++/* The send queue macOS 15.5 reports for an interface of e's kind (IFCQ_MAXLEN: lo0
++ * 256, gif and stf 0, others 128), none waiting, and the transmit drops */
++static void lolif_snd_queue(struct lolif_snd* q, const struct darling_ifmap_entry* e, const struct darling_ifstats* s)
++{
++	memset(q, 0, sizeof(*q));
++	if (e->kind == DARLING_IF_LO)
++		q->maxlen = 256;
++	else if (e->kind != DARLING_IF_GIF && e->kind != DARLING_IF_STF)
++		q->maxlen = 128;
++	if (s != NULL)
++		q->drops = (int) s->tx_dropped;
++}
++
++/* An RTM_IFINFO (v2: RTM_IFINFO2) message for e, with its counters s (NULL: none), at
++ * out (NULL only measures); its length. */
++static int lolif_put_ifinfo(char* out, const struct darling_ifmap_entry* e, const struct darling_ifstats* s, int v2)
 +{
 +	struct lolif_msghdr h;
-+	struct lolif_if_data d;
++	struct lolif_if_data64 d;
 +	int head = v2 ? LOLIF_IFM2_LEN : LOLIF_IFM_LEN;
 +	int nlen = 0, alen, dl_len, sdl_type, ifi_type, hdrlen;
 +
@@ -15480,12 +15743,20 @@ index 0000000..bba629a
 +	h.index = e->index;
 +	memcpy(out, &h, sizeof(h));
 +
-+	memset(&d, 0, sizeof(d));
-+	d.type = ifi_type;
-+	d.addrlen = alen;
-+	d.hdrlen = hdrlen;
-+	d.mtu = e->mtu;
-+	memcpy(out + (v2 ? LOLIF_IFM2_DATA : LOLIF_IFM_DATA), &d, sizeof(d));
++	lolif_data64(&d, e, s);
++	if (v2)
++	{
++		struct lolif_snd q;
++		lolif_snd_queue(&q, e, s);
++		memcpy(out + LOLIF_IFM2_SND, &q, sizeof(q));
++		memcpy(out + LOLIF_IFM2_DATA, &d, sizeof(d));
++	}
++	else
++	{
++		struct lolif_if_data d32;
++		lolif_data32(&d32, &d);
++		memcpy(out + LOLIF_IFM_DATA, &d32, sizeof(d32));
++	}
 +
 +	/* struct sockaddr_dl: the name, then the hardware address */
 +	out[head] = dl_len;
@@ -15606,7 +15877,7 @@ index 0000000..bba629a
 +		const struct darling_ifmap_entry* e = &list->map.entries[i];
 +		if (e->index <= 0 || e->index > 0xffff)
 +			continue;
-+		total += lolif_put_ifinfo(out ? out + total : NULL, e, v2);
++		total += lolif_put_ifinfo(out ? out + total : NULL, e, list->map.stats ? &list->map.stats[i] : NULL, v2);
 +		for (j = 0; j < list->addrs.count; j++)
 +		{
 +			if (list->addrs.entries[j].index == e->index)
@@ -15616,6 +15887,209 @@ index 0000000..bba629a
 +	return total;
 +}
 +// END interface list
++
++// BEGIN interface MIB
++/* darling-lol: the net.link.generic sysctls (if_mib.c, ifmib(4)) macOS's ifconfig -v,
++ * netstat -i and netstat -w read; Darling had none, so `ifconfig -v en0` began
++ * "ifconfig: sysctl IFDATA_SUPPLEMENTAL: No such file or directory" and netstat -i
++ * stopped at its first interface. As macOS 15.5 answers them (measured on the
++ * reference Mac):
++ *
++ * - net.link.generic.system.ifcount (IFMIB_SYSTEM.IFMIB_IFCOUNT) is if_index, the
++ *   highest interface index: here the highest Linux ifindex NET_RT_IFLIST lists;
++ * - net.link.generic.ifdata.<index>.<IFDATA_*> (IFMIB_IFDATA) is that interface's
++ *   record: ENOENT for an index no interface has, EINVAL without exactly those two
++ *   name components;
++ * - net.link.generic.ifalldata.<any>.<IFDATA_*> (IFMIB_IFALLDATA) is every
++ *   interface's record, one after the other in index order;
++ * - IFDATA_GENERAL is struct ifmibdata (180 bytes): the macOS name, the promiscuous
++ *   listeners (IFLA_PROMISCUITY), the flags RTM_IFINFO gives, sign-extended from
++ *   if_flags' short (en0 0xffff8863), the send queue RTM_IFINFO2 gives and the
++ *   struct if_data64 it gives; IFDATA_LINKSPECIFIC is empty, as for every interface
++ *   macOS has; IFDATA_SUPPLEMENTAL is struct ifmibdata_supplemental: per traffic
++ *   class counters, extended data, protocol packet statistics, receive polling and
++ *   netif statistics, none of which Linux keeps (all 0). IFDATA_ADDRS,
++ *   IFDATA_MULTIADDRS and other tags are ENOENT;
++ * - a record that does not fit in the buffer is not copied: ENOMEM, with the length
++ *   of the records before it; except that IFDATA_SUPPLEMENTAL gives a shorter buffer
++ *   its first bytes, as XNU copies MIN(sizeof, the buffer's length). A write is EPERM.
++ *
++ * macOS 15.5's ifmibdata_supplemental is 712 bytes; the xnu headers Darling's netstat
++ * and ifconfig are built with have 700. One interface's record is 712 bytes, so a
++ * 700-byte buffer gets 700. ifalldata's records are 712 bytes when the buffer holds
++ * them (or when measuring), else 700 when it holds those: netstat -w passes ifcount
++ * 700-byte records. Every byte is 0 either way.
++ *
++ * Linux ifindexes can leave holes (interfaces deleted since boot). netstat -w sums
++ * ifcount records of ifalldata, so ifalldata gives one record per index up to
++ * ifcount, a hole's empty, as XNU gives an interface that is not attached; without
++ * holes that is exactly macOS's list. */
++
++#define LOLIF_IFMIB_IFCOUNT 1
++#define LOLIF_IFDATA_GENERAL 1
++#define LOLIF_IFDATA_LINKSPECIFIC 2
++#define LOLIF_IFDATA_SUPPLEMENTAL 5
++#define LOLIF_IFMD_LEN 180 // sizeof(struct ifmibdata)
++#define LOLIF_IFMD_SUPP_LEN 712 // sizeof(struct ifmibdata_supplemental) on macOS 15.5
++#define LOLIF_IFMD_SUPP_SDK_LEN 700 // in the xnu headers the guest's netstat is built with
++
++#pragma pack(push, 4)
++struct lolif_ifmibdata {
++	char name[DARLING_IFNAMSIZ];
++	unsigned int pcount;
++	unsigned int flags;
++	unsigned int snd_len;
++	unsigned int snd_maxlen;
++	unsigned int snd_drops;
++	unsigned int filler[4];
++	struct lolif_if_data64 data;
++};
++#pragma pack(pop)
++_Static_assert(sizeof(struct lolif_ifmibdata) == LOLIF_IFMD_LEN && __builtin_offsetof(struct lolif_ifmibdata, data) == 52,
++	"ifmibdata layout");
++
++/* A sysctl request's output, as macOS 15.5's SYSCTL_OUT: a record is copied whole or
++ * not at all; at counts the bytes copied (offered, when measuring). */
++struct lolif_req {
++	char* old;
++	unsigned long size; // *oldlen on entry
++	unsigned long at;
++	unsigned long supp_len; // the length of an IFDATA_SUPPLEMENTAL record
++};
++
++static int lolif_out(struct lolif_req* req, const void* data, unsigned long len)
++{
++	if (req->old != NULL)
++	{
++		if (len > req->size - req->at)
++			return -ENOMEM;
++		if (len > 0)
++			memcpy(req->old + req->at, data, len);
++	}
++	req->at += len;
++	return 0;
++}
++
++/* The struct ifmibdata of e (NULL: an index without an interface) into md */
++static void lolif_ifmibdata(struct lolif_ifmibdata* md, const struct darling_ifmap_entry* e, const struct darling_ifstats* s)
++{
++	struct lolif_snd q;
++
++	memset(md, 0, sizeof(*md));
++	if (e == NULL)
++		return;
++	memcpy(md->name, e->name, DARLING_IFNAMSIZ);
++	md->name[DARLING_IFNAMSIZ - 1] = '\0';
++	md->pcount = s != NULL ? s->promiscuity : 0;
++	/* if_flags is a short: 0x8863 reads 0xffff8863, as on macOS */
++	md->flags = (unsigned int) (int) (short) darling_ifflags_bsd(e->flags);
++	lolif_snd_queue(&q, e, s);
++	md->snd_len = (unsigned int) q.len;
++	md->snd_maxlen = (unsigned int) q.maxlen;
++	md->snd_drops = (unsigned int) q.drops;
++	lolif_data64(&md->data, e, s);
++}
++
++/* One interface's IFDATA_* record which (e NULL: a hole) into req */
++static int lolif_mib_record(struct lolif_req* req, const struct darling_ifmap_entry* e, const struct darling_ifstats* s, int which)
++{
++	switch (which)
++	{
++		case LOLIF_IFDATA_GENERAL:
++		{
++			struct lolif_ifmibdata md;
++			lolif_ifmibdata(&md, e, s);
++			return lolif_out(req, &md, sizeof(md));
++		}
++		case LOLIF_IFDATA_LINKSPECIFIC:
++			return lolif_out(req, NULL, 0);
++		case LOLIF_IFDATA_SUPPLEMENTAL:
++		{
++			static const char zero[LOLIF_IFMD_SUPP_LEN];
++			return lolif_out(req, zero, req->supp_len);
++		}
++		default:
++			return -ENOENT;
++	}
++}
++
++/* The interfaces routing messages can name (16-bit indexes); if_index is their highest. */
++static int lolif_ifcount(const struct darling_ifmap* map)
++{
++	int i, count = 0;
++	for (i = 0; i < map->count; i++)
++	{
++		int index = map->entries[i].index;
++		if (index > count && index <= 0xffff)
++			count = index;
++	}
++	return count;
++}
++
++/* The entry of the interface with index (and its statistics into *s), or NULL */
++static const struct darling_ifmap_entry* lolif_by_index(const struct darling_ifmap* map, int index,
++	const struct darling_ifstats** s)
++{
++	int i;
++	*s = NULL;
++	for (i = 0; i < map->count; i++)
++	{
++		if (map->entries[i].index == index)
++		{
++			if (map->stats != NULL)
++				*s = &map->stats[i];
++			return &map->entries[i];
++		}
++	}
++	return NULL;
++}
++
++/* The net.link.generic request (DARLING_IFMIB_*) against map */
++static long lolif_mib(const struct darling_ifmap* map, int table, int index, int which, void* old, unsigned long* oldlen)
++{
++	struct lolif_req req = { (char*) old, old != NULL ? *oldlen : 0, 0, LOLIF_IFMD_SUPP_LEN };
++	const struct darling_ifmap_entry* e;
++	const struct darling_ifstats* s;
++	int ret = 0, count = lolif_ifcount(map), i;
++
++	if (table == DARLING_IFMIB_SYSTEM)
++	{
++		if (which != LOLIF_IFMIB_IFCOUNT)
++			return -ENOENT;
++		ret = lolif_out(&req, &count, sizeof(count));
++	}
++	else if (table == DARLING_IFMIB_IFDATA)
++	{
++		if (index <= 0 || index > count || (e = lolif_by_index(map, index, &s)) == NULL)
++			return -ENOENT;
++		/* XNU copies MIN(sizeof, the buffer's length): a short buffer is no error */
++		if (old != NULL && req.size < req.supp_len)
++			req.supp_len = req.size;
++		ret = lolif_mib_record(&req, e, s, which);
++	}
++	else if (table == DARLING_IFMIB_IFALLDATA)
++	{
++		if (old != NULL && req.size < (unsigned long) count * LOLIF_IFMD_SUPP_LEN
++		    && req.size >= (unsigned long) count * LOLIF_IFMD_SUPP_SDK_LEN)
++			req.supp_len = LOLIF_IFMD_SUPP_SDK_LEN;
++		else if (old != NULL && req.size < req.supp_len)
++			req.supp_len = req.size;
++		for (i = 1; ret == 0 && i <= count; i++)
++		{
++			e = lolif_by_index(map, i, &s);
++			ret = lolif_mib_record(&req, e, s, which);
++		}
++	}
++	else
++		return -ENOENT;
++
++	if (ret != 0 && ret != -ENOMEM)
++		return ret;
++	/* the length is what was copied, or offered when old is NULL */
++	*oldlen = req.at;
++	return ret;
++}
++// END interface MIB
 +
 +static int lolrt_load(struct lolrt_route* routes, int max)
 +{
@@ -15691,8 +16165,27 @@ index 0000000..bba629a
 +_Static_assert(LOLIF_IFM_DATA == __builtin_offsetof(struct if_msghdr, ifm_data)
 +	&& LOLIF_IFM2_DATA == __builtin_offsetof(struct if_msghdr2, ifm_data), "if_data offsets");
 +_Static_assert(__builtin_offsetof(struct if_data, ifi_mtu) == __builtin_offsetof(struct lolif_if_data, mtu)
-+	&& __builtin_offsetof(struct if_data64, ifi_mtu) == __builtin_offsetof(struct lolif_if_data, mtu)
++	&& __builtin_offsetof(struct if_data64, ifi_mtu) == __builtin_offsetof(struct lolif_if_data64, mtu)
 +	&& __builtin_offsetof(struct if_data, ifi_hdrlen) == 4 && __builtin_offsetof(struct if_data64, ifi_addrlen) == 3, "if_data head");
++_Static_assert(sizeof(struct if_data) == LOLIF_IFD_LEN && sizeof(struct if_data64) == LOLIF_IFD64_LEN
++	&& __builtin_offsetof(struct if_data, ifi_noproto) == __builtin_offsetof(struct lolif_if_data, noproto)
++	&& __builtin_offsetof(struct if_data, ifi_lastchange) == __builtin_offsetof(struct lolif_if_data, lastchange_sec)
++	&& __builtin_offsetof(struct if_data64, ifi_baudrate) == __builtin_offsetof(struct lolif_if_data64, baudrate)
++	&& __builtin_offsetof(struct if_data64, ifi_ipackets) == __builtin_offsetof(struct lolif_if_data64, ipackets)
++	&& __builtin_offsetof(struct if_data64, ifi_noproto) == __builtin_offsetof(struct lolif_if_data64, noproto)
++	&& __builtin_offsetof(struct if_data64, ifi_lastchange) == __builtin_offsetof(struct lolif_if_data64, lastchange_sec)
++	&& __builtin_offsetof(struct if_msghdr2, ifm_snd_len) == LOLIF_IFM2_SND, "if_data counters");
++_Static_assert(sizeof(struct ifmibdata) == LOLIF_IFMD_LEN
++	&& __builtin_offsetof(struct ifmibdata, ifmd_data) == __builtin_offsetof(struct lolif_ifmibdata, data)
++	&& __builtin_offsetof(struct ifmibdata, ifmd_snd_drops) == __builtin_offsetof(struct lolif_ifmibdata, snd_drops)
++	&& __builtin_offsetof(struct ifmibdata, ifmd_filler) == __builtin_offsetof(struct lolif_ifmibdata, filler), "ifmibdata layout");
++#ifdef IFDATA_SUPPLEMENTAL
++_Static_assert(sizeof(struct ifmibdata_supplemental) == LOLIF_IFMD_SUPP_SDK_LEN, "ifmibdata_supplemental size");
++_Static_assert(IFDATA_SUPPLEMENTAL == LOLIF_IFDATA_SUPPLEMENTAL, "IFDATA_SUPPLEMENTAL");
++#endif
++_Static_assert(IFMIB_SYSTEM == DARLING_IFMIB_SYSTEM && IFMIB_IFDATA == DARLING_IFMIB_IFDATA
++	&& IFMIB_IFALLDATA == DARLING_IFMIB_IFALLDATA && IFMIB_IFCOUNT == LOLIF_IFMIB_IFCOUNT
++	&& IFDATA_GENERAL == LOLIF_IFDATA_GENERAL && IFDATA_LINKSPECIFIC == LOLIF_IFDATA_LINKSPECIFIC, "ifmib tags");
 +_Static_assert(LOLIF_SDL_MIN == sizeof(struct sockaddr_dl) && LOLIF_SIN_LEN == sizeof(struct sockaddr_in)
 +	&& LOLIF_SIN6_LEN == sizeof(struct sockaddr_in6) && __builtin_offsetof(struct sockaddr_in6, sin6_addr) == 8, "sockaddr sizes");
 +_Static_assert(LOLIF_RTM_IFA == RTM_NEWADDR && LOLIF_RTM_IFINFO == RTM_IFINFO && LOLIF_RTM_IFINFO2 == RTM_IFINFO2
@@ -15726,7 +16219,9 @@ index 0000000..bba629a
 +	req.type = type;
 +	req.flags = LOLIF_NLM_F_REQUEST | LOLIF_NLM_F_DUMP;
 +	req.seq = type;
-+	if (type == LOLIF_RTM_GETLINK)
++	if (type == LOLIF_RTM_GETLINK && map != NULL && map->stats != NULL)
++		req.len = 16 + 16; // struct nlmsghdr, struct ifinfomsg: with statistics
++	else if (type == LOLIF_RTM_GETLINK)
 +	{
 +		req.len = sizeof(req);
 +		req.attr_len = 8;
@@ -15797,6 +16292,7 @@ index 0000000..bba629a
 +	unsigned char* buf = lolif_pages(LOLIF_RECV_SIZE);
 +	int ret;
 +
++	map->stats = NULL;
 +	if (buf == NULL)
 +	{
 +		map->count = 0;
@@ -15860,6 +16356,7 @@ index 0000000..bba629a
 +	list = lolif_pages(size);
 +	if (list == NULL)
 +		return -ENOMEM;
++	list->map.stats = list->stats;
 +	ret = lolif_load(&list->map, &list->addrs, NULL, (unsigned char*) (list + 1), LOLIF_RECV_SIZE);
 +	if (ret == 0)
 +	{
@@ -15872,6 +16369,29 @@ index 0000000..bba629a
 +		*oldlen = total;
 +	}
 +	LINUX_SYSCALL(__NR_munmap, list, size);
++	return ret;
++}
++
++/* net.link.generic ("interface MIB"): one link dump with statistics, no addresses */
++long darling_ifmib_sysctl(int table, int index, int which, void* old, unsigned long* oldlen)
++{
++	unsigned long size = (sizeof(struct darling_ifmap) + sizeof(struct darling_ifstats) * DARLING_IFMAP_MAX
++		+ LOLIF_RECV_SIZE + 4095) & ~4095ul;
++	struct darling_ifmap* map;
++	struct darling_ifstats* stats;
++	long ret;
++
++	if (oldlen == NULL)
++		return -EINVAL;
++	map = lolif_pages(size);
++	if (map == NULL)
++		return -ENOMEM;
++	stats = (struct darling_ifstats*) (map + 1);
++	map->stats = stats;
++	ret = lolif_load(map, NULL, NULL, (unsigned char*) (stats + DARLING_IFMAP_MAX), LOLIF_RECV_SIZE);
++	if (ret == 0)
++		ret = lolif_mib(map, table, index, which, old, oldlen);
++	LINUX_SYSCALL(__NR_munmap, map, size);
 +	return ret;
 +}
 +

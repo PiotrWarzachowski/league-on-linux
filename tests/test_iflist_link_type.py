@@ -41,8 +41,11 @@ class InterfaceListLinkType(unittest.TestCase):
         self.assertIn('*ifi_type = LOLIF_IFT_BRIDGE;', self.lines)
 
     def test_interface_data_matches_link_entry(self):
-        self.assertIn('d.type = ifi_type;', self.lines)
-        self.assertIn('d.addrlen = alen;', self.lines)
+        # if_data (lolif_data64, shared with net.link.generic's ifmibdata) takes the
+        # same type and address length as the link entry.
+        self.assertIn('d->type = ifi_type;', self.lines)
+        self.assertIn('d->addrlen = (sdl_type == LOLIF_IFT_ETHER) ? e->alen : 0;', self.lines)
+        self.assertIn('lolif_data64(&d, e, s);', self.lines)
         self.assertIn('out[head + 4] = sdl_type;', self.lines)
         self.assertIn('out[head + 6] = alen;', self.lines)
 
