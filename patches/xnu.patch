@@ -7989,7 +7989,7 @@ index 0000000..dec5552
 +	return -ENOSYS;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
-index c2f70fb..4fe4a01 100644
+index c2f70fb..4a127a0 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
 @@ -7,6 +7,7 @@
@@ -8000,11 +8000,12 @@ index c2f70fb..4fe4a01 100644
  #include <stddef.h>
  
  #include <darling/emulation/common/base.h>
-@@ -31,10 +32,16 @@
+@@ -31,10 +32,17 @@
  #include <darling/emulation/xnu_syscall/bsd/helper/misc/readline.h>
  
  #include <darlingserver/rpc.h>
 +#include <darling/emulation/xnu_syscall/bsd/impl/misc/fd_view.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 +#include <darling/emulation/xnu_syscall/bsd/impl/misc/proc_fdinfo.h>
  
  #define LINUX_PR_SET_NAME 15
@@ -8017,7 +8018,7 @@ index c2f70fb..4fe4a01 100644
  
  extern __SIZE_TYPE__ strlen(const char *s);
  extern void *memset(void *s, int c, __SIZE_TYPE__ n);
-@@ -44,6 +51,25 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+@@ -44,6 +52,25 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
  extern int strncmp (const char * str1, const char * str2, __SIZE_TYPE__ num);
  extern char *strchr(char *str, int character);
  
@@ -8043,7 +8044,27 @@ index c2f70fb..4fe4a01 100644
  long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
  		uint64_t arg, void* buffer, int32_t bufsize)
  {
-@@ -82,8 +108,10 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
+@@ -78,12 +105,30 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
+ 			else
+ 				return 0; // PROC_SELFSET_PCONTROL (1)
+ 		}
++		case 7: // proc_terminate
++		{
++			// darling-lol: as xnu's PROC_INFO_CALL_TERMINATE, send SIGTERM and
++			// report the signal used. launchd stops jobs this way; without it
++			// every stop printed "Unsupported callnum: 7" into launchd's
++			// streams before launchd fell back to kill().
++			if (pid <= 0 || buffer == NULL || bufsize < (int32_t) sizeof(int))
++				return -EINVAL;
++
++			long ret = sys_kill(pid, SIGTERM, 1);
++			if (ret < 0)
++				return ret;
++
++			*(int*) buffer = SIGTERM;
++			return 0;
++		}
+ 		case 8: // dirtycontrol
  			return 0;
  		case 2: // proc_pidinfo
  			return _proc_pidinfo(pid, flavor, arg, buffer, bufsize);
@@ -8056,7 +8077,7 @@ index c2f70fb..4fe4a01 100644
  		default:
  			__simple_printf("sys_proc_info(): Unsupported callnum: %d\n",
  					callnum);
-@@ -91,6 +119,94 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
+@@ -91,6 +136,94 @@ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
  	}
  }
  
@@ -8151,7 +8172,7 @@ index c2f70fb..4fe4a01 100644
  static bool parse_smaps_firstline(
  	const char* line,
  	uint64_t* pri_address,
-@@ -112,6 +228,7 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
+@@ -112,6 +245,7 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
  static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize);
  static long _proc_pidinfo_taskallinfo(int32_t pid, void* buffer, int32_t bufsize);
  static long _proc_pidinfo_listthreads(int32_t pid, void* buffer, int32_t bufsize);
@@ -8159,7 +8180,7 @@ index c2f70fb..4fe4a01 100644
  
  long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int32_t bufsize)
  {
-@@ -161,6 +278,24 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
+@@ -161,6 +295,24 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
  		{
  			return _proc_pidinfo_listthreads(pid, buffer, bufsize);
  		}
@@ -8184,7 +8205,7 @@ index c2f70fb..4fe4a01 100644
  		default:
  		{
  			__simple_printf("sys_proc_info(): Unsupported pidinfo flavor: %d\n",
-@@ -327,7 +462,12 @@ static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
+@@ -327,7 +479,12 @@ static long _proc_pidinfo_tbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
  	info->pbi_start_tvsec = btime + starttime_secs;
  	info->pbi_start_tvusec = starttime_usecs;
  
@@ -8197,7 +8218,7 @@ index c2f70fb..4fe4a01 100644
  
  	return sizeof(struct proc_bsdinfo);
  reterr:
-@@ -368,8 +508,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+@@ -368,8 +525,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
  	char path[64], stat[1024];
  	char *statptr;
  	const char* elem;
@@ -8207,7 +8228,7 @@ index c2f70fb..4fe4a01 100644
  
  	struct proc_bsdshortinfo* info = (struct proc_bsdshortinfo*) buffer;
  	if (bufsize < sizeof(*info))
-@@ -390,7 +529,9 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+@@ -390,7 +546,9 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
  
  	// comm
  	READELEM();
@@ -8218,7 +8239,7 @@ index c2f70fb..4fe4a01 100644
  
  	// process state
  	READELEM();
-@@ -421,11 +562,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+@@ -421,11 +579,7 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
  	READELEM();
  	info->pbsi_pgid = __simple_atoi(elem, NULL);
  
@@ -8231,7 +8252,7 @@ index c2f70fb..4fe4a01 100644
  	info->pbsi_uid = info->pbsi_ruid = info->pbsi_svuid = uid;
  	info->pbsi_gid = info->pbsi_rgid = info->pbsi_svgid = gid;
  
-@@ -437,7 +574,8 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+@@ -437,7 +591,8 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
  	if (is_64_bit)
  		info->pbsi_flags |= P_LP64;
  
@@ -8241,7 +8262,7 @@ index c2f70fb..4fe4a01 100644
  reterr:
  	return -EINVAL;
  }
-@@ -827,3 +965,67 @@ bail:
+@@ -827,3 +982,67 @@ bail:
  	close_internal(fd);
  	return count * sizeof(uint64_t);
  }
