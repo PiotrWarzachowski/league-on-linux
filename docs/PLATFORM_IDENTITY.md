@@ -397,8 +397,10 @@ container, so existing prefixes follow; a file is replaced only when its
 content changes. The layout is the one macOS 15 gives the first local account:
 
 - the user keeps the Linux login name and `/Users/<name>`, with uid 501, the
-  `staff` group (gid 20), `/bin/zsh` as the login shell and the first GECOS
-  field of the Linux account (or the login name) as the full name;
+  `staff` group (gid 20), `/bin/zsh` as the login shell and the login name
+  with its first letter in capitals as the full name (`pedro` gives `Pedro`).
+  The Linux GECOS field is not used: container images leave their default
+  user's name there, such as `Ubuntu`;
 - `/etc/group` lists the macOS groups, with the user in `staff`, `everyone`,
   `localaccounts`, `admin`, `_appstore`, `_lpadmin`, `_lpoperator`,
   `_developer`, `_analyticsusers`, `_appserverusr` and `_appserveradm`, the

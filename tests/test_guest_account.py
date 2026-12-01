@@ -2,7 +2,7 @@
 
 Darling wrote passwd, master.passwd and group once, when it created a prefix:
 the Linux uid/gid, "Darling User" as the full name and /bin/bash as the shell.
-macOS records the user's full name and zsh, and darling now rewrites the files
+macOS records a full name (here the login name, capitalised) and zsh, and darling now rewrites the files
 each time the container starts so existing prefixes follow. The group file
 lists the groups macOS has, with the user in the ones Setup Assistant gives
 the first account, and shellspawn gives each session those groups instead of
@@ -71,32 +71,33 @@ int main(void) {
 
     def test_passwd_records_full_name_and_zsh(self):
         self.run_formatters(r'''
-	struct passwd pw = account("pedro", "Pedro W,,,");
-	formatPasswd(buf, sizeof(buf), &pw, 1000, 1000, 0);
+	struct passwd pw = account("pedro", "Ubuntu");
+	formatPasswd(buf, sizeof(buf), &pw, 501, 20, 0);
 	assert(strcmp(buf,
 		"root:*:0:0:System Administrator:/var/root:/bin/sh\n"
-		"pedro:*:1000:1000:Pedro W:/Users/pedro:/bin/zsh\n") == 0);
-	formatPasswd(buf, sizeof(buf), &pw, 1000, 1000, 1);
+		"pedro:*:501:20:Pedro:/Users/pedro:/bin/zsh\n") == 0);
+	formatPasswd(buf, sizeof(buf), &pw, 501, 20, 1);
 	assert(strcmp(buf,
 		"root:*:0:0::0:0:System Administrator:/var/root:/bin/sh\n"
-		"pedro:*:1000:1000::0:0:Pedro W:/Users/pedro:/bin/zsh\n") == 0);
+		"pedro:*:501:20::0:0:Pedro:/Users/pedro:/bin/zsh\n") == 0);
 ''')
 
-    def test_full_name_falls_back_to_login_and_stays_one_field(self):
+    def test_full_name_comes_from_the_login_name(self):
+        # The GECOS field is ignored: container images leave "Ubuntu" there.
         self.run_formatters(r'''
 	char name[64];
-	struct passwd pw = account("lol", ",,,");
+	struct passwd pw = account("lol", "Ubuntu,,,");
 	accountRealName(&pw, name, sizeof(name));
-	assert(strcmp(name, "lol") == 0);
-	pw = account("lol", NULL);
+	assert(strcmp(name, "Lol") == 0);
+	pw = account("Anna", NULL);
 	accountRealName(&pw, name, sizeof(name));
-	assert(strcmp(name, "lol") == 0);
-	pw = account("lol", "a:b\nc");
+	assert(strcmp(name, "Anna") == 0);
+	pw = account("_x1", NULL);
 	accountRealName(&pw, name, sizeof(name));
-	assert(strcmp(name, "a b c") == 0);
-	pw = account("lol", "0123456789");
+	assert(strcmp(name, "_x1") == 0);
+	pw = account("abcdefgh", NULL);
 	accountRealName(&pw, name, 5);
-	assert(strcmp(name, "0123") == 0);
+	assert(strcmp(name, "Abcd") == 0);
 ''')
 
     def group_file(self, gid):

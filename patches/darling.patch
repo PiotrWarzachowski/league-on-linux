@@ -15934,7 +15934,7 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..de1f1ebf 100644
+index a3f27fbf..c7246cf6 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
 @@ -48,9 +48,18 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -16070,23 +16070,23 @@ index a3f27fbf..de1f1ebf 100644
 +// the full name in the GECOS field and zsh as the login shell (macOS 10.15+).
 +#define GUEST_LOGIN_SHELL "/bin/zsh"
 +
-+// The account's full name: the first GECOS field of the Linux account, or the
-+// login name when it has none. ':' and newlines would break the record.
++// The account's full name: the login name with its first letter in capitals.
++// Setup Assistant derives the account name from the full name ("Pedro" gives
++// "pedro"), so this is the usual pair. The Linux GECOS field is not used:
++// container images leave their default user's there ("Ubuntu" on Ubuntu).
++// ':' and newlines would break the record.
 +void accountRealName(const struct passwd* pw, char* out, size_t len)
 +{
-+	const char* name = pw->pw_gecos ? pw->pw_gecos : "";
-+	size_t n = strcspn(name, ",");
++	const char* name = pw->pw_name;
++	size_t n = strlen(name);
 +
-+	if (n == 0)
-+	{
-+		name = pw->pw_name;
-+		n = strlen(name);
-+	}
 +	if (n >= len)
 +		n = len - 1;
 +	for (size_t i = 0; i < n; i++)
 +		out[i] = (name[i] == ':' || name[i] == '\n') ? ' ' : name[i];
 +	out[n] = '\0';
++	if (out[0] >= 'a' && out[0] <= 'z')
++		out[0] = out[0] - 'a' + 'A';
 +}
 +
 +// /etc/passwd (master == 0) or /etc/master.passwd (master != 0) for the guest.
