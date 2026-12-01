@@ -10951,7 +10951,7 @@ index db8869c..6fea510 100644
 +    CGContextSetTextPosition(c, savedPosition.x, savedPosition.y);
  }
 diff --git a/CoreGraphics/CGDirectDisplay.m b/CoreGraphics/CGDirectDisplay.m
-index e213b06..ca3f2d8 100644
+index e213b06..0bcf156 100644
 --- a/CoreGraphics/CGDirectDisplay.m
 +++ b/CoreGraphics/CGDirectDisplay.m
 @@ -53,6 +53,35 @@ static NSDisplay *currentDisplay(void) {
@@ -11200,7 +11200,7 @@ index e213b06..ca3f2d8 100644
      return kCGErrorSuccess;
  }
  
-@@ -500,3 +553,54 @@ CFDictionaryRef CGDisplayCurrentMode(CGDirectDisplayID display) {
+@@ -500,3 +553,57 @@ CFDictionaryRef CGDisplayCurrentMode(CGDirectDisplayID display) {
  size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef mode) {
      return 0;
  }
@@ -11211,9 +11211,12 @@ index e213b06..ca3f2d8 100644
 +}
 +
 +bool CGDisplayIsBuiltin(CGDirectDisplayID display) {
-+    /* Single X11 screen; treat it as the built-in display. */
++    /* The presented MacBookPro16,1 runs in clamshell mode: its built-in
++       panel is off and not in the active display list, so every display
++       CoreGraphics reports is an external one, as the root domain's
++       AppleClamshellState and system_profiler also say. */
 +    (void)display;
-+    return true;
++    return false;
 +}
 +
 +double CGDisplayRotation(CGDirectDisplayID display) {

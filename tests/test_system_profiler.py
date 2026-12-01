@@ -345,7 +345,9 @@ class SystemProfilerTests(unittest.TestCase):
                             RCLOL_GPU_NAME='host', RCLOL_GPU_VRAM_MB='host')
         self.assertEqual(item['sppci_model'], 'AMD Graphics')
         self.assertEqual(item['spdisplays_device-id'], '0x67ff')
-        self.assertEqual(item['spdisplays_vendor'], 'AMD (0x1002)')
+        # macOS's AMD vendor value; the text report prints "AMD (0x1002)".
+        self.assertEqual(item['spdisplays_vendor'], 'sppci_vendor_amd')
+        self.assertEqual(item['_name'], 'AMD Graphics')
         self.assertEqual(item['spdisplays_vram'], '4 GB')
         self.assertEqual(item['spdisplays_bus'], 'spdisplays_builtin')
 
@@ -354,7 +356,7 @@ class SystemProfilerTests(unittest.TestCase):
                             RCLOL_GPU_NAME='mac', RCLOL_GPU_VRAM_MB='4096')
         self.assertEqual(item['sppci_model'], 'AMD Radeon Pro 5500M')
         self.assertEqual(item['spdisplays_device-id'], '0x7340')
-        self.assertEqual(item['spdisplays_vendor'], 'AMD (0x1002)')
+        self.assertEqual(item['spdisplays_vendor'], 'sppci_vendor_amd')
         self.assertEqual(item['spdisplays_vram'], '4 GB')
         self.assertEqual(item['spdisplays_bus'], 'spdisplays_pcie')
 
@@ -366,7 +368,7 @@ class SystemProfilerTests(unittest.TestCase):
                             RCLOL_GPU_VRAM_MB='4096')
         self.assertEqual(item['sppci_model'], 'AMD Radeon Pro 5500M')
         self.assertEqual(item['spdisplays_device-id'], '0x7340')
-        self.assertEqual(item['spdisplays_vendor'], 'AMD (0x1002)')
+        self.assertEqual(item['spdisplays_vendor'], 'sppci_vendor_amd')
         self.assertEqual(item['spdisplays_vram'], '4 GB')
         self.assertEqual(item['spdisplays_bus'], 'spdisplays_pcie')
 
@@ -395,7 +397,9 @@ class SystemProfilerTests(unittest.TestCase):
         self.assertNotIn('spdisplays_ndrvs', intel)
         panels = amd['spdisplays_ndrvs']
         self.assertEqual([panel['_name'] for panel in panels], ['Display 3', 'Display 2'])
-        self.assertEqual(panels[0]['spdisplays_pixelresolution'], '2560 x 1440')
+        # The Displays reporter's resolution key; the text report localizes it.
+        self.assertEqual(panels[0]['spdisplays_pixelresolution'], 'spdisplays_qhd')
+        self.assertEqual(panels[0]['spdisplays_resolution'], '2560 x 1440 @ 60.00Hz')
         self.assertEqual(panels[0]['spdisplays_main'], 'spdisplays_yes')
         self.assertNotIn('spdisplays_main', panels[1])
         self.assertEqual(panels[1]['spdisplays_pixelresolution'], '1920 x 1080')
@@ -407,12 +411,16 @@ class SystemProfilerTests(unittest.TestCase):
                      '      Revision ID: 0x0002', '      Revision ID: 0x0040',
                      '      PCIe Lane Width: x16', '      Vendor: Intel', '      Automatic Graphics Switching: Supported',
                      '      gMux Version: 5.0.0', '      Metal Support: Metal 3',
-                     '      Displays:', '        Display 3:', '          Resolution: 2560 x 1440',
+                     '      Displays:', '        Display 3:',
+                     '          Resolution: 2560 x 1440 (QHD/WQHD - Wide Quad High Definition)',
+                     '          Resolution: 1920 x 1080',
                      '          Main Display: Yes', '          Mirror: Off', '          Online: Yes',
                      '          Connection Type: Internal'):
             self.assertIn(line + '\n', text)
         self.assertNotIn('Retina', text)  # NSScreen backingScaleFactor is 1.0 on X11.
-        self.assertNotIn('Automatically Adjust Brightness', text)
+        # Only the external display: X11 has no ambient light sensor reading.
+        self.assertEqual(text.count('Automatically Adjust Brightness: No'), 1)
+        self.assertNotIn('Automatically Adjust Brightness: Yes', text)
         self.assertEqual(text, self.run_profiler('-detailLevel', 'mini', 'SPDisplaysDataType', env=env))
 
     def test_host_display_keeps_one_gpu_and_uses_current_rotated_geometry(self):
@@ -497,10 +505,197 @@ class SystemProfilerTests(unittest.TestCase):
         panels = items[-1]['spdisplays_ndrvs']
         # No EDID (HDMI-2) or no name descriptor (DP-3) keeps the NSScreen-style name.
         self.assertEqual([panel['_name'] for panel in panels], ['PL3466WQ', 'Display 2', 'Display 3'])
-        self.assertEqual(panels[0]['spdisplays_pixelresolution'], '3440 x 1440')
+        self.assertEqual(panels[0]['_spdisplays_pixels'], '3440 x 1440')
         text = self.run_profiler('SPDisplaysDataType', env=env)
-        self.assertIn('        PL3466WQ:\n          Resolution: 3440 x 1440\n', text)
+        self.assertIn('        PL3466WQ:\n          Resolution: 3440 x 1440 (UWQHD - Ultra-Wide Quad HD)\n', text)
         self.assertNotIn('Display 1:', text)
+
+    def test_clamshell_external_displays_carry_the_macos_external_fields(self):
+        # A MacBookPro16,1 with its lid closed: the panel output is off, the
+        # two external monitors hang under the Radeon with the fields macOS
+        # 15.5 prints for an external display, in its order.
+        root = self.drm_root()
+        self.xrandr(root, 'Screen 0: minimum 8 x 8, current 5360 x 1440, maximum 32767 x 32767\n'
+                    'eDP-1 connected (normal left inverted right x axis y axis)\n'
+                    '  3072x1920 (0x50) 300.000MHz +HSync -VSync +preferred\n'
+                    '        h: width  3072 start 3120 end 3152 total 3232 skew    0 clock  92.82KHz\n'
+                    '        v: height 1920 start 1923 end 1929 total 1950           clock  47.60Hz\n'
+                    'DP-2 connected primary 3440x1440+0+0 (0x1c6) normal (normal left inverted right x axis y axis) 800mm x 340mm\n'
+                    + self.edid_lines('PL3466WQ') +
+                    '  3440x1440 (0x1c6) 319.750MHz +HSync -VSync *current +preferred\n'
+                    '        h: width  3440 start 3488 end 3520 total 3600 skew    0 clock  88.82KHz\n'
+                    '        v: height 1440 start 1443 end 1453 total 1481           clock  59.97Hz\n'
+                    '  2560x1440 (0x1c7) 241.500MHz +HSync -VSync\n'
+                    '        h: width  2560 start 2608 end 2640 total 2720 skew    0 clock  88.79KHz\n'
+                    '        v: height 1440 start 1443 end 1448 total 1481           clock  59.95Hz\n'
+                    'HDMI-2 connected 1920x1080+3440+0 (0x1d0) normal (normal left inverted right x axis y axis) 521mm x 293mm\n'
+                    + self.edid_lines('S24F350') +
+                    '  1920x1080 (0x1d0) 148.500MHz +HSync +VSync *current\n'
+                    '        h: width  1920 start 2008 end 2052 total 2200 skew    0 clock  67.50KHz\n'
+                    '        v: height 1080 start 1084 end 1089 total 1125           clock  60.00Hz\n')
+        env = {'RCLOL_SYSTEM_ROOT': str(root), 'RCLOL_PLATFORM_PROFILE': 'compat',
+               'RCLOL_GPU_NAME': 'mac', 'RCLOL_GPU_VRAM_MB': '4096'}
+        intel, amd = plistlib.loads(self.run_profiler('-xml', 'SPDisplaysDataType', env=env).encode())[0]['_items']
+        self.assertNotIn('spdisplays_ndrvs', intel)
+        main, second = amd['spdisplays_ndrvs']
+        self.assertEqual(main, {
+            '_name': 'PL3466WQ', '_spdisplays_displayID': '2', '_spdisplays_pixels': '3440 x 1440',
+            '_spdisplays_resolution': '3440 x 1440 @ 59.97Hz',
+            'spdisplays_pixelresolution': 'spdisplays_uwqhd',
+            'spdisplays_resolution': '3440 x 1440 @ 59.97Hz', 'spdisplays_depth': 'CGSThirtytwoBitColor',
+            'spdisplays_main': 'spdisplays_yes', 'spdisplays_mirror': 'spdisplays_off',
+            'spdisplays_online': 'spdisplays_yes', 'spdisplays_rotation': 'spdisplays_supported',
+            'spdisplays_ambient_brightness': 'spdisplays_no',
+            'spdisplays_connection_type': 'spdisplays_displayport_dongletype_dp',
+        })
+        self.assertNotIn('spdisplays_main', second)
+        # The Mac's ports are all Thunderbolt 3 (DisplayPort), whatever the host connector.
+        self.assertEqual(second['spdisplays_connection_type'], 'spdisplays_displayport_dongletype_dp')
+        self.assertEqual(second['spdisplays_pixelresolution'], 'spdisplays_1080p')
+        self.assertEqual(second['spdisplays_resolution'], '1920 x 1080 @ 60.00Hz')
+        for panel in (main, second):
+            self.assertNotIn('spdisplays_display_type', panel)
+            self.assertFalse([key for key in panel if 'serial' in key])
+        text = self.run_profiler('SPDisplaysDataType', env=env)
+        self.assertIn('        PL3466WQ:\n'
+                      '          Resolution: 3440 x 1440 (UWQHD - Ultra-Wide Quad HD)\n'
+                      '          UI Looks like: 3440 x 1440 @ 59.97Hz\n'
+                      '          Framebuffer Depth: 24-Bit Color (ARGB8888)\n'
+                      '          Main Display: Yes\n'
+                      '          Mirror: Off\n'
+                      '          Online: Yes\n'
+                      '          Rotation: Supported\n'
+                      '          Automatically Adjust Brightness: No\n'
+                      '          Connection Type: Thunderbolt/DisplayPort\n'
+                      '        S24F350:\n'
+                      '          Resolution: 1920 x 1080 (1080p FHD - Full High Definition)\n'
+                      '          UI Looks like: 1920 x 1080 @ 60.00Hz\n', text)
+        for absent in ('Color LCD', 'Internal', 'Built-In Retina', '_spdisplays', 'Serial', '3072'):
+            self.assertNotIn(absent, text)
+        # The host profile keeps the host connector type.
+        env.update(RCLOL_PLATFORM_PROFILE='host', RCLOL_GPU_NAME='host')
+        item = plistlib.loads(self.run_profiler('-xml', 'SPDisplaysDataType', env=env).encode())[0]['_items'][0]
+        self.assertEqual([panel['spdisplays_connection_type'] for panel in item['spdisplays_ndrvs']],
+                         ['spdisplays_displayport_dongletype_dp', 'spdisplays_displayport_dongletype_dvi'])
+        text = self.run_profiler('SPDisplaysDataType', env=env)
+        self.assertIn('          Connection Type: DVI or HDMI\n', text)
+
+    def clamshell_root(self):
+        root = self.drm_root('0x10de', '0x2488', 8 << 30)
+        self.xrandr(root, 'eDP-1 connected (normal left inverted right x axis y axis)\n'
+                    'DP-2 connected primary 3440x1440+0+0 (0x1c6) normal (normal left inverted right x axis y axis) 800mm x 340mm\n'
+                    + self.edid_lines('PL3466WQ') +
+                    '  3440x1440 (0x1c6) 319.750MHz +HSync -VSync *current +preferred\n'
+                    '        h: width  3440 start 3488 end 3520 total 3600 skew    0 clock  88.82KHz\n'
+                    '        v: height 1440 start 1443 end 1453 total 1481           clock  59.97Hz\n'
+                    'HDMI-0 connected 1920x1080+3440+0 (0x1d0) normal (normal left inverted right x axis y axis) 521mm x 293mm\n'
+                    + self.edid_lines('S24F350') +
+                    '  1920x1080 (0x1d0) 148.500MHz +HSync +VSync *current\n'
+                    '        h: width  1920 start 2008 end 2052 total 2200 skew    0 clock  67.50KHz\n'
+                    '        v: height 1080 start 1084 end 1089 total 1125           clock  60.00Hz\n')
+        return root
+
+    def test_macbook_pro_16_1_report_is_the_macos_text_byte_for_byte(self):
+        # The whole Graphics/Displays report of a MacBookPro16,1 with its lid
+        # closed and two external monitors, in macOS 15.5's field order and
+        # space indentation (SPDisplaysReporter's SPProperties _order).
+        env = {'RCLOL_SYSTEM_ROOT': str(self.clamshell_root()), 'RCLOL_PLATFORM_PROFILE': 'compat',
+               'RCLOL_GPU_NAME': 'mac', 'RCLOL_GPU_VRAM_MB': '4096'}
+        self.assertEqual(self.run_profiler('SPDisplaysDataType', env=env),
+                         'Graphics/Displays:\n\n'
+                         '    Intel UHD Graphics 630:\n\n'
+                         '      Chipset Model: Intel UHD Graphics 630\n'
+                         '      Type: GPU\n'
+                         '      Bus: Built-In\n'
+                         '      VRAM (Dynamic, Max): 1536 MB\n'
+                         '      Vendor: Intel\n'
+                         '      Device ID: 0x3e9b\n'
+                         '      Revision ID: 0x0002\n'
+                         '      Automatic Graphics Switching: Supported\n'
+                         '      gMux Version: 5.0.0\n'
+                         '      Metal Support: Metal 3\n\n'
+                         '    AMD Radeon Pro 5500M:\n\n'
+                         '      Chipset Model: AMD Radeon Pro 5500M\n'
+                         '      Type: GPU\n'
+                         '      Bus: PCIe\n'
+                         '      PCIe Lane Width: x16\n'
+                         '      VRAM (Total): 4 GB\n'
+                         '      Vendor: AMD (0x1002)\n'
+                         '      Device ID: 0x7340\n'
+                         '      Revision ID: 0x0040\n'
+                         '      ROM Revision: 113-D3220E-190\n'
+                         '      Automatic Graphics Switching: Supported\n'
+                         '      gMux Version: 5.0.0\n'
+                         '      Metal Support: Metal 3\n'
+                         '      Displays:\n'
+                         '        PL3466WQ:\n'
+                         '          Resolution: 3440 x 1440 (UWQHD - Ultra-Wide Quad HD)\n'
+                         '          UI Looks like: 3440 x 1440 @ 59.97Hz\n'
+                         '          Framebuffer Depth: 24-Bit Color (ARGB8888)\n'
+                         '          Main Display: Yes\n'
+                         '          Mirror: Off\n'
+                         '          Online: Yes\n'
+                         '          Rotation: Supported\n'
+                         '          Automatically Adjust Brightness: No\n'
+                         '          Connection Type: Thunderbolt/DisplayPort\n'
+                         '        S24F350:\n'
+                         '          Resolution: 1920 x 1080 (1080p FHD - Full High Definition)\n'
+                         '          UI Looks like: 1920 x 1080 @ 60.00Hz\n'
+                         '          Framebuffer Depth: 24-Bit Color (ARGB8888)\n'
+                         '          Mirror: Off\n'
+                         '          Online: Yes\n'
+                         '          Rotation: Supported\n'
+                         '          Automatically Adjust Brightness: No\n'
+                         '          Connection Type: Thunderbolt/DisplayPort\n\n')
+        report = json.loads(self.run_profiler('-json', 'SPDisplaysDataType', env=env))
+        intel, amd = report['SPDisplaysDataType']
+        # Items are named after the Localizable keys, as the M1's "kHW_AppleM1Item".
+        self.assertEqual((intel['_name'], amd['_name']), ('kHW_IntelUHDGraphics630Item', 'kHW_AMDRadeonPro5500MItem'))
+        self.assertEqual((intel['spdisplays_vendor'], amd['spdisplays_vendor']), ('Intel', 'sppci_vendor_amd'))
+        self.assertEqual(amd['spdisplays_rom-revision'], '113-D3220E-190')
+        self.assertNotIn('spdisplays_rom-revision', intel)
+        self.assertEqual([panel['_name'] for panel in amd['spdisplays_ndrvs']], ['PL3466WQ', 'S24F350'])
+
+    def test_profile_alone_takes_the_installed_gpu_presentation(self):
+        # A guest shell with only RCLOL_PLATFORM_PROFILE=compat printed the host
+        # NVIDIA card while Metal and iokitd present the Mac's pair.
+        prop = Path(self.folder.name) / 'darling-system.prop'
+        prop.write_text('profile=compat\ncompat.gpu.name=mac\ncompat.gpu.vram=4096\nhost.gpu.name=host\n')
+        root = self.clamshell_root()
+        env = {'RCLOL_SYSTEM_ROOT': str(root), 'RCLOL_SYSTEM_PROP': str(prop), 'RCLOL_PLATFORM_PROFILE': 'compat'}
+        items = plistlib.loads(self.run_profiler('-xml', 'SPDisplaysDataType', env=env).encode())[0]['_items']
+        self.assertEqual([item['sppci_model'] for item in items], ['Intel UHD Graphics 630', 'AMD Radeon Pro 5500M'])
+        env['RCLOL_PLATFORM_PROFILE'] = 'host'
+        items = plistlib.loads(self.run_profiler('-xml', 'SPDisplaysDataType', env=env).encode())[0]['_items']
+        self.assertEqual([item['spdisplays_device-id'] for item in items], ['0x2488'])
+        # The launcher's Metal name for a custom compat.gpu.name.
+        env = {'RCLOL_SYSTEM_ROOT': str(root), 'RCLOL_SYSTEM_PROP': str(Path(self.folder.name) / 'none.prop'),
+               'RCLOL_PLATFORM_PROFILE': 'compat', 'DARLING_METAL_GPU_NAME': 'Custom GPU'}
+        items = plistlib.loads(self.run_profiler('-xml', 'SPDisplaysDataType', env=env).encode())[0]['_items']
+        self.assertEqual(items[0]['sppci_model'], 'Custom GPU')
+
+    def test_nvidia_proc_model_has_no_tabs_or_empty_vendor(self):
+        # The guest's BSD sed reads "[ \t]" as space, backslash or t, which kept
+        # the driver's tabs in the chipset name and left "Vendor: \t\t (0x10de)".
+        import re
+        for number, line in enumerate(SCRIPT.read_text().splitlines(), 1):
+            for expression in re.findall(r"sed (?:-[a-z] )*'([^']*)'", line):
+                self.assertNotIn('\\t', expression, 'line %d: BSD sed has no \\t: %s' % (number, line.strip()))
+        root = Path(self.folder.name) / 'nvidia-tabs'
+        device_dir = root / 'sys/class/drm/card1/device'
+        device_dir.mkdir(parents=True)
+        (device_dir / 'vendor').write_text('0x10de\n')
+        (device_dir / 'device').write_text('0x2488\n')
+        (device_dir / 'uevent').write_text('PCI_SLOT_NAME=0000:01:00.0\n')
+        info = root / 'proc/driver/nvidia/gpus/0000:01:00.0'
+        info.mkdir(parents=True)
+        (info / 'information').write_text('Model: \t\t NVIDIA GeForce RTX 3070 \nIRQ:   \t\t 217\nBus Type: \t PCIe\n')
+        text = self.run_profiler('SPDisplaysDataType', env={'RCLOL_SYSTEM_ROOT': str(root),
+                                 'RCLOL_PLATFORM_PROFILE': 'host', 'RCLOL_GPU_NAME': 'host'})
+        self.assertIn('    NVIDIA GeForce RTX 3070:\n\n      Chipset Model: NVIDIA GeForce RTX 3070\n'
+                      '      Type: GPU\n      Bus: PCIe\n', text)
+        self.assertIn('      Vendor: NVIDIA (0x10de)\n', text)
+        self.assertNotIn('\t', text)
 
     def test_xrandr_retries_the_backend_display_zero_fallback(self):
         root = self.drm_root()
@@ -529,10 +724,13 @@ class SystemProfilerTests(unittest.TestCase):
                 self.assertEqual(items[1]['sppci_bus'], 'spdisplays_pcie')
 
     def test_host_name_keeps_nvidia_identity(self):
-        item = self.display(self.drm_root('0x10de', '0x1b80', 6 << 30),
-                            RCLOL_PLATFORM_PROFILE='compat', RCLOL_GPU_NAME='host')
+        self.root_nv = self.drm_root('0x10de', '0x1b80', 6 << 30)
+        item = self.display(self.root_nv, RCLOL_PLATFORM_PROFILE='compat', RCLOL_GPU_NAME='host')
         self.assertEqual(item['spdisplays_device-id'], '0x1b80')
-        self.assertEqual(item['spdisplays_vendor'], 'NVIDIA (0x10de)')
+        self.assertEqual(item['spdisplays_vendor'], 'sppci_vendor_Nvidia')
+        text = self.run_profiler('SPDisplaysDataType', env={'RCLOL_SYSTEM_ROOT': str(self.root_nv),
+                                 'RCLOL_PLATFORM_PROFILE': 'compat', 'RCLOL_GPU_NAME': 'host'})
+        self.assertIn('      Vendor: NVIDIA (0x10de)\n', text)
 
     def test_standalone_run_reads_the_installed_profile(self):
         prop = Path(self.folder.name) / 'darling-system.prop'

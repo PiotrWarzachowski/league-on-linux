@@ -331,3 +331,16 @@ class ScreenParametersNotification(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(runtime.shutil.which('patch'), 'patch required')
+class ClamshellDisplays(unittest.TestCase):
+    """The presented MacBookPro16,1 runs lid closed: no CoreGraphics display is built in."""
+
+    def test_no_display_is_builtin(self):
+        source = runtime.CompatibilityChecks().patched('cocotron', 'CoreGraphics/CGDirectDisplay.m')
+        body = runtime.function(source, 'CGDisplayIsBuiltin')
+        # Agrees with the root domain's AppleClamshellState = Yes and with
+        # system_profiler, which lists every display as an external one.
+        self.assertIn('return false;', body)
+        self.assertNotIn('return true;', body)

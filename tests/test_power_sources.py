@@ -225,6 +225,12 @@ class PowerSourceChecks(unittest.TestCase):
         defaults = properties[properties.index('@"IOPlatformFeatureDefaults"'):]
         self.assertIn('@"TCPKeepAliveDuringSleep": @YES', defaults[:defaults.index('},')])
         self.assertIn('@"Hibernate File": @"/var/vm/sleepimage"', properties)
+        # A MacBook's root domain always carries the clamshell booleans; the
+        # presented one runs lid closed on external displays and stays awake.
+        self.assertIn('@"AppleClamshellState": @YES', properties)
+        self.assertIn('@"AppleClamshellCausesSleep": @NO', properties)
+        # Clients may register for the clamshell interest messages.
+        self.assertIn('kIOGeneralInterest', compat.function(source, 'IOPMrootDomain::acceptsInterest'))
         # The X11/X.h macro names stay out of anything main.mm includes.
         for header in ('src/PowerSources.h', 'src/IOPMrootDomain.h'):
             code = re.sub(r'//[^\n]*', '', self.patched(header))

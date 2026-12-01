@@ -44,6 +44,15 @@ pci_name() { # vendor device (hex without 0x) -> "Vendor Model"
  esac
 }
 
+# A field of the NVIDIA driver's /proc information file ("Model: \t\t NVIDIA
+# GeForce ..."). macOS's BSD sed reads "\t" in a bracket as a backslash and a t,
+# so strip the tabs and spaces in awk, which understands \t everywhere.
+nvidia_field() { # label file
+ awk -v want="$1" 'index($0, want ":") == 1 {
+  value = substr($0, length(want) + 2); gsub(/^[ \t]+|[ \t]+$/, "", value); print value; exit
+ }' "$2" 2>/dev/null
+}
+
 valid_vram() { # positive decimal MB, bounded so the shell test cannot overflow
  case "$1" in ''|*[!0-9]*) return 1;; esac
  [ "${#1}" -le 7 ] && [ "$1" -gt 0 ] && [ "$1" -le 1048576 ]
@@ -85,18 +94,28 @@ displays() { # vendor|device|vram MB or empty|name|bus|mac identity|display owne
  # vendors (AMD, NVIDIA) as its Radeon Pro 5500M, like iokitd and Metal do: no
  # Mac that runs macOS 15 has an NVIDIA GPU.
  # Run outside the launcher, nothing is handed over: read the installed profile.
+ # A shell that sets only RCLOL_PLATFORM_PROFILE (a guest Terminal, a probe)
+ # still takes that profile's gpu.* values from the installed file, as the
+ # launcher does, so the report agrees with Metal and iokitd. The launcher's
+ # own Metal variables come next, then the host card.
  prop=${RCLOL_SYSTEM_PROP:-/private/etc/darling-system.prop}
- if [ -z "${RCLOL_PLATFORM_PROFILE:-}" ] && [ -r "$prop" ]; then
-  RCLOL_PLATFORM_PROFILE=$(sed -n 's/^profile=//p' "$prop" | tail -n 1)
-  case "$RCLOL_PLATFORM_PROFILE" in host|compat) ;; *) RCLOL_PLATFORM_PROFILE=compat;; esac
-  [ -n "${RCLOL_GPU_NAME:-}" ] || RCLOL_GPU_NAME=$(sed -n "s/^$RCLOL_PLATFORM_PROFILE\.gpu\.name=//p" "$prop" | tail -n 1)
-  [ -n "${RCLOL_GPU_VRAM_MB:-}" ] || RCLOL_GPU_VRAM_MB=$(sed -n "s/^$RCLOL_PLATFORM_PROFILE\.gpu\.vram=//p" "$prop" | tail -n 1)
+ if [ -r "$prop" ]; then
+  if [ -z "${RCLOL_PLATFORM_PROFILE:-}" ]; then
+   RCLOL_PLATFORM_PROFILE=$(sed -n 's/^profile=//p' "$prop" | tail -n 1)
+   case "$RCLOL_PLATFORM_PROFILE" in host|compat) ;; *) RCLOL_PLATFORM_PROFILE=compat;; esac
+  fi
+  case "$RCLOL_PLATFORM_PROFILE" in
+   host|compat)
+    [ -n "${RCLOL_GPU_NAME:-}" ] || RCLOL_GPU_NAME=$(sed -n "s/^$RCLOL_PLATFORM_PROFILE\.gpu\.name=//p" "$prop" | tail -n 1)
+    [ -n "${RCLOL_GPU_VRAM_MB:-}" ] || RCLOL_GPU_VRAM_MB=$(sed -n "s/^$RCLOL_PLATFORM_PROFILE\.gpu\.vram=//p" "$prop" | tail -n 1);;
+  esac
  fi
  profile=${RCLOL_PLATFORM_PROFILE:-compat}
  gpu_mode=${RCLOL_GPU_NAME:-}
  if [ -z "$gpu_mode" ]; then
   case "${DARLING_METAL_MAC_GPU_NAME:-}" in '') ;; 0) ;; *) gpu_mode=mac;; esac
  fi
+ [ -n "$gpu_mode" ] || gpu_mode=${DARLING_METAL_GPU_NAME:-}
  [ -n "$gpu_mode" ] || gpu_mode=host
  mac_gpu_profile=0
  [ "$gpu_mode" = mac ] && mac_gpu_profile=1
@@ -147,8 +166,8 @@ displays() { # vendor|device|vram MB or empty|name|bus|mac identity|display owne
   if [ "$vendor" = 10de ] && [ -r "$card/device/uevent" ]; then
    slot=$(sed -n 's/^PCI_SLOT_NAME=//p' "$card/device/uevent" | head -n 1)
    if [ -n "$slot" ] && [ -r "$host/proc/driver/nvidia/gpus/$slot/information" ]; then
-    name=$(sed -n 's/^Model:[ \t]*//p' "$host/proc/driver/nvidia/gpus/$slot/information" | head -n 1)
-    nv_bus=$(sed -n 's/^Bus Type:[ \t]*//p' "$host/proc/driver/nvidia/gpus/$slot/information" | head -n 1)
+    name=$(nvidia_field Model "$host/proc/driver/nvidia/gpus/$slot/information")
+    nv_bus=$(nvidia_field 'Bus Type' "$host/proc/driver/nvidia/gpus/$slot/information")
     [ "$nv_bus" = PCIe ] && bus=pcie
    fi
   fi
@@ -189,18 +208,27 @@ gpu_fields() { # label|XML key|value; the enclosing loop supplies the GPU row
  elif [ -n "$vram" ]; then
   echo "VRAM (Total)|spdisplays_vram|$(vram_text "$vram")"
  fi
- echo "Vendor|spdisplays_vendor|${name%% *} (0x$vendor)"
+ case "$vendor" in
+  # The values macOS writes for these vendors; the text report localizes them
+  # as "AMD (0x1002)", "NVIDIA (0x10de)" and "Intel".
+  1002) echo 'Vendor|spdisplays_vendor|sppci_vendor_amd';;
+  10de) echo 'Vendor|spdisplays_vendor|sppci_vendor_Nvidia';;
+  8086) echo 'Vendor|spdisplays_vendor|Intel';;
+  *) echo "Vendor|spdisplays_vendor|${name%% *} (0x$vendor)";;
+ esac
  echo "Device ID|spdisplays_device-id|0x$device"
  if [ "$mac_identity" = 1 ]; then
   [ "$vendor" = 8086 ] && revision=0002 || revision=0040
   echo "Revision ID|spdisplays_revision-id|0x$revision"
+  # The Radeon Pro 5500M's VBIOS part number; the integrated GPU has no ROM.
+  [ "$vendor" != 1002 ] || echo 'ROM Revision|spdisplays_rom-revision|113-D3220E-190'
   echo 'Automatic Graphics Switching|spdisplays_automatic_graphics_switching|spdisplays_supported'
   echo 'gMux Version|spdisplays_gmux-version|5.0.0'
  fi
  echo 'Metal Support|spdisplays_mtlgpufamilysupport|spdisplays_metal3'
 }
 
-screens() { # display ID|connector|width|height|main|mirror|internal|name
+screens() { # display ID|connector|width|height|main|mirror|internal|name|refresh Hz
  # X11Display.m builds NSScreen from active XRandR CRTC geometry, primary first;
  # CGDisplayPixelsWide/High use that frame and backingScaleFactor is 1.0. Query
  # the same server, not the MacBook's nominal 3072x1920 Retina panel or sysfs
@@ -213,6 +241,9 @@ screens() { # display ID|connector|width|height|main|mirror|internal|name
  # macOS names a display after the EDID monitor name descriptor (0xFC), e.g.
  # "PL3466WQ"; --verbose carries each output's EDID, also for connectors whose
  # X name differs from the DRM one. Without a name, keep "Display N".
+ # The refresh rate is the current mode's, like X11Display's display modes:
+ # the "v: ... clock" line of the *current mode with --verbose, or the starred
+ # rate of the short listing. An unknown rate stays empty.
  randr="$host/usr/bin/xrandr"
  [ -x "$randr" ] || randr="$host/run/current-system/sw/bin/xrandr"
  [ -x "$randr" ] || return 0
@@ -239,6 +270,13 @@ screens() { # display ID|connector|width|height|main|mirror|internal|name
   inedid && NF == 1 && $1 ~ /^[0-9a-fA-F]+$/ { edid[id] = edid[id] tolower($1); next }
   { inedid = 0 }
   $1 == "EDID:" { inedid = 1; next }
+  id && $1 ~ /^[0-9]+x[0-9]+/ && /[*]current/ { vclock = 1; next }
+  vclock && $1 == "v:" { rate = $NF; sub(/Hz$/, "", rate); if (rate ~ /^[0-9.]+$/) hz[id] = rate; vclock = 0; next }
+  $1 == "h:" { next }
+  { vclock = 0 }
+  id && $1 ~ /^[0-9]+x[0-9]+$/ && !(id in hz) {
+   for (i = 2; i <= NF; i++) if ($i ~ /^[0-9.]+[*]/) { rate = $i; sub(/[*].*$/, "", rate); hz[id] = rate }
+  }
   $2 == "connected" || $2 == "disconnected" {
    id++
    for (i = 3; i <= NF; i++) {
@@ -259,14 +297,15 @@ screens() { # display ID|connector|width|height|main|mirror|internal|name
     internal = (ports[i] ~ /^(eDP|LVDS|DSI)(-|[0-9]|$)/) ? "internal" : ""
     name = edid_name(edid[ids[i]])
     if (name == "") name = "Display " ids[i]
-    printf "%d|%s|%d|%d|%s|%s|%s|%s\n", ids[i], ports[i], widths[i], heights[i], (i == primary) ? "yes" : "no", mirror, internal, name
+    rate = (ids[i] in hz) ? sprintf("%.2f", hz[ids[i]]) : ""
+    printf "%d|%s|%d|%d|%s|%s|%s|%s|%s\n", ids[i], ports[i], widths[i], heights[i], (i == primary) ? "yes" : "no", mirror, internal, name, rate
    }
   }'
 }
 
 screens_for_gpu() {
  [ "$owner" != none ] || return 0
- printf '%s\n' "$screen_rows" | while IFS='|' read -r sid connector width height main mirror internal sname; do
+ printf '%s\n' "$screen_rows" | while IFS='|' read -r sid connector width height main mirror internal sname hz; do
   [ -n "$sid" ] || continue
   if [ "$owner" != all ]; then
    # Attribute connectors to their DRM card when the names agree. Xwayland and
@@ -281,17 +320,92 @@ screens_for_gpu() {
     *) [ "$screen_card" = "$owner" ] || continue;;
    esac
   fi
-  echo "$sid|$connector|$width|$height|$main|$mirror|$internal|$sname"
+  echo "$sid|$connector|$width|$height|$main|$mirror|$internal|$sname|$hz"
  done
 }
 
+# macOS 15.5 stores a named external resolution as a key that the Displays
+# reporter's Localizable table turns into the Resolution line; other sizes
+# stay "W x H". The keys and English strings are SPDisplaysReporter's.
+resolution_key() { # width height
+ case "$1x$2" in
+  640x480) echo spdisplays_vga;; 1280x720) echo spdisplays_720p;; 1366x768) echo spdisplays_wxga;;
+  1440x900) echo spdisplays_wxgaplus;; 1600x1200) echo spdisplays_uxga;;
+  1920x1080) echo spdisplays_1080p;; 1920x1200) echo spdisplays_wuxga;;
+  2560x1080) echo spdisplays_uwuxga;; 2560x1440) echo spdisplays_qhd;; 3200x1800) echo spdisplays_qhdplus;;
+  3440x1440) echo spdisplays_uwqhd;; 3840x1600) echo spdisplays_uw4k;; 3840x2160) echo spdisplays_2160p;;
+  3840x2400) echo spdisplays_wquxga;; 4096x2160) echo spdisplays_cinema4k;;
+  5120x2880) echo spdisplays_5k-uhgplus;; 7680x4320) echo spdisplays_8k-uhd;;
+  *) echo "$1 x $2";;
+ esac
+}
+
+resolution_text() { # key -> the English text macOS prints
+ case "$1" in
+  spdisplays_vga) echo '640 x 480 (VGA/SD Video Graphics Array/Standard Definition)';;
+  spdisplays_720p) echo '1280 x 720 @ 60Hz (720p HD - High Definition)';;
+  spdisplays_wxga) echo '1366 x 768 (WSGA - Wide eXtended Graphics Array)';;
+  spdisplays_wxgaplus) echo '1440 x 900 (Widescreen eXtended Graphics Array Plus)';;
+  spdisplays_uxga) echo '1600 x 1200 (UXGA - Ultra eXtended Graphics Array)';;
+  spdisplays_1080p) echo '1920 x 1080 (1080p FHD - Full High Definition)';;
+  spdisplays_wuxga) echo '1920 x 1200 (WUXGA - Widescreen Ultra eXtended Graphics Array)';;
+  spdisplays_uwuxga) echo '2560 x 1080 (UW-UXGA - Ultra Wide - Ultra Extended Graphics Array)';;
+  spdisplays_qhd) echo '2560 x 1440 (QHD/WQHD - Wide Quad High Definition)';;
+  spdisplays_qhdplus) echo '3200 x 1800 (QHD+ - Wide Quad Extended Graphics Array Plus)';;
+  spdisplays_uwqhd) echo '3440 x 1440 (UWQHD - Ultra-Wide Quad HD)';;
+  spdisplays_uw4k) echo '3840 x 1600 (Ultra-wide 4K)';;
+  spdisplays_2160p) echo '3840 x 2160 (2160p/4K UHD 1 - Ultra High Definition)';;
+  spdisplays_wquxga) echo '3840 x 2400 (WQUXGA - Wide Quad Ultra eXtended Graphics Array)';;
+  spdisplays_cinema4k) echo '4096 x 2160 (DCI/Cinema 4K)';;
+  spdisplays_5k-uhgplus) echo '5120 x 2880 (5K/UHD+ - Ultra High Definition Plus)';;
+  spdisplays_8k-uhd) echo '7680 x 4320 (4320p/8K UHD 2 - 8K Ultra High Definition)';;
+  *) echo "$1";;
+ esac
+}
+
+connection_type() { # the GPU row's identity and the display's XRandR connector
+ # Every MacBookPro16,1 port is Thunderbolt 3, which carries DisplayPort to
+ # the Radeon's framebuffers; an HDMI or DVI monitor still connects through a
+ # DisplayPort adapter. Host identities keep the host connector's kind, in
+ # the Displays reporter's dongle-type vocabulary.
+ if [ "$mac_identity" = 1 ]; then echo spdisplays_displayport_dongletype_dp; return; fi
+ case "$connector" in
+  DP*|DisplayPort*) echo spdisplays_displayport_dongletype_dp;;
+  HDMI*|DVI*) echo spdisplays_displayport_dongletype_dvi;;
+  VGA*) echo spdisplays_displayport_dongletype_vga;;
+ esac
+}
+
+# A display row in macOS 15.5's order. Labels starting with "_" are XML-only,
+# like the _spdisplays_* keys system_profiler hides from its text report.
+# X11 screens are 24-bit TrueColor at backingScaleFactor 1.0, so the UI looks
+# like the pixel size. An external display (every display of a MacBook in
+# clamshell mode) can rotate and has no ambient light sensor; serial numbers
+# are left out.
 screen_fields() {
- [ "$internal" != internal ] || echo 'Display Type|spdisplays_display_type|spdisplays_LCD'
- echo "Resolution|spdisplays_pixelresolution|$width x $height"
+ if [ "$internal" = internal ]; then
+  echo 'Display Type|spdisplays_display_type|spdisplays_LCD'
+  echo "Resolution|spdisplays_pixelresolution|$width x $height"
+ else
+  echo "_pixels|_spdisplays_pixels|$width x $height"
+  echo "Resolution|spdisplays_pixelresolution|$(resolution_key "$width" "$height")"
+  if [ -n "$hz" ]; then
+   echo "_resolution|_spdisplays_resolution|$width x $height @ ${hz}Hz"
+   echo "UI Looks like|spdisplays_resolution|$width x $height @ ${hz}Hz"
+  fi
+ fi
+ echo 'Framebuffer Depth|spdisplays_depth|CGSThirtytwoBitColor'
  [ "$main" != yes ] || echo 'Main Display|spdisplays_main|spdisplays_yes'
  echo "Mirror|spdisplays_mirror|spdisplays_$mirror"
  echo 'Online|spdisplays_online|spdisplays_yes'
- [ "$internal" != internal ] || echo 'Connection Type|spdisplays_connection_type|spdisplays_internal'
+ if [ "$internal" = internal ]; then
+  echo 'Connection Type|spdisplays_connection_type|spdisplays_internal'
+ else
+  echo 'Rotation|spdisplays_rotation|spdisplays_supported'
+  echo 'Automatically Adjust Brightness|spdisplays_ambient_brightness|spdisplays_no'
+  type=$(connection_type)
+  [ -z "$type" ] || echo "Connection Type|spdisplays_connection_type|$type"
+ fi
 }
 
 fields_xml() {
@@ -302,14 +416,19 @@ fields_xml() {
 
 fields_text() {
  while IFS='|' read -r label key value; do
+  case "$label" in _*) continue;; esac
   case "$value" in
    spdisplays_gpu) value=GPU;; spdisplays_pcie) value=PCIe;; spdisplays_builtin) value=Built-In;;
    spdisplays_supported) value=Supported;; spdisplays_metal3) value='Metal 3';;
    spdisplays_LCD) value=LCD;; spdisplays_yes) value=Yes;; spdisplays_off) value=Off;;
    spdisplays_on) value=On;; spdisplays_internal) value=Internal;;
+   spdisplays_no) value=No;; CGSThirtytwoBitColor) value='24-Bit Color (ARGB8888)';;
+   spdisplays_displayport_dongletype_dp) value=Thunderbolt/DisplayPort;;
+   spdisplays_displayport_dongletype_dvi) value='DVI or HDMI';;
+   spdisplays_displayport_dongletype_vga) value='Analog VGA or Analog Over DVI-I';;
+   sppci_vendor_amd) value='AMD (0x1002)';; sppci_vendor_Nvidia) value='NVIDIA (0x10de)';;
+   spdisplays_*) [ "$key" != spdisplays_pixelresolution ] || value=$(resolution_text "$value");;
   esac
-  # macOS localizes the known integrated vendor as Intel without a PCI suffix.
-  if [ "$key" = spdisplays_vendor ] && [ "$value" = 'Intel (0x8086)' ] && [ "$mac_identity" = 1 ]; then value=Intel; fi
   printf '%s%s: %s\n' "$1" "$label" "$value"
  done
 }
@@ -320,13 +439,22 @@ display_report() { # text|xml
   panels=$(screens_for_gpu)
   if [ "$1" = xml ]; then
    echo '   <dict>'
-   printf '    <key>_name</key><string>%s</string>\n' "$(printf '%s' "$name" | escape)"
+   # macOS names a known GPU's item after its Localizable key, as the M1's
+   # "kHW_AppleM1Item"; the text report prints the localized chipset name.
+   item=$name
+   if [ "$mac_identity" = 1 ]; then
+    case "$name" in
+     'Intel UHD Graphics 630') item=kHW_IntelUHDGraphics630Item;;
+     'AMD Radeon Pro 5500M') item=kHW_AMDRadeonPro5500MItem;;
+    esac
+   fi
+   printf '    <key>_name</key><string>%s</string>\n' "$(printf '%s' "$item" | escape)"
    # Keep the old shim alias for existing consumers, alongside macOS sppci_bus.
    echo "    <key>spdisplays_bus</key><string>spdisplays_$bus</string>"
    gpu_fields | fields_xml
    if [ -n "$panels" ]; then
     echo '    <key>spdisplays_ndrvs</key><array>'
-    printf '%s\n' "$panels" | while IFS='|' read -r sid connector width height main mirror internal sname; do
+    printf '%s\n' "$panels" | while IFS='|' read -r sid connector width height main mirror internal sname hz; do
      echo '     <dict>'
      printf '      <key>_name</key><string>%s</string>\n' "$(printf '%s' "$sname" | escape)"
      echo "      <key>_spdisplays_displayID</key><string>$sid</string>"
@@ -341,7 +469,7 @@ display_report() { # text|xml
    gpu_fields | fields_text '      '
    if [ -n "$panels" ]; then
     echo '      Displays:'
-    printf '%s\n' "$panels" | while IFS='|' read -r sid connector width height main mirror internal sname; do
+    printf '%s\n' "$panels" | while IFS='|' read -r sid connector width height main mirror internal sname hz; do
      printf '        %s:\n' "$sname"
      screen_fields | fields_text '          '
     done

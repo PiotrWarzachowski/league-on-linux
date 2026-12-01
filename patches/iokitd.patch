@@ -1883,10 +1883,10 @@ index 0000000..9f9fc95
 +#endif
 diff --git a/src/IOPMrootDomain.mm b/src/IOPMrootDomain.mm
 new file mode 100644
-index 0000000..a8e082b
+index 0000000..8e6eb7a
 --- /dev/null
 +++ b/src/IOPMrootDomain.mm
-@@ -0,0 +1,399 @@
+@@ -0,0 +1,406 @@
 +/*
 + This file is part of Darling.
 +
@@ -1995,6 +1995,12 @@ index 0000000..a8e082b
 +		@"IOUserClientClass": @"RootDomainUserClient",
 +		@"IOSleepSupported": @YES,
 +		@"SleepDisabled": @NO,
++		// The presented MacBookPro16,1 runs with its lid closed and external
++		// displays attached (clamshell mode), so closing the lid does not
++		// sleep it; every display NSScreen and CoreGraphics report is
++		// external. A laptop root domain always has both booleans.
++		@"AppleClamshellState": @YES,
++		@"AppleClamshellCausesSleep": @NO,
 +		@"Supported Features": supportedFeatures(),
 +		// The platform plugin's energy defaults for a MacBookPro16,1, merged
 +		// by IOKitUser over its own built-in defaults (sleep 10, hibernatemode
@@ -2048,7 +2054,8 @@ index 0000000..a8e082b
 +bool IOPMrootDomain::acceptsInterest(const char* type)
 +{
 +	// General interest messages (clamshell, thermal...) are never sent here,
-+	// but registering for them is valid.
++	// but registering for them is valid: the clamshell state above never
++	// changes, so there is no kIOPMMessageClamshellStateChange to deliver.
 +	return std::strcmp(type, kIOAppPowerStateInterest) == 0
 +		|| std::strcmp(type, kIOGeneralInterest) == 0;
 +}
