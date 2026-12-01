@@ -40,6 +40,12 @@ SESSION_NAMES = {
     'TERMINFO_DIRS', 'USERNAME', 'PWD', 'NoDefaultCurrentDirectoryInExePath',
     # Host-side path of the guest home, read only by the host install tools.
     'RIOT_GUEST_HOME',
+    # Host TLS trust and key-log paths (a Nix host sets SSL_CERT_FILE, for example). A launchd
+    # app has none of them; the guest's OpenSSL, curl and Chromium code must use the macOS
+    # trust store, and a host path either does not exist in the guest or names a Linux bundle.
+    # Proxy variables are kept: Darling has no system proxy settings to replace them.
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'SSLKEYLOGFILE', 'NIX_SSL_CERT_FILE', 'CURL_CA_BUNDLE',
+    'REQUESTS_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS',
 }
 # What launchd gives every GUI application on macOS 15.5 (measured: COMMAND_MODE=unix2003,
 # XPC_FLAGS=0x0, XPC_SERVICE_NAME=0, __CF_USER_TEXT_ENCODING=0x<uid>:0x0:0x0).

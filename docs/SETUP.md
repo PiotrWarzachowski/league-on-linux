@@ -284,6 +284,9 @@ desktop-session variables are removed: `WAYLAND_DISPLAY`, `XDG_SESSION_*`, `XDG_
 GNOME/KDE/GDM, systemd, SSH agent, terminal, toolkit (`QT_*`, `GTK_*`, `GDK_*`),
 Flatpak/Snap/AppImage, container markers (`container`, `CONTAINER_ID`, `DISTROBOX_*`,
 `HOSTNAME`), per-category `LC_*` values, host developer tools and exported shell functions.
+Host TLS trust and key-log paths (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFILE`,
+`NIX_SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`) are removed
+too, so the guest uses the macOS trust store; proxy variables (`http_proxy` and the like) stay.
 `SHELL` becomes `/bin/zsh`, `PATH` becomes `/usr/bin:/bin:/usr/sbin:/sbin`, and launchd's
 `COMMAND_MODE=unix2003`, `XPC_FLAGS=0x0`, `XPC_SERVICE_NAME=0` and
 `__CF_USER_TEXT_ENCODING=0x<uid>:0x0:0x0` are added, with

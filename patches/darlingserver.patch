@@ -3451,10 +3451,33 @@ index cc10f1d..add0633 100644
  	int code = 0;
  	std::vector<uint32_t> oldGroups;
 diff --git a/src/darlingserver.cpp b/src/darlingserver.cpp
-index f79f057..74252c8 100644
+index f79f057..314ce81 100644
 --- a/src/darlingserver.cpp
 +++ b/src/darlingserver.cpp
-@@ -497,6 +497,113 @@ static void handle_sigusr1(int signum) {
+@@ -133,6 +133,8 @@ void setupUserHome(const char* prefix, uid_t originalUID)
+ 	// mkdir /Users/Shared
+ 	strcat(buf, "/Shared");
+ 	mkdir(buf, 0777);
++	// darling-lol: drwxrwxrwt as on macOS (mkdir's mode goes through the umask)
++	chmod(buf, 01777);
+ 
+ 	const char* home = getenv("HOME");
+ 
+@@ -159,7 +161,12 @@ void setupUserHome(const char* prefix, uid_t originalUID)
+ 	snprintf(buf, sizeof(buf), "%s/Users/%s", prefix, login);
+ 
+ 	// mkdir /Users/$LOGIN
+-	mkdir(buf, 0755);
++	// darling-lol: drwxr-x--- as macOS creates a home folder; an existing home
++	// with Darling's old 0755 is tightened, any other mode the user chose is kept.
++	struct stat homeStat;
++	if (mkdir(buf, 0750) != 0 && stat(buf, &homeStat) == 0 && S_ISDIR(homeStat.st_mode)
++		&& (homeStat.st_mode & 07777) == 0755)
++		chmod(buf, 0750);
+ 
+ 	snprintf(buf2, sizeof(buf2), "/Volumes/SystemRoot%s", home);
+ 
+@@ -497,6 +504,113 @@ static void handle_sigusr1(int signum) {
  };
  #endif
  
@@ -3568,7 +3591,7 @@ index f79f057..74252c8 100644
  int main(int argc, char** argv) {
  	const char* prefix = NULL;
  	uid_t originalUID = -1;
-@@ -515,6 +622,30 @@ int main(int argc, char** argv) {
+@@ -515,6 +629,30 @@ int main(int argc, char** argv) {
  	char putOld[4096];
  	char *p;
  
@@ -3599,7 +3622,7 @@ index f79f057..74252c8 100644
  	if (argc < 6) {
  		fprintf(stderr, "darlingserver is not meant to be started manually\n");
  		exit(1);
-@@ -577,8 +708,15 @@ int main(int argc, char** argv) {
+@@ -577,8 +715,15 @@ int main(int argc, char** argv) {
  
  		// now set our increased rlimit
  		if (setrlimit(RLIMIT_NOFILE, &increased_limit) != 0) {
@@ -3617,7 +3640,7 @@ index f79f057..74252c8 100644
  		}
  
  #endif
-@@ -745,6 +883,15 @@ int main(int argc, char** argv) {
+@@ -745,6 +890,15 @@ int main(int argc, char** argv) {
  #endif
  
  	// create the server

@@ -58,6 +58,20 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(set(removed), set(SESSION))
         self.assertEqual(environ, {**REQUIRED, **LAUNCHD, 'SHELL': '/bin/zsh', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'})
 
+    def test_host_tls_paths_are_dropped_and_proxies_kept(self):
+        tls = {'SSL_CERT_FILE': '/etc/ssl/certs/ca-certificates.crt', 'SSL_CERT_DIR': '/etc/ssl/certs',
+               'SSLKEYLOGFILE': '/home/u/keys.log', 'NIX_SSL_CERT_FILE': '/etc/ssl/certs/ca-bundle.crt',
+               'CURL_CA_BUNDLE': '/etc/pki/tls/certs/ca-bundle.crt', 'REQUESTS_CA_BUNDLE': '/etc/ssl/cert.pem',
+               'NODE_EXTRA_CA_CERTS': '/home/u/extra.pem'}
+        proxies = {'http_proxy': 'http://proxy:3128', 'https_proxy': 'http://proxy:3128', 'no_proxy': 'localhost'}
+        environ = {**tls, **proxies}
+        self.assertEqual(set(exec_guest.filter_host_environment(environ)), set(tls))
+        for name, value in proxies.items():
+            self.assertEqual(environ[name], value)
+        environ = {'SSL_CERT_FILE': '/x.pem', 'RCLOL_KEEP_HOST_ENV': 'SSL_CERT_FILE'}
+        exec_guest.filter_host_environment(environ)
+        self.assertEqual(environ['SSL_CERT_FILE'], '/x.pem')
+
     def test_guest_locale_and_existing_launchd_values_are_kept(self):
         environ = {'LC_ALL': 'en_US.UTF-8', 'LANG': 'en_US.UTF-8', 'LC_TIME': 'pl_PL.UTF-8', 'XPC_FLAGS': '0x1'}
         exec_guest.filter_host_environment(environ)

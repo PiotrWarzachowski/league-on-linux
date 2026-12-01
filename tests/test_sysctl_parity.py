@@ -96,6 +96,27 @@ class KernSysctlTests(unittest.TestCase):
         for name in ('securelevel', 'secure_kernel', 'development'):
             self.assertIn('handle_%s) { return copyout_int(0, old, oldlen); }' % name, self.source)
 
+    def test_release_type_and_arg_max_match_macos(self):
+        self.assertIn('copyout_string("User", (char*)old, oldlen);', self.source)
+        self.assertNotIn('copyout_string("RELEASE"', self.source)
+        # macOS has a fixed 1 MiB ARG_MAX; a quarter of RLIMIT_STACK is the Linux rule.
+        self.assertIn('#define XNU_ARG_MAX (1024 * 1024)', self.source)
+        self.assertNotIn('lim.rlim_cur / 4', self.source)
+
+    def test_keys_chromium_and_network_code_read(self):
+        self.assertEqual(table_entry(self.source, 'posix1version')[:2], ('KERN_POSIX1', 'CTLTYPE_INT'))
+        self.assertIn('handle_posix1version) { return copyout_int(200112, old, oldlen); }', self.source)
+        self.assertEqual(table_entry(self.source, 'memorystatus_vm_pressure_level')[1], 'CTLTYPE_INT')
+        self.assertIn('handle_memorystatus_vm_pressure_level) { return copyout_int(1, old, oldlen); }',
+                      self.source)
+        self.assertIn('.oid = KERN_IPC, .type = CTLTYPE_NODE, .exttype = "", .name = "ipc", '
+                      '.subctls = sysctls_kern_ipc }', self.source)
+        self.assertEqual(table_entry(self.source, 'somaxconn')[0], 'KIPC_SOMAXCONN')
+        self.assertEqual(table_entry(self.source, 'maxsockbuf')[0], 'KIPC_MAXSOCKBUF')
+        self.assertIn('handle_ipc_somaxconn) { return copyout_int(128, old, oldlen); }', self.source)
+        self.assertIn('handle_ipc_maxsockbuf) { return copyout_int(8 * 1024 * 1024, old, oldlen); }',
+                      self.source)
+
     def test_osvariant_status_matches_macos_15_5(self):
         self.assertIn('0x70010000f388828aULL', self.source)
         self.assertNotIn('0x70000000f288828aULL', self.source)

@@ -351,6 +351,12 @@ does (measured on the reference Mac, 2026-11-26):
   into every application's own preferences.
 - The launcher passes the environment launchd gives an application (see
   `RCLOL_FILTER_HOST_ENV` in `docs/SETUP.md`).
+- `kern.argmax` (and `sysconf(_SC_ARG_MAX)`) is macOS's fixed 1 MiB, not a
+  quarter of the Linux stack limit; `kern.osreleasetype` is `User`;
+  `kern.posix1version` is 200112. `kern.ipc.somaxconn` (128),
+  `kern.ipc.maxsockbuf` (8 MiB) and `kern.memorystatus_vm_pressure_level`
+  (1, normal) exist with the macOS 15.5 defaults, so network and Chromium code
+  that reads them gets a value instead of "unknown oid".
 
 ## Guest system view: /dev, mounts, tools and caches
 

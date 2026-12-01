@@ -3803,7 +3803,7 @@ index f273989..d3b372f 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..72b7571 100644
+index bd9cdc2..f337a66 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -3822,7 +3822,7 @@ index bd9cdc2..72b7571 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
-@@ -23,6 +25,19 @@
+@@ -23,6 +25,20 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -3839,10 +3839,11 @@ index bd9cdc2..72b7571 100644
 +	_KERN_NUM_THREADS,
 +	_KERN_NUM_TASKTHREADS,
 +	_KERN_DEVELOPMENT,
++	_KERN_MEMORYSTATUS_VM_PRESSURE_LEVEL,
  
  	_KERN_SEMMNS = 1000,
  };
-@@ -38,7 +53,6 @@ static sysctl_handler(handle_domainname);
+@@ -38,7 +54,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -3850,7 +3851,7 @@ index bd9cdc2..72b7571 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,6 +60,24 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,6 +61,28 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -3872,10 +3873,34 @@ index bd9cdc2..72b7571 100644
 +static sysctl_handler(handle_bootargs);
 +static sysctl_handler(handle_osproductversioncompat);
 +static sysctl_handler(handle_iossupportversion);
++static sysctl_handler(handle_posix1version);
++static sysctl_handler(handle_memorystatus_vm_pressure_level);
++static sysctl_handler(handle_ipc_maxsockbuf);
++static sysctl_handler(handle_ipc_somaxconn);
  
  extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
  extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen);
-@@ -76,6 +108,25 @@ const struct known_sysctl sysctls_kern[] = {
+@@ -57,6 +94,19 @@ const struct known_sysctl sysctls_kern_sysv[] = {
+ 	{ .oid = -1 }
+ };
+ 
++/* darling-lol: kern.ipc as macOS 15.5 reports it (xnu bsd/sys/sysctl.h KIPC_* MIBs) */
++#ifndef KIPC_MAXSOCKBUF
++#define KIPC_MAXSOCKBUF 1
++#endif
++#ifndef KIPC_SOMAXCONN
++#define KIPC_SOMAXCONN 3
++#endif
++const struct known_sysctl sysctls_kern_ipc[] = {
++	{ .oid = KIPC_MAXSOCKBUF, .type = CTLTYPE_INT, .exttype = "I", .name = "maxsockbuf", .handler = handle_ipc_maxsockbuf },
++	{ .oid = KIPC_SOMAXCONN, .type = CTLTYPE_INT, .exttype = "I", .name = "somaxconn", .handler = handle_ipc_somaxconn },
++	{ .oid = -1 }
++};
++
+ const struct known_sysctl sysctls_kern[] = {
+ 	{ .oid = _KERN_MSGBUF, .type = CTLTYPE_STRING, .exttype = "S", .name = "msgbuf", .handler = handle_msgbuf },
+ 	{ .oid = KERN_PROC, .type = CTLTYPE_STRUCT, .exttype = "", .name = "proc", .handler = handle_proc },
+@@ -76,7 +126,29 @@ const struct known_sysctl sysctls_kern[] = {
  	{ .oid = KERN_USRSTACK64, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "usrstack64", .handler = handle_usrstack64 },
  	{ .oid = _KERN_OSPRODUCTVERSION, .type = CTLTYPE_STRING, .exttype = "S", .name = "osproductversion", .handler = handle_osproductversion },
  	{ .oid = KERN_OSREV, .type = CTLTYPE_INT, .exttype = "I", .name = "osrevision", .handler = handle_osrevision },
@@ -3899,9 +3924,36 @@ index bd9cdc2..72b7571 100644
 +	{ .oid = _KERN_OSPRODUCTVERSIONCOMPAT, .type = CTLTYPE_STRING, .exttype = "A", .name = "osproductversioncompat", .handler = handle_osproductversioncompat },
 +	{ .oid = _KERN_IOSSUPPORTVERSION, .type = CTLTYPE_STRING, .exttype = "A", .name = "iossupportversion", .handler = handle_iossupportversion },
  	{ .oid = KERN_SYSV, .type = CTLTYPE_NODE, .exttype = "", .name = "sysv", .subctls = sysctls_kern_sysv },
++	{ .oid = KERN_IPC, .type = CTLTYPE_NODE, .exttype = "", .name = "ipc", .subctls = sysctls_kern_ipc },
++	{ .oid = KERN_POSIX1, .type = CTLTYPE_INT, .exttype = "I", .name = "posix1version", .handler = handle_posix1version },
++	{ .oid = _KERN_MEMORYSTATUS_VM_PRESSURE_LEVEL, .type = CTLTYPE_INT, .exttype = "I", .name = "memorystatus_vm_pressure_level", .handler = handle_memorystatus_vm_pressure_level },
  	{ .oid = -1 }
  };
-@@ -139,18 +190,23 @@ sysctl_handler(handle_boottime)
+ 
+@@ -118,18 +190,15 @@ sysctl_handler(handle_procargs32)
+ 	return _sysctl_procargs(name[2], (char*) old, oldlen);
+ }
+ 
++/* darling-lol: macOS has a fixed ARG_MAX of 1 MiB (kern.argmax 1048576 on
++ * macOS 15.5); a quarter of RLIMIT_STACK is the Linux rule. */
++#define XNU_ARG_MAX (1024 * 1024)
+ sysctl_handler(handle_argmax)
+ {
+-	struct xnu_rlimit lim;
+-	int r;
+ 	int* ovalue = (int*) old;
+ 
+-	r = sys_getrlimit(BSD_RLIMIT_STACK, &lim);
+-	if (r < 0)
+-		return r;
+-
+ 	if (ovalue != NULL)
+-		*ovalue = lim.rlim_cur / 4;
++		*ovalue = XNU_ARG_MAX;
+ 	*oldlen = sizeof(int);
+ 	return 0;
+ }
+@@ -139,18 +208,23 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -3931,7 +3983,7 @@ index bd9cdc2..72b7571 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -242,32 +298,139 @@ sysctl_handler(handle_domainname)
+@@ -242,32 +316,150 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -4078,6 +4130,17 @@ index bd9cdc2..72b7571 100644
 +	return 0;
 +}
 +
++// darling-lol: _POSIX_VERSION, as kern.posix1version reports on macOS 15.5
++static sysctl_handler(handle_posix1version) { return copyout_int(200112, old, oldlen); }
++
++/* darling-lol: 1 is kVMPressureNormal. Chromium's memory pressure monitor
++ * reads this key; the key was missing, so it never saw a level at all. */
++static sysctl_handler(handle_memorystatus_vm_pressure_level) { return copyout_int(1, old, oldlen); }
++
++// darling-lol: the macOS 15.5 defaults (sb_max 8 MiB, somaxconn 128)
++static sysctl_handler(handle_ipc_maxsockbuf) { return copyout_int(8 * 1024 * 1024, old, oldlen); }
++static sysctl_handler(handle_ipc_somaxconn) { return copyout_int(128, old, oldlen); }
++
 +// darling-lol: the SystemVersionCompat.plist ProductVersion, measured on macOS 15.5
 +static sysctl_handler(handle_osproductversioncompat)
 +{
@@ -4092,7 +4155,7 @@ index bd9cdc2..72b7571 100644
  	return 0;
  }
  
-@@ -342,3 +505,38 @@ static sysctl_handler(handle_osrevision) {
+@@ -342,3 +534,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -4127,8 +4190,9 @@ index bd9cdc2..72b7571 100644
 +	return 0;
 +}
 +
++// darling-lol: "User" on a customer macOS 15.5 install (Darling reported "RELEASE")
 +static sysctl_handler(handle_osreleasetype) {
-+	copyout_string("RELEASE", (char*)old, oldlen);
++	copyout_string("User", (char*)old, oldlen);
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
