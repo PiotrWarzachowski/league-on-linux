@@ -113,7 +113,9 @@ int main(void) {
 static const char encode_chars[] = "''' + ALPHABET + r'''";
 static const char* dir_suffix = NULL;
 static int lookups;
+static int lookup_fails;
 int mbr_uid_to_uuid(uid_t uid, unsigned char uu[16]) {
+	if (lookup_fails) { memset(uu, 0x55, 16); return 5; }
 	static const unsigned char prefix[12] = {0xff,0xff,0xee,0xee,0xdd,0xdd,0xcc,0xcc,0xbb,0xbb,0xaa,0xaa};
 	lookups++;
 	memcpy(uu, prefix, 12);
@@ -152,6 +154,21 @@ int main(void) {
                 var: 0o755, base.parent: 0o755, base: 0o755, base / '0': 0o755,
                 base / 'C': 0o700, base / 'T': 0o700, base / 'X': 0o755,
                 base / '0/com.example.app': 0o700})
+
+    def test_a_failed_account_lookup_uses_the_compatibility_uuid(self):
+        uid = os.geteuid()
+        name = encode(compat_uuid(uid), uid)
+        with tempfile.TemporaryDirectory() as root:
+            var = os.path.join(root, 'folders')
+            self.run_c(self.helpers(var) + r'''
+int main(void) {
+	char p[PATH_MAX];
+	lookup_fails = 1;
+	assert(user_subdir("T", p, sizeof(p)) == p);
+	assert(strcmp(p, "''' + var + '/' + name[:2] + '/' + name[2:] + r'''/T/") == 0);
+	return 0;
+}
+''')
 
     def test_existing_folders_keep_their_modes(self):
         with tempfile.TemporaryDirectory() as root:

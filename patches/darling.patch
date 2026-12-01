@@ -8647,10 +8647,10 @@ index 5af5298a..ddbacfee 100644
  
  void* sandbox_set_user_state_item(void)
 diff --git a/src/libsystem_coreservices/dirhelper.c b/src/libsystem_coreservices/dirhelper.c
-index f22f8213..30c01ab3 100644
+index f22f8213..8f8143f0 100644
 --- a/src/libsystem_coreservices/dirhelper.c
 +++ b/src/libsystem_coreservices/dirhelper.c
-@@ -1,13 +1,104 @@
+@@ -1,13 +1,116 @@
  #include <errno.h>
 +#include <limits.h>
  #include <stddef.h>
@@ -8715,8 +8715,20 @@ index f22f8213..30c01ab3 100644
 +		{ "0", 0755 }, { "C", 0700 }, { "T", 0700 }, { "X", 0755 },
 +	};
 +
++	// Darling has no opendirectoryd to answer for the account; Libinfo then
++	// fails instead of returning the compatibility UUID it gives when no
++	// directory service exists, so use that UUID here.
 +	if (mbr_uid_to_uuid(uid, uu) != 0)
-+		return -1;
++	{
++		static const unsigned char compat[12] = {
++			0xff, 0xff, 0xee, 0xee, 0xdd, 0xdd, 0xcc, 0xcc, 0xbb, 0xbb, 0xaa, 0xaa,
++		};
++		memcpy(uu, compat, sizeof(compat));
++		uu[12] = (uid >> 24) & 0xff;
++		uu[13] = (uid >> 16) & 0xff;
++		uu[14] = (uid >> 8) & 0xff;
++		uu[15] = uid & 0xff;
++	}
 +	_dirhelper_encode(uu, uid, name);
 +
 +	snprintf(path, sizeof(path), "%s/%.2s", VAR_FOLDERS, name);
@@ -8755,7 +8767,7 @@ index f22f8213..30c01ab3 100644
  void _dirhelper_fork_child(void)
  {
  }
-@@ -39,13 +130,35 @@ void _libcoreservices_fork_child(void)
+@@ -39,13 +142,35 @@ void _libcoreservices_fork_child(void)
  char* _dirhelper(int which, char* p, size_t limit)
  {
  	pthread_mutex_lock(&dir_suffix_lock);
@@ -8792,7 +8804,7 @@ index f22f8213..30c01ab3 100644
  			if (home == NULL)
  				home = "";
  
-@@ -64,8 +177,15 @@ char* _dirhelper(int which, char* p, size_t limit)
+@@ -64,8 +189,15 @@ char* _dirhelper(int which, char* p, size_t limit)
  		case DIRHELPER_USER_LOCAL_CACHE:
  		{
  			const char* home;
