@@ -641,7 +641,7 @@ index 34e74ad..0d0740b 100644
  	std::list<IOService*> m_registeredServices;
  };
 diff --git a/src/ServiceRegistry.mm b/src/ServiceRegistry.mm
-index aaed046..7a190c3 100644
+index aaed046..c8371e3 100644
 --- a/src/ServiceRegistry.mm
 +++ b/src/ServiceRegistry.mm
 @@ -24,6 +24,9 @@
@@ -671,7 +671,15 @@ index aaed046..7a190c3 100644
  void ServiceRegistry::registerService(IOService* service)
  {
  	m_registeredServices.push_back(service);
-@@ -118,3 +131,91 @@ kern_return_t is_io_service_get_matching_services
+@@ -89,7 +102,6 @@ kern_return_t is_io_service_get_matching_services_bin
+ 		// Criteria example:
+ 		// IOProviderClass -> IODisplayConnect
+ 		IOIterator* iterator = ServiceRegistry::instance()->iteratorForMatchingServices((NSDictionary*) criteria);
+-		CFShow(criteria);
+ 		CFRelease(criteria);
+ 
+ 		*existing = iterator->port();
+@@ -118,3 +130,91 @@ kern_return_t is_io_service_get_matching_services
      // Old unsupported API
      return kIOReturnUnsupported;
  }

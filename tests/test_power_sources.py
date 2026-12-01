@@ -234,3 +234,12 @@ class PowerSourceChecks(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MatchingIsQuiet(unittest.TestCase):
+    def test_matching_services_does_not_print_the_criteria(self):
+        # iokitd printed every IOServiceGetMatchingServices dictionary with
+        # CFShow, which showed up in the output of pmset and other clients.
+        import test_runtime_compatibility as compat
+        source = compat.CompatibilityChecks.patched(self, "iokitd", "src/ServiceRegistry.mm")
+        self.assertNotIn('CFShow(criteria)', source)
