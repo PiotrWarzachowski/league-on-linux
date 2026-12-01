@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 84161fd..5b23944 100644
+index 84161fd..4857ae6 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -17,6 +17,8 @@ include_directories(
@@ -11,14 +11,17 @@ index 84161fd..5b23944 100644
  
  mig(iokitmig.defs)
  mig(powermanagement.defs)
-@@ -36,7 +38,13 @@ set(iokitd_sources
+@@ -36,7 +38,16 @@ set(iokitd_sources
  	src/IODisplayConnect.mm
  	src/IODisplayConnectX11.mm
  	src/PowerAssertions.mm
 +	src/PowerSources.mm
  	src/PowerAssertionsX11.mm
 +	src/IOPlatformExpertDevice.mm
++	src/IOGraphicsAccelerator.mm
++	src/IOEthernetInterface.mm
 +	src/IOPMrootDomain.mm
++	src/IOHIDSystem.mm
 +	src/IOInterestNotification.mm
 +	src/LogindSleep.c
 +	src/HostPowerInhibit.c
@@ -767,19 +770,22 @@ index aaed046..7a190c3 100644
 +	}
 +}
 diff --git a/src/main.mm b/src/main.mm
-index 37ce9b8..e23aea0 100644
+index 37ce9b8..6c19332 100644
 --- a/src/main.mm
 +++ b/src/main.mm
-@@ -32,6 +32,8 @@
+@@ -32,6 +32,11 @@
  #include "IODisplayConnectX11.h"
  #include "PowerAssertions.h"
  #include "IOSurfaceRoot.h"
++#include "IOGraphicsAccelerator.h"
++#include "IOEthernetInterface.h"
 +#include "IOPlatformExpertDevice.h"
 +#include "IOPMrootDomain.h"
++#include "IOHIDSystem.h"
  
  extern "C" {
  #include "iokitmigServer.h"
-@@ -127,6 +129,8 @@ int main(int argc, const char** argv)
+@@ -127,6 +132,8 @@ int main(int argc, const char** argv)
  	dispatch_resume(deathSource);
  	dispatch_resume(pwrMgmtPortSource);
  
@@ -788,12 +794,15 @@ index 37ce9b8..e23aea0 100644
  	os_log(OS_LOG_DEFAULT, "iokitd up and running.");
  
  	dispatch_main();
-@@ -146,5 +150,7 @@ static void discoverAllDevices()
+@@ -146,5 +153,10 @@ static void discoverAllDevices()
  	// Trick to make sure the root object gets instantiated first and gets the lowest ID
  	IORegistryEntry::root();
  	IODisplayConnectX11::discoverDevices(registry);
 +	IOPlatformExpertDevice::registerSelf(registry);
++	IOGraphicsAccelerator::registerSelf(registry);
++	IOEthernetInterface::registerSelf(registry);
  	IOSurfaceRoot::registerSelf(registry);
++	IOHIDSystem::registerSelf(registry);
 +	IOPMrootDomain::registerSelf(registry);
  }
 diff --git a/src/stubs-powermanagement.c b/src/stubs-powermanagement.c
@@ -850,10 +859,10 @@ index a568ecc..c2d4063 100644
  /* Routine io_ps_copy_chargelog */
  
 diff --git a/src/stubs.c b/src/stubs.c
-index 91d11a1..5a00091 100644
+index 91d11a1..5fb1089 100644
 --- a/src/stubs.c
 +++ b/src/stubs.c
-@@ -33,26 +33,7 @@ kern_return_t is_io_registry_iterator_exit_entry
+@@ -33,36 +33,7 @@ kern_return_t is_io_registry_iterator_exit_entry
      return KERN_NOT_SUPPORTED;
  }
  
@@ -877,10 +886,39 @@ index 91d11a1..5a00091 100644
 -    STUB();
 -    return KERN_NOT_SUPPORTED;
 -}
+-
+-kern_return_t is_io_connect_get_service
+-(
+-	mach_port_t connection,
+-	mach_port_t *service
+-)
+-{
+-    STUB();
+-    return KERN_NOT_SUPPORTED;
+-}
  
- kern_return_t is_io_connect_get_service
+ kern_return_t is_io_connect_set_notification_port
  (
-@@ -124,16 +105,7 @@ kern_return_t is_io_registry_entry_set_properties
+@@ -100,18 +71,6 @@ kern_return_t is_io_connect_add_client
+     return KERN_NOT_SUPPORTED;
+ }
+ 
+-kern_return_t is_io_connect_set_properties
+-(
+-	mach_port_t connection,
+-	io_buf_ptr_t properties,
+-	mach_msg_type_number_t propertiesCnt,
+-	kern_return_t *result
+-)
+-{
+-    STUB();
+-    return KERN_NOT_SUPPORTED;
+-}
+-
+ kern_return_t is_io_registry_entry_set_properties
+ (
+ 	mach_port_t registry_entry,
+@@ -124,16 +83,7 @@ kern_return_t is_io_registry_entry_set_properties
      return KERN_NOT_SUPPORTED;
  }
  
@@ -898,7 +936,7 @@ index 91d11a1..5a00091 100644
  
  kern_return_t is_io_service_get_busy_state
  (
-@@ -325,20 +297,6 @@ kern_return_t is_io_service_add_notification
+@@ -325,20 +275,6 @@ kern_return_t is_io_service_add_notification
      return KERN_NOT_SUPPORTED;
  }
  
@@ -919,7 +957,7 @@ index 91d11a1..5a00091 100644
  kern_return_t is_io_service_acknowledge_notification
  (
  	mach_port_t service,
-@@ -439,22 +397,6 @@ kern_return_t is_io_object_get_bundle_identifier
+@@ -439,22 +375,6 @@ kern_return_t is_io_object_get_bundle_identifier
      return KERN_NOT_SUPPORTED;
  }
  
@@ -942,7 +980,7 @@ index 91d11a1..5a00091 100644
  kern_return_t is_io_connect_map_memory_into_task
  (
  	mach_port_t connection,
-@@ -533,20 +475,6 @@ kern_return_t is_io_service_add_notification_64
+@@ -533,20 +453,6 @@ kern_return_t is_io_service_add_notification_64
      return KERN_NOT_SUPPORTED;
  }
  
@@ -963,7 +1001,7 @@ index 91d11a1..5a00091 100644
  kern_return_t is_io_service_add_notification_ool_64
  (
  	mach_port_t master_port,
-@@ -642,18 +570,6 @@ kern_return_t is_io_server_version
+@@ -642,18 +548,6 @@ kern_return_t is_io_server_version
  }
  
  
@@ -982,7 +1020,7 @@ index 91d11a1..5a00091 100644
  kern_return_t is_io_service_match_property_table_bin
  (
  	mach_port_t service,
-@@ -682,48 +598,9 @@ kern_return_t is_io_service_add_notification_bin
+@@ -682,48 +576,9 @@ kern_return_t is_io_service_add_notification_bin
      return KERN_NOT_SUPPORTED;
  }
  
@@ -1032,7 +1070,7 @@ index 91d11a1..5a00091 100644
  
  kern_return_t is_io_device_tree_entry_exists_with_name
  (
-@@ -736,31 +613,3 @@ kern_return_t is_io_device_tree_entry_exists_with_name
+@@ -736,31 +591,3 @@ kern_return_t is_io_device_tree_entry_exists_with_name
  	return KERN_NOT_SUPPORTED;
  }
  
@@ -2174,10 +2212,10 @@ index ab8f5c3..08d34e7 100644
  	uint64_t m_accumulatedBusyTime = 0;
  	uint64_t m_state = kIOServiceRegisteredState | kIOServiceMatchedState;
 diff --git a/src/IOService.mm b/src/IOService.mm
-index 0316b30..25904fa 100644
+index 0316b30..66143b2 100644
 --- a/src/IOService.mm
 +++ b/src/IOService.mm
-@@ -18,6 +18,11 @@
+@@ -18,7 +18,15 @@
  */
  
  #include "IOService.h"
@@ -2187,9 +2225,29 @@ index 0316b30..25904fa 100644
 +#include <cstring>
 +#include <os/log.h>
  #import <Foundation/NSArray.h>
++#import <Foundation/NSNumber.h>
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOCFUnserialize.h>
  
  extern "C" {
-@@ -71,6 +76,92 @@ bool IOService::conformsTo(const char* className)
+ #include "iokitmigServer.h"
+@@ -39,6 +47,15 @@ bool IOService::matches(NSDictionary* dict)
+ 		NSObject* ourProp = ourProps[key];
+ 		NSObject* expectedValue = dict[key];
+ 
++		// IORegistryEntryIDMatching() addresses an entry by ID instead of by property.
++		if ([key isEqualToString: @kIORegistryEntryIDKey])
++		{
++			if (![expectedValue isKindOfClass: [NSNumber class]]
++			    || [expectedValue unsignedLongLongValue] != id())
++				return false;
++			continue;
++		}
++
+ 		if ([ourProp isKindOfClass:[NSArray class]])
+ 		{
+ 			NSArray* array = (NSArray*) ourProp;
+@@ -71,6 +88,92 @@ bool IOService::conformsTo(const char* className)
  	return IOObject::conformsTo(className);
  }
  
@@ -2282,11 +2340,75 @@ index 0316b30..25904fa 100644
  kern_return_t is_io_service_get_state
  (
  	mach_port_t service,
+@@ -89,3 +192,63 @@ kern_return_t is_io_service_get_state
+ 
+     return kIOReturnSuccess;
+ }
++
++kern_return_t is_io_connect_get_service
++(
++	mach_port_t connection,
++	mach_port_t *service
++)
++{
++	*service = MACH_PORT_NULL;
++
++	IOUserClient* client = dynamic_cast<IOUserClient*>(IOObject::lookup(connection));
++	if (!client)
++		return kIOReturnBadArgument;
++
++	IOService* owner = client->getService();
++	if (!owner)
++		return kIOReturnUnsupported;
++
++	*service = owner->port();
++	return kIOReturnSuccess;
++}
++
++kern_return_t is_io_connect_set_properties
++(
++	mach_port_t connection,
++	io_buf_ptr_t properties,
++	mach_msg_type_number_t propertiesCnt,
++	kern_return_t *result
++)
++{
++	// The out-of-line input is ours once we return success, which we always do.
++	struct Input {
++		io_buf_ptr_t bytes; mach_msg_type_number_t size;
++		~Input() { if (bytes && size) vm_deallocate(mach_task_self(), (vm_address_t) bytes, size); }
++	} input { properties, propertiesCnt };
++
++	*result = kIOReturnBadArgument;
++
++	IOUserClient* client = dynamic_cast<IOUserClient*>(IOObject::lookup(connection));
++	if (!client || !properties || !propertiesCnt)
++		return KERN_SUCCESS;
++
++	// The kernel's limit for a property dictionary
++	if (propertiesCnt > sizeof(io_struct_inband_t) * 1024)
++	{
++		*result = kIOReturnMessageTooLarge;
++		return KERN_SUCCESS;
++	}
++
++	CFStringRef errorString = nullptr;
++	CFTypeRef dict = IOCFUnserializeBinary(properties, propertiesCnt, kCFAllocatorDefault, 0, &errorString);
++	if (errorString)
++		CFRelease(errorString);
++	if (!dict)
++		return KERN_SUCCESS;
++
++	if (CFGetTypeID(dict) == CFDictionaryGetTypeID())
++		*result = client->setProperties((NSDictionary*) dict);
++	CFRelease(dict);
++	return KERN_SUCCESS;
++}
 diff --git a/src/IOUserClient.h b/src/IOUserClient.h
-index 82c10db..adeb966 100644
+index 82c10db..ecd0b3d 100644
 --- a/src/IOUserClient.h
 +++ b/src/IOUserClient.h
-@@ -28,7 +28,8 @@
+@@ -28,9 +28,15 @@
  class IOUserClient : public IOService
  {
  public:
@@ -2295,7 +2417,14 @@ index 82c10db..adeb966 100644
 +	virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *arguments);
  	IOExternalMethod *getTargetAndMethodForIndex(IOService **targetP, UInt32 index);
  	virtual IOExternalMethod *getExternalMethodForIndex(UInt32 index) = 0;
++
++	// IOConnectGetService(): the service this connection was opened on, if any.
++	virtual IOService* getService() { return nullptr; }
++	// IOConnectSetCFProperties()
++	virtual IOReturn setProperties(NSDictionary* properties) { return kIOReturnUnsupported; }
  };
+ 
+ #endif
 diff --git a/src/LogindSleep.c b/src/LogindSleep.c
 new file mode 100644
 index 0000000..1d6aa79
@@ -4176,18 +4305,6 @@ index 0000000..41aeae3
 +}
 +
 +#endif
-diff --git a/CMakeLists.txt b/CMakeLists.txt
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -41,6 +41,8 @@
- 	src/PowerSources.mm
- 	src/PowerAssertionsX11.mm
- 	src/IOPlatformExpertDevice.mm
-+	src/IOGraphicsAccelerator.mm
-+	src/IOEthernetInterface.mm
- 	src/IOPMrootDomain.mm
- 	src/IOInterestNotification.mm
- 	src/LogindSleep.c
 diff --git a/src/IORegistryEntry.h b/src/IORegistryEntry.h
 --- a/src/IORegistryEntry.h
 +++ b/src/IORegistryEntry.h
@@ -4235,55 +4352,6 @@ diff --git a/src/IORegistryEntry.mm b/src/IORegistryEntry.mm
  }
  
  IORegistryEntry* IORegistryEntry::findById(uint64_t id)
-diff --git a/src/IOService.mm b/src/IOService.mm
---- a/src/IOService.mm
-+++ b/src/IOService.mm
-@@ -24,6 +24,8 @@
- #include <cstring>
- #include <os/log.h>
- #import <Foundation/NSArray.h>
-+#import <Foundation/NSNumber.h>
-+#include <IOKit/IOKitKeys.h>
- 
- extern "C" {
- #include "iokitmigServer.h"
-@@ -43,6 +45,15 @@
- 	{
- 		NSObject* ourProp = ourProps[key];
- 		NSObject* expectedValue = dict[key];
-+
-+		// IORegistryEntryIDMatching() addresses an entry by ID instead of by property.
-+		if ([key isEqualToString: @kIORegistryEntryIDKey])
-+		{
-+			if (![expectedValue isKindOfClass: [NSNumber class]]
-+			    || [expectedValue unsignedLongLongValue] != id())
-+				return false;
-+			continue;
-+		}
- 
- 		if ([ourProp isKindOfClass:[NSArray class]])
- 		{
-diff --git a/src/main.mm b/src/main.mm
---- a/src/main.mm
-+++ b/src/main.mm
-@@ -32,6 +32,8 @@
- #include "IODisplayConnectX11.h"
- #include "PowerAssertions.h"
- #include "IOSurfaceRoot.h"
-+#include "IOGraphicsAccelerator.h"
-+#include "IOEthernetInterface.h"
- #include "IOPlatformExpertDevice.h"
- #include "IOPMrootDomain.h"
- 
-@@ -151,6 +153,8 @@
- 	IORegistryEntry::root();
- 	IODisplayConnectX11::discoverDevices(registry);
- 	IOPlatformExpertDevice::registerSelf(registry);
-+	IOGraphicsAccelerator::registerSelf(registry);
-+	IOEthernetInterface::registerSelf(registry);
- 	IOSurfaceRoot::registerSelf(registry);
- 	IOPMrootDomain::registerSelf(registry);
- }
 diff --git a/src/IOEthernetInterface.h b/src/IOEthernetInterface.h
 new file mode 100644
 index 0000000..0000001
@@ -4471,4 +4539,320 @@ index 0000000..0000002
 +
 +	targetServiceRegistry->registerService(iface);
 +	iface->registerInPlane(kIOServicePlane, "en0", controller);
++}
+diff --git a/src/IOHIDSystem.h b/src/IOHIDSystem.h
+new file mode 100644
+index 0000000..e81ca19
+--- /dev/null
++++ b/src/IOHIDSystem.h
+@@ -0,0 +1,80 @@
++/*
++ This file is part of Darling.
++
++ Copyright (C) 2026 Darling developers
++
++ Darling is free software: you can redistribute it and/or modify
++ it under the terms of the GNU General Public License as published by
++ the Free Software Foundation, either version 3 of the License, or
++ (at your option) any later version.
++
++ Darling is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ GNU General Public License for more details.
++
++ You should have received a copy of the GNU General Public License
++ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#ifndef IOKITD_IOHIDSYSTEM_H
++#define IOKITD_IOHIDSYSTEM_H
++
++#include "IOUserClient.h"
++#include "ServiceRegistry.h"
++
++@class NSMutableDictionary;
++
++// The IOResources nub, so IOService:/IOResources/... paths resolve as on macOS.
++// It lives in the plane only and is not a matchable service.
++class IOResources : public IOService
++{
++public:
++	static IOResources* instance();
++
++	const char* className() const override;
++	NSDictionary* matchingDictionary() override;
++	NSDictionary* getProperties() override;
++};
++
++// IOService:/IOResources/IOHIDSystem. NXOpenEventStatus() opens it with
++// kIOHIDParamConnectType, and IOHIDGetParameter()/IOHIDSetParameter() read
++// and write its HIDParameters dictionary. The values start at the macOS
++// defaults and are only remembered by iokitd for this session: nothing is
++// applied to the host's pointer or keyboard and no preference is written.
++class IOHIDSystem : public IOService
++{
++public:
++	static IOHIDSystem* instance();
++	static void registerSelf(ServiceRegistry* targetServiceRegistry);
++
++	const char* className() const override;
++	bool conformsTo(const char* className) override;
++	NSDictionary* matchingDictionary() override;
++	NSDictionary* getProperties() override;
++	IOReturn newUserClient(uint32_t type, IOUserClient** client) override;
++
++	// IOConnectSetCFProperties() on a parameter connection
++	IOReturn setParameters(NSDictionary* parameters);
++private:
++	IOHIDSystem();
++	NSMutableDictionary* m_parameters;
++};
++
++// The connection returned by NXOpenEventStatus()
++class IOHIDParamUserClient : public IOUserClient
++{
++public:
++	IOHIDParamUserClient(IOHIDSystem* owner);
++
++	const char* className() const override;
++	bool conformsTo(const char* className) override;
++	NSDictionary* matchingDictionary() override;
++	IOExternalMethod* getExternalMethodForIndex(UInt32 index) override;
++	IOService* getService() override;
++	IOReturn setProperties(NSDictionary* properties) override;
++private:
++	IOHIDSystem* m_owner;
++};
++
++#endif
+diff --git a/src/IOHIDSystem.mm b/src/IOHIDSystem.mm
+new file mode 100644
+index 0000000..c608a94
+--- /dev/null
++++ b/src/IOHIDSystem.mm
+@@ -0,0 +1,224 @@
++/*
++ This file is part of Darling.
++
++ Copyright (C) 2026 Darling developers
++
++ Darling is free software: you can redistribute it and/or modify
++ it under the terms of the GNU General Public License as published by
++ the Free Software Foundation, either version 3 of the License, or
++ (at your option) any later version.
++
++ Darling is distributed in the hope that it will be useful,
++ but WITHOUT ANY WARRANTY; without even the implied warranty of
++ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ GNU General Public License for more details.
++
++ You should have received a copy of the GNU General Public License
++ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#include "IOHIDSystem.h"
++#import <Foundation/NSArray.h>
++#import <Foundation/NSDictionary.h>
++#import <Foundation/NSNumber.h>
++#import <Foundation/NSString.h>
++#include <IOKit/IOKitKeys.h>
++#include <cstring>
++#include <stdexcept>
++#include <os/log.h>
++
++// kIOHIDParamConnectType in IOKit/hidsystem/IOHIDShared.h. The server
++// connection (kIOHIDServerConnectType) belongs to the window server.
++static const uint32_t kHIDParamConnectType = 1;
++
++// A parameter connection may add keys, but not without bound.
++static const NSUInteger kMaxParameters = 256;
++
++// HIDParameters as IOHIDSystem publishes them on a stock macOS 15 install:
++// 0.6875 pointer and mouse acceleration (45056 as IOFixed), 0.3125 scroll
++// acceleration, a 500 ms double-click time and the default key repeat. Times
++// are nanoseconds in 64-bit numbers, the rest 32-bit, as in the kernel.
++static NSDictionary* defaultParameters()
++{
++	return @{
++		@"HIDMouseAcceleration": @45056,
++		@"HIDPointerAcceleration": @45056,
++		@"HIDScrollAcceleration": @20480,
++		@"HIDUseLinearScalingMouseAcceleration": @1,
++		@"HIDClickTime": @500000000LL,
++		@"HIDClickSpace": @[ @0, @0 ],
++		@"HIDKeyRepeat": @83333333LL,
++		@"HIDInitialKeyRepeat": @500000000LL,
++		@"HIDPointerButtonMode": @2,
++		@"HIDF12EjectDelay": @250,
++		@"HIDFKeyMode": @0,
++		@"HIDSlowKeysDelay": @0,
++		@"HIDStickyKeysOn": @0,
++		@"HIDStickyKeysDisabled": @0,
++		@"HIDStickyKeysShiftToggles": @0,
++		@"HIDMouseKeysOptionToggles": @0,
++		@"HIDScrollZoomModifierMask": @0,
++		@"HIDKeyboardModifierMappingPairs": @[],
++		@"HIDDefaultParameters": @YES,
++		@"UserPreferences": @YES,
++		@"MouseButtonMode": @"TwoButton",
++		@"MouseButtonDivision": @55,
++		@"EjectDelay": @0,
++		@"version": @1,
++	};
++}
++
++IOResources* IOResources::instance()
++{
++	static IOResources* resources = new IOResources;
++	return resources;
++}
++
++const char* IOResources::className() const
++{
++	return "IOResources";
++}
++
++NSDictionary* IOResources::matchingDictionary()
++{
++	return @{ @"IOClass": @"IOResources" };
++}
++
++NSDictionary* IOResources::getProperties()
++{
++	return @{ @"IOClass": @"IOResources" };
++}
++
++IOHIDSystem::IOHIDSystem()
++{
++	m_parameters = [defaultParameters() mutableCopy];
++}
++
++IOHIDSystem* IOHIDSystem::instance()
++{
++	static IOHIDSystem* system = new IOHIDSystem;
++	return system;
++}
++
++void IOHIDSystem::registerSelf(ServiceRegistry* targetServiceRegistry)
++{
++	IOResources* resources = IOResources::instance();
++	if (!resources->inPlane(kIOServicePlane))
++		resources->registerInPlane(kIOServicePlane, "IOResources", IORegistryEntry::root());
++
++	targetServiceRegistry->registerService(instance());
++	instance()->registerInPlane(kIOServicePlane, "IOHIDSystem", resources);
++}
++
++const char* IOHIDSystem::className() const
++{
++	return "IOHIDSystem";
++}
++
++bool IOHIDSystem::conformsTo(const char* className)
++{
++	if (std::strcmp(className, "IOHIDSystem") == 0)
++		return true;
++	return IOService::conformsTo(className);
++}
++
++NSDictionary* IOHIDSystem::matchingDictionary()
++{
++	return @{
++		@"IOProviderClass": @"IOHIDSystem",
++		@"IOClass": @"IOHIDSystem",
++	};
++}
++
++NSDictionary* IOHIDSystem::getProperties()
++{
++	return @{
++		@"IOClass": @"IOHIDSystem",
++		@"IOProviderClass": @"IOResources",
++		@"IOResourceMatch": @"IOBSD",
++		@"IOMatchCategory": @"IOHID",
++		@"IOProbeScore": @0,
++		@"IOMatchedAtBoot": @YES,
++		@"CFBundleIdentifier": @"com.apple.iokit.IOHIDFamily",
++		@"CFBundleIdentifierKernel": @"com.apple.iokit.IOHIDFamily",
++		@"IOPersonalityPublisher": @"com.apple.iokit.IOHIDFamily",
++		@"HIDServiceSupport": @YES,
++		@"HIDParameters": [[m_parameters copy] autorelease],
++	};
++}
++
++IOReturn IOHIDSystem::newUserClient(uint32_t type, IOUserClient** client)
++{
++	*client = nullptr;
++	if (type != kHIDParamConnectType)
++		return kIOReturnUnsupported;
++
++	try
++	{
++		*client = new IOHIDParamUserClient(this);
++		return kIOReturnSuccess;
++	}
++	catch (const std::exception& e)
++	{
++		os_log_error(OS_LOG_DEFAULT, "iokitd: cannot open IOHIDSystem: %s", e.what());
++		return kIOReturnNoResources;
++	}
++}
++
++IOReturn IOHIDSystem::setParameters(NSDictionary* parameters)
++{
++	if (![parameters isKindOfClass: [NSDictionary class]])
++		return kIOReturnBadArgument;
++
++	NSUInteger added = 0;
++	for (id key in parameters)
++	{
++		if (![key isKindOfClass: [NSString class]])
++			return kIOReturnBadArgument;
++		if (!m_parameters[key])
++			added++;
++	}
++	if ([m_parameters count] + added > kMaxParameters)
++		return kIOReturnNoSpace;
++
++	// Remembered for later reads only; the host's input settings never change.
++	[m_parameters addEntriesFromDictionary: parameters];
++	return kIOReturnSuccess;
++}
++
++IOHIDParamUserClient::IOHIDParamUserClient(IOHIDSystem* owner)
++: m_owner(owner)
++{
++}
++
++const char* IOHIDParamUserClient::className() const
++{
++	return "IOHIDParamUserClient";
++}
++
++bool IOHIDParamUserClient::conformsTo(const char* className)
++{
++	if (std::strcmp(className, "IOUserClient") == 0)
++		return true;
++	return IOUserClient::conformsTo(className);
++}
++
++NSDictionary* IOHIDParamUserClient::matchingDictionary()
++{
++	return @{};
++}
++
++IOExternalMethod* IOHIDParamUserClient::getExternalMethodForIndex(UInt32 index)
++{
++	return nullptr;
++}
++
++IOService* IOHIDParamUserClient::getService()
++{
++	return m_owner;
++}
++
++IOReturn IOHIDParamUserClient::setProperties(NSDictionary* properties)
++{
++	return m_owner->setParameters(properties);
 +}

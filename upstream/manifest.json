@@ -247,15 +247,15 @@
       "patch": "patches/iokitd.patch",
       "modified_files": 17,
       "new_files": [
+        "src/PowerSources.mm",
+        "src/IOPlatformExpertDevice.h",
+        "src/IOPlatformExpertDevice.mm",
         "src/IOInterestNotification.h",
         "src/IOInterestNotification.mm",
         "src/IOPMrootDomain.h",
         "src/IOPMrootDomain.mm",
-        "src/IOPlatformExpertDevice.h",
-        "src/IOPlatformExpertDevice.mm",
         "src/LogindSleep.c",
         "src/LogindSleep.h",
-        "src/PowerSources.mm",
         "src/HostPowerInhibit.c",
         "src/HostPowerInhibit.h",
         "src/PlatformIdentity.h",
@@ -263,7 +263,9 @@
         "src/IOGraphicsAccelerator.mm",
         "src/IOGraphicsAcceleratorIds.h",
         "src/IOEthernetInterface.h",
-        "src/IOEthernetInterface.mm"
+        "src/IOEthernetInterface.mm",
+        "src/IOHIDSystem.h",
+        "src/IOHIDSystem.mm"
       ]
     },
     {

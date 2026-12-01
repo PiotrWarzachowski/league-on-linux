@@ -502,6 +502,23 @@ not depend on it. `/System/Library/CoreServices/.SystemVersionPlatform.plist`
 is a relative link to `SystemVersion.plist`, as on macOS, and `lsregister -h`
 exits 255.
 
+### HID event-status parameters
+
+iokitd publishes `IOService:/IOResources/IOHIDSystem` as macOS does, so
+`NXOpenEventStatus()` returns a usable handle and `IOHIDGetParameter`,
+`IOHIDCopyCFTypeParameter`, `IOHIDSetParameter` and `IOHIDSetCFTypeParameter`
+work through its `HIDParameters` dictionary (the League game reads and sets
+`HIDMouseAcceleration`). The values start at the stock macOS 15.5 settings
+measured on the reference Mac: mouse and pointer acceleration 0.6875 (45056 as
+IOFixed), scroll acceleration 0.3125 (20480), a 500 ms double-click time, a
+500 ms initial key repeat and an 83 ms key repeat; like that Mac, there is no
+default trackpad acceleration. A value a program sets is remembered by iokitd
+for the rest of the Darling session and returned by later reads. Nothing is
+applied to the Linux host's pointer or keyboard and no preference is written
+(System Settings, not this API, writes `com.apple.mouse.scaling` on macOS).
+Only the parameter connection opens; the window server connection stays
+unsupported.
+
 ## Guest account
 
 `darling` writes the prefix's `/etc/passwd`, `/etc/master.passwd` and
