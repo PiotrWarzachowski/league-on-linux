@@ -4893,7 +4893,7 @@ index 4319355..52536b9 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
-index 8fabdda..e47825e 100644
+index 8fabdda..31b7665 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
 @@ -9,6 +9,7 @@
@@ -4904,50 +4904,23 @@ index 8fabdda..e47825e 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
  
-@@ -17,18 +18,28 @@ extern void* memcpy(void* destination, const void* source, size_t n);
- extern size_t strnlen(const char* string, size_t max_length);
- extern char* strncpy(char* destination, const char* source, size_t length);
+@@ -19,12 +20,14 @@ extern char* strncpy(char* destination, const char* source, size_t length);
  extern size_t strlcpy(char* destination, const char* source, size_t size);
-+extern int strncmp(const char* a, const char* b, size_t length);
  
  static sysctl_handler(handle_route);
 -static int do_iflist(void* old, unsigned long* oldlen);
 +static int do_iflist(void* old, unsigned long* oldlen, int v2);
  
  #define LINUX_SIOCGIFCONF 0x8912
-+#define LINUX_SIOCGIFFLAGS 0x8913
  #define LINUX_SIOCGIFHWADDR 0x8927
  #define LINUX_SIOCGIFBRDADDR 0x8919
  #define LINUX_SIOCGIFNETMASK 0x891b
 +#define LINUX_SIOCGIFMTU 0x8921
++#define LINUX_SIOCGIFINDEX 0x8933
  #define LINUX_IFNAMSIZ 16
  
  #define MAC_LENGTH 6
- 
-+// Linux hardware types (SIOCGIFHWADDR sa_family) and the BSD link types they map to.
-+#define LINUX_ARPHRD_ETHER 1
-+#define LINUX_ARPHRD_LOOPBACK 772
-+#define BSD_IFT_OTHER 0x1
-+#define BSD_IFT_ETHER 0x6
-+#define BSD_IFT_LOOP 0x18
-+
- struct linux_sockaddr {
- 	unsigned short sa_family;
- 	char sa_data[14];
-@@ -62,8 +73,10 @@ struct linux_ifreq {
- 	};
- };
- 
--// arbitrary number; only exists to avoid blowing up the stack
--#define IFC_MAX_INTERFACES 5
-+// Linux lists one record per IPv4 address; this bounds the stack buffer for them.
-+// darling-lol: was 5, which dropped every address after the fifth (a host with a
-+// few container bridges lost its primary interface from getifaddrs).
-+#define IFC_MAX_INTERFACES 64
- 
- struct linux_ifconf {
- 	int lifc_len;
-@@ -79,6 +92,7 @@ enum {
+@@ -79,6 +82,7 @@ enum {
  
  enum {
  	_NET_RT_IFLIST = 3,
@@ -4955,128 +4928,118 @@ index 8fabdda..e47825e 100644
  };
  
  const struct known_sysctl sysctls_net[] = {
-@@ -88,13 +102,23 @@ const struct known_sysctl sysctls_net[] = {
+@@ -88,117 +92,40 @@ const struct known_sysctl sysctls_net[] = {
  	{ .oid = -1 },
  };
  
-+#define SAME_FIELD(field) (__builtin_offsetof(struct if_msghdr, field) == __builtin_offsetof(struct if_msghdr2, field))
-+_Static_assert(SAME_FIELD(ifm_msglen) && SAME_FIELD(ifm_version) && SAME_FIELD(ifm_type)
-+	&& SAME_FIELD(ifm_addrs) && SAME_FIELD(ifm_flags) && SAME_FIELD(ifm_index), "if_msghdr2 prefix");
-+#undef SAME_FIELD
-+
- static unsigned long round_up_sizeof_u32(unsigned long number) {
- 	return (number + (sizeof(uint32_t) - 1)) & ~(sizeof(uint32_t) - 1);
+-static unsigned long round_up_sizeof_u32(unsigned long number) {
+-	return (number + (sizeof(uint32_t) - 1)) & ~(sizeof(uint32_t) - 1);
++// darling-lol: v2 answers NET_RT_IFLIST2, whose link records are RTM_IFINFO2
++// (struct if_msghdr2). Every interface and its IPv4 and IPv6 addresses, under their
++// macOS names and Linux ifindexes (helper/network/route.c, "interface list").
++static int do_iflist(void* old, unsigned long* oldlen, int v2) {
++	return darling_iflist_sysctl(old, oldlen, v2);
  }
  
 -static int do_iflist(void* old, unsigned long* oldlen) {
-+// darling-lol: v2 answers NET_RT_IFLIST2, whose link records are RTM_IFINFO2
-+// (struct if_msghdr2); the address records are the same. Interfaces carry their
-+// macOS names (helper/network/route.c, "interface names").
-+static int do_iflist(void* old, unsigned long* oldlen, int v2) {
- 	// we only do IPv4 addresses for now
- 	int tmp_sock;
-+	struct darling_ifmap map;
-+	char bsd_name[DARLING_IFNAMSIZ];
- 	char buf[IFC_MAX_INTERFACES * sizeof(struct linux_ifreq)];
- 	struct linux_ifconf lifc = {
- 		.lifc_len = sizeof(buf),
-@@ -109,46 +133,75 @@ static int do_iflist(void* old, unsigned long* oldlen) {
- 
- 	if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFCONF, &lifc)) < 0)
- 		goto out;
-+	darling_ifmap_load(&map, NULL);
- 
- 	for (int i = 0; i < lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
- 		struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
--		size_t name_len = strnlen(curr->lifr_name, sizeof(curr->lifr_name));
-+		darling_ifmap_name(&map, curr->lifr_name, bsd_name);
-+		size_t name_len = strnlen(bsd_name, sizeof(bsd_name));
- 		size_t additional_sockaddr_len = name_len + MAC_LENGTH;
- 		additional_sockaddr_len = (additional_sockaddr_len <= sizeof(((struct sockaddr_dl*)NULL)->sdl_data)) ? 0 : (additional_sockaddr_len - sizeof(((struct sockaddr_dl*)NULL)->sdl_data));
--		size_t ifm_length = sizeof(struct if_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr_dl) + additional_sockaddr_len);
-+		size_t ifm_header = v2 ? sizeof(struct if_msghdr2) : sizeof(struct if_msghdr);
-+		size_t ifm_length = ifm_header + round_up_sizeof_u32(sizeof(struct sockaddr_dl) + additional_sockaddr_len);
- 		size_t ifam_length = sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)) * 3;
- 		// technically not correct; SIOCGIFCONF could return the same interfaces in a different order on each call
- 		// but this is enough for our purposes
- 		size_t iface_idx = (i / sizeof(struct linux_ifreq)) + 1;
- 
- 		if (old && *oldlen >= total_len + ifm_length) {
-+			// if_msghdr and if_msghdr2 share their first fields, up to ifm_index
- 			struct if_msghdr* ifm = (void*)old_ptr;
--			struct sockaddr_dl* dl = (void*)(old_ptr + sizeof(struct if_msghdr));
-+			struct if_msghdr2* ifm2 = (void*)old_ptr;
-+			struct sockaddr_dl* dl = (void*)(old_ptr + ifm_header);
- 			struct linux_ifreq tmp;
- 
- 			memset(old_ptr, 0, ifm_length);
- 
- 			ifm->ifm_msglen = ifm_length;
- 			ifm->ifm_index = iface_idx;
--			ifm->ifm_type = RTM_IFINFO;
-+			ifm->ifm_type = v2 ? RTM_IFINFO2 : RTM_IFINFO;
- 			ifm->ifm_version = RTM_VERSION;
- 			ifm->ifm_addrs = RTA_IFP;
- 
- 			dl->sdl_len = sizeof(struct sockaddr_dl) + additional_sockaddr_len;
- 			dl->sdl_family = AF_LINK;
- 			dl->sdl_index = ifm->ifm_index;
--			/* dl->sdl_type = 0; */ // TODO: determine this somehow
- 			dl->sdl_nlen = name_len;
- 			dl->sdl_alen = MAC_LENGTH;
- 			dl->sdl_slen = 0; // ???
- 
--			memcpy(dl->sdl_data, curr->lifr_name, name_len);
-+			memcpy(dl->sdl_data, bsd_name, name_len);
-+
-+			/* Interface-list consumers (including Chromium) discard adapters
-+			 * without IFF_UP. Populate actual flags instead of leaving zero.
-+			 * The low ten flags share values; Linux multicast differs. */
-+			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
-+			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFFLAGS, &tmp)) < 0)
-+				goto out;
-+			unsigned short linux_flags = (unsigned short)tmp.lifr_flags;
-+			ifm->ifm_flags = linux_flags & 0x03ff;
-+			if (linux_flags & 0x1000) ifm->ifm_flags |= IFF_MULTICAST;
- 
- 			// grab the MAC
- 			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
- 			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFHWADDR, &tmp)) < 0)
- 				goto out;
--			memcpy(LLADDR(dl), tmp.lifr_hwaddr.sa_data, MAC_LENGTH);
-+			// Consumers that look for a hardware address select the link entry by type
-+			// (Ethernet) and skip anything else; only Ethernet has an address to copy.
-+			if (tmp.lifr_hwaddr.sa_family == LINUX_ARPHRD_ETHER) {
-+				dl->sdl_type = BSD_IFT_ETHER;
-+				memcpy(LLADDR(dl), tmp.lifr_hwaddr.sa_data, MAC_LENGTH);
-+			} else {
-+				dl->sdl_type = (tmp.lifr_hwaddr.sa_family == LINUX_ARPHRD_LOOPBACK) ? BSD_IFT_LOOP : BSD_IFT_OTHER;
-+				dl->sdl_alen = 0;
-+			}
-+			if (v2) {
-+				ifm2->ifm_data.ifi_type = dl->sdl_type;
-+				ifm2->ifm_data.ifi_addrlen = dl->sdl_alen;
-+			} else {
-+				ifm->ifm_data.ifi_type = dl->sdl_type;
-+				ifm->ifm_data.ifi_addrlen = dl->sdl_alen;
-+			}
- 
- 			old_ptr += ifm_length;
- 		}
-@@ -200,6 +253,46 @@ out:
- 	return status;
- };
- 
-+// darling-lol: the index NET_RT_IFLIST gives interface name (its position in
-+// SIOCGIFCONF, from 1) and its MTU, so routing messages name the interface the
-+// way getifaddrs and if_indextoname see it. 0 when found, -1 otherwise.
+-	// we only do IPv4 addresses for now
++// darling-lol: the index NET_RT_IFLIST gives the Linux interface name (its Linux
++// ifindex) and its MTU, so routing messages name the interface the way getifaddrs
++// and if_indextoname see it. 0 when found, -1 otherwise.
 +int darling_iflist_lookup(const char* name, int* index, int* mtu) {
-+	int tmp_sock;
-+	char buf[IFC_MAX_INTERFACES * sizeof(struct linux_ifreq)];
-+	struct linux_ifconf lifc = {
-+		.lifc_len = sizeof(buf),
-+		.lifc_buf = buf,
-+	};
+ 	int tmp_sock;
+-	char buf[IFC_MAX_INTERFACES * sizeof(struct linux_ifreq)];
+-	struct linux_ifconf lifc = {
+-		.lifc_len = sizeof(buf),
+-		.lifc_buf = buf,
+-	};
+-	int status = 0;
+-	char* old_ptr = old;
+-	unsigned long total_len = 0;
+-
+-	if ((status = tmp_sock = sys_socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+-		goto out;
+-
+-	if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFCONF, &lifc)) < 0)
+-		goto out;
+-
+-	for (int i = 0; i < lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
+-		struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
+-		size_t name_len = strnlen(curr->lifr_name, sizeof(curr->lifr_name));
+-		size_t additional_sockaddr_len = name_len + MAC_LENGTH;
+-		additional_sockaddr_len = (additional_sockaddr_len <= sizeof(((struct sockaddr_dl*)NULL)->sdl_data)) ? 0 : (additional_sockaddr_len - sizeof(((struct sockaddr_dl*)NULL)->sdl_data));
+-		size_t ifm_length = sizeof(struct if_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr_dl) + additional_sockaddr_len);
+-		size_t ifam_length = sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)) * 3;
+-		// technically not correct; SIOCGIFCONF could return the same interfaces in a different order on each call
+-		// but this is enough for our purposes
+-		size_t iface_idx = (i / sizeof(struct linux_ifreq)) + 1;
+-
+-		if (old && *oldlen >= total_len + ifm_length) {
+-			struct if_msghdr* ifm = (void*)old_ptr;
+-			struct sockaddr_dl* dl = (void*)(old_ptr + sizeof(struct if_msghdr));
+-			struct linux_ifreq tmp;
+-
+-			memset(old_ptr, 0, ifm_length);
+-
+-			ifm->ifm_msglen = ifm_length;
+-			ifm->ifm_index = iface_idx;
+-			ifm->ifm_type = RTM_IFINFO;
+-			ifm->ifm_version = RTM_VERSION;
+-			ifm->ifm_addrs = RTA_IFP;
+-
+-			dl->sdl_len = sizeof(struct sockaddr_dl) + additional_sockaddr_len;
+-			dl->sdl_family = AF_LINK;
+-			dl->sdl_index = ifm->ifm_index;
+-			/* dl->sdl_type = 0; */ // TODO: determine this somehow
+-			dl->sdl_nlen = name_len;
+-			dl->sdl_alen = MAC_LENGTH;
+-			dl->sdl_slen = 0; // ???
+-
+-			memcpy(dl->sdl_data, curr->lifr_name, name_len);
+-
+-			// grab the MAC
+-			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
+-			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFHWADDR, &tmp)) < 0)
+-				goto out;
+-			memcpy(LLADDR(dl), tmp.lifr_hwaddr.sa_data, MAC_LENGTH);
+-
+-			old_ptr += ifm_length;
+-		}
+-		total_len += ifm_length;
+-
+-		if (old && *oldlen >= total_len + ifam_length) {
+-			struct ifa_msghdr* ifam = (void*)old_ptr;
+-			struct sockaddr* netmask = (void*)(old_ptr + sizeof(struct ifa_msghdr));
+-			struct sockaddr* ip_addr = (void*)(old_ptr + sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)));
+-			struct sockaddr* broad_addr = (void*)(old_ptr + sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)) * 2);
+-			struct linux_ifreq tmp;
+-
+-			memset(old_ptr, 0, ifam_length);
+-
+-			ifam->ifam_msglen = ifam_length;
+-			ifam->ifam_index = iface_idx;
+-			ifam->ifam_type = RTM_NEWADDR;
+-			ifam->ifam_version = RTM_VERSION;
+-			ifam->ifam_addrs = RTA_NETMASK | RTA_IFA | RTA_BRD;
+-
+-			sockaddr_fixup_from_linux((struct sockaddr_fixup*)ip_addr, &curr->lifr_addr, sizeof(struct linux_sockaddr));
+-
+-			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
+-
+-			// get the netmask
+-			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFNETMASK, &tmp)) < 0)
+-				goto out;
+-			sockaddr_fixup_from_linux((struct sockaddr_fixup*)netmask, &tmp.lifr_netmask, sizeof(struct linux_sockaddr));
+-
+-			// get the broadcast address
+-			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFBRDADDR, &tmp)) < 0)
+-				goto out;
+-			sockaddr_fixup_from_linux((struct sockaddr_fixup*)broad_addr, &tmp.lifr_broadaddr, sizeof(struct linux_sockaddr));
+-
+-			old_ptr += ifam_length;
+-		}
+-		total_len += ifam_length;
++	struct linux_ifreq tmp;
 +	int status = -1;
 +
 +	*index = 0;
@@ -5084,33 +5047,34 @@ index 8fabdda..e47825e 100644
 +	if ((tmp_sock = sys_socket(AF_INET, SOCK_DGRAM, 0)) < 0)
 +		return -1;
 +
-+	if (__real_ioctl(tmp_sock, LINUX_SIOCGIFCONF, &lifc) >= 0) {
-+		for (int i = 0; i + (int)sizeof(struct linux_ifreq) <= lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
-+			struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
-+			if (strncmp(curr->lifr_name, name, LINUX_IFNAMSIZ) != 0)
-+				continue;
-+			*index = (i / sizeof(struct linux_ifreq)) + 1;
-+			status = 0;
-+			break;
-+		}
-+	}
-+
-+	if (status == 0) {
-+		struct linux_ifreq tmp;
++	memset(&tmp, 0, sizeof(tmp));
++	strncpy(tmp.lifr_name, name, sizeof(tmp.lifr_name) - 1);
++	if (__real_ioctl(tmp_sock, LINUX_SIOCGIFINDEX, &tmp) >= 0 && tmp.lifr_ifindex > 0) {
++		*index = tmp.lifr_ifindex;
++		status = 0;
 +		memset(&tmp, 0, sizeof(tmp));
 +		strncpy(tmp.lifr_name, name, sizeof(tmp.lifr_name) - 1);
 +		if (__real_ioctl(tmp_sock, LINUX_SIOCGIFMTU, &tmp) >= 0)
 +			*mtu = tmp.lifr_mtu;
-+	}
-+
+ 	}
+ 
+-	// we succeeded if we got here
+-	status = 0;
+-
+-out:
+-	if (tmp_sock >= 0) {
+-		// ignore errors while closing
+-		close_internal(tmp_sock);
+-	}
+-	*oldlen = total_len;
 +	close_internal(tmp_sock);
-+	return status;
+ 	return status;
+-};
 +}
-+
+ 
  static sysctl_handler(handle_route) {
  	int status = 0;
- 
-@@ -211,7 +304,16 @@ static sysctl_handler(handle_route) {
+@@ -211,7 +138,16 @@ static sysctl_handler(handle_route) {
  	// name[4] is the desired operation
  	switch (name[4]) {
  		case _NET_RT_IFLIST:
@@ -11255,10 +11219,10 @@ index 7fd6d41..cbcef44 100644
  	if (linux_flags == LINUX_AT_INVALID)
 
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
-index f890ab2..49ee4e5 100644
+index f890ab2..9ec450b 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
-@@ -2,23 +2,338 @@
+@@ -2,23 +2,336 @@
  
  #include <sys/errno.h>
  #include <sys/socket.h>
@@ -11406,12 +11370,9 @@ index f890ab2..49ee4e5 100644
 +	switch (cmd)
 +	{
 +		case SIOCGIFFLAGS:
-+		{
-+			// The low ten flags share their values; Linux's multicast flag differs.
-+			unsigned short flags = (unsigned short) lifr.lifr_flags;
-+			ifr->ifr_flags = (short) ((flags & 0x03ff) | ((flags & 0x1000) ? IFF_MULTICAST : 0));
++			// The flags getifaddrs shows (helper/network/route.c, darling_ifflags_bsd).
++			ifr->ifr_flags = (short) darling_ifflags_bsd((unsigned short) lifr.lifr_flags);
 +			break;
-+		}
 +		case SIOCGIFMTU:
 +			ifr->ifr_mtu = lifr.lifr_mtu;
 +			break;
@@ -11509,7 +11470,8 @@ index f890ab2..49ee4e5 100644
 +				dl = (struct sockaddr_dl*) &ifr->ifr_addr;
 +				dl->sdl_len = dl_len;
 +				dl->sdl_family = AF_LINK;
-+				dl->sdl_index = (i / sizeof(struct linux_ifconf_req)) + 1;
++				// The Linux ifindex, as in getifaddrs and if_nametoindex.
++				dl->sdl_index = darling_ifmap_index(&map, curr->lifr_name);
 +				dl->sdl_nlen = name_len;
 +				memcpy(dl->sdl_data, bsd_name, name_len);
 +
@@ -14025,10 +13987,10 @@ index acd83d8..d82a48a 100644
  #endif // LINUX_PROC_INFO_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
 new file mode 100644
-index 0000000..b59d233
+index 0000000..688d7f9
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,99 @@
 +#ifndef NETWORK_ROUTE_H
 +#define NETWORK_ROUTE_H
 +
@@ -14043,7 +14005,8 @@ index 0000000..b59d233
 +long darling_route_socket_write(int fd, const void* buf, int len);
 +long darling_route_dump(int af, int op, int arg, void* old, unsigned long* oldlen);
 +
-+// sysctl_net.c: the index and MTU NET_RT_IFLIST gives the interface name
++// sysctl_net.c: the index (the Linux ifindex, as NET_RT_IFLIST gives it) and MTU of
++// the Linux interface name. 0 when found, -1 otherwise.
 +int darling_iflist_lookup(const char* name, int* index, int* mtu);
 +
 +// The Linux interface the IPv4 default route uses (`route get default`), or -1.
@@ -14071,10 +14034,14 @@ index 0000000..b59d233
 +	char linux_name[DARLING_IFNAMSIZ];
 +	char name[DARLING_IFNAMSIZ]; // the macOS name
 +	int index; // the Linux ifindex
++	unsigned int flags; // Linux IFF_* (ifi_flags)
++	unsigned int mtu;
 +	unsigned short type; // Linux ARPHRD_*
 +	unsigned char link; // the rtnetlink link kind, as a LOLIF_LINK_* value
 +	unsigned char parent; // has a parent device (sysfs "device"): a hardware interface
 +	unsigned char kind; // DARLING_IF_*
++	unsigned char alen; // hardware address length: 6 for an Ethernet address, else 0
++	unsigned char addr[6]; // hardware address
 +};
 +
 +struct darling_ifmap {
@@ -14092,6 +14059,35 @@ index 0000000..b59d233
 +// The Linux interface for a macOS name (IFNAMSIZ bytes) into out: 0, or -1 when no
 +// interface has that name.
 +int darling_ifmap_linux(const struct darling_ifmap* map, const char* name, char* out);
++// The Linux ifindex of a Linux interface (an "eth0:1" label is eth0's), or 0.
++int darling_ifmap_index(const struct darling_ifmap* map, const char* linux_name);
++// Linux interface flags (IFF_*) as macOS presents them (route.c, "interface names").
++unsigned int darling_ifflags_bsd(unsigned int linux_flags);
++
++// darling-lol: every interface and its IPv4 and IPv6 addresses (route.c, "interface list")
++#define DARLING_IFADDR_MAX 256
++
++struct darling_ifaddr {
++	int index; // the Linux ifindex of its interface
++	unsigned char family; // BSD AF_INET or AF_INET6
++	unsigned char prefixlen;
++	unsigned char has_dst; // dst holds the IPv4 broadcast address or the peer
++	unsigned char addr[16];
++	unsigned char dst[16];
++};
++
++struct darling_ifaddrs {
++	int count;
++	struct darling_ifaddr entries[DARLING_IFADDR_MAX];
++};
++
++struct darling_iflist {
++	struct darling_ifmap map;
++	struct darling_ifaddrs addrs;
++};
++
++// NET_RT_IFLIST (v2 0) or NET_RT_IFLIST2 (v2 1) into old (*oldlen bytes; NULL measures).
++long darling_iflist_sysctl(void* old, unsigned long* oldlen, int v2);
 +
 +#endif // NETWORK_ROUTE_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
@@ -14109,16 +14105,18 @@ index 7ea52f0..3cf65b9 100644
  #endif // LINUX_STATFS_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
 new file mode 100644
-index 0000000..8089c1e
+index 0000000..8c2b954
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
-@@ -0,0 +1,1036 @@
+@@ -0,0 +1,1548 @@
 +#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
 +
 +#include <sys/errno.h>
 +#include <sys/socket.h>
 +#include <net/route.h>
++#include <net/if.h>
 +#include <net/if_dl.h>
++#include <net/if_types.h>
 +#include <netinet/in.h>
 +
 +#include <darling/emulation/common/base.h>
@@ -14528,7 +14526,10 @@ index 0000000..8089c1e
 +#define LOLIF_NLMSG_ERROR 2
 +#define LOLIF_NLMSG_DONE 3
 +#define LOLIF_RTM_NEWLINK 16
++#define LOLIF_RTM_NEWADDR 20
++#define LOLIF_IFLA_ADDRESS 1
 +#define LOLIF_IFLA_IFNAME 3
++#define LOLIF_IFLA_MTU 4
 +#define LOLIF_IFLA_LINKINFO 18
 +#define LOLIF_IFLA_PARENT_DEV_NAME 56
 +#define LOLIF_IFLA_INFO_KIND 1
@@ -14541,6 +14542,22 @@ index 0000000..8089c1e
 +#define LOLIF_ARPHRD_SIT 776
 +#define LOLIF_ARPHRD_IPGRE 778
 +#define LOLIF_ARPHRD_IP6GRE 823
++#define LOLIF_IFA_ADDRESS 1
++#define LOLIF_IFA_LOCAL 2
++#define LOLIF_IFA_BROADCAST 4
++#define LOLIF_LINUX_AF_INET 2
++#define LOLIF_LINUX_AF_INET6 10
++#define LOLIF_AF_INET 2 // BSD
++#define LOLIF_AF_LINK 18
++#define LOLIF_AF_INET6 30
++#define LOLIF_IFF_BROADCAST 0x2
++#define LOLIF_IFF_LOOPBACK 0x8
++#define LOLIF_IFF_POINTOPOINT 0x10
++#define LOLIF_IFF_NOTRAILERS 0x20
++#define LOLIF_IFF_NOARP 0x80
++#define LOLIF_IFF_SIMPLEX 0x800
++#define LOLIF_IFF_MULTICAST 0x8000
++#define LOLIF_LINUX_IFF_MULTICAST 0x1000
 +
 +enum {
 +	LOLIF_LINK_NONE, // no link kind: a hardware driver
@@ -14644,6 +14661,7 @@ index 0000000..8089c1e
 +	memset(&e, 0, sizeof(e));
 +	e.type = lolif_u16(p + 2);
 +	e.index = (int) lolif_u32(p + 4);
++	e.flags = lolif_u32(p + 8);
 +	while (at + 4 <= len)
 +	{
 +		int alen = lolif_u16(p + at), atype = lolif_u16(p + at + 2) & LOLIF_NLA_TYPE_MASK;
@@ -14651,6 +14669,13 @@ index 0000000..8089c1e
 +			break;
 +		if (atype == LOLIF_IFLA_IFNAME)
 +			lolif_copy(e.linux_name, (const char*) p + at + 4, alen - 4, '\0');
++		else if (atype == LOLIF_IFLA_MTU && alen >= 8)
++			e.mtu = lolif_u32(p + at + 4);
++		else if (atype == LOLIF_IFLA_ADDRESS && alen == 4 + (int) sizeof(e.addr) && e.type == LOLIF_ARPHRD_ETHER)
++		{
++			e.alen = sizeof(e.addr);
++			memcpy(e.addr, p + at + 4, sizeof(e.addr));
++		}
 +		else if (atype == LOLIF_IFLA_PARENT_DEV_NAME)
 +			e.parent = 1;
 +		else if (atype == LOLIF_IFLA_LINKINFO)
@@ -14686,9 +14711,81 @@ index 0000000..8089c1e
 +	map->count++;
 +}
 +
-+/* One read of an RTM_GETLINK dump (len bytes): 1 at its end, -1 for an error or a
-+ * malformed message, 0 when the dump goes on. */
-+static int lolif_parse(struct darling_ifmap* map, const unsigned char* buf, int len, int* overflow)
++/* One RTM_NEWADDR message after its nlmsghdr: struct ifaddrmsg, then attributes.
++ * IFA_LOCAL is the address and IFA_ADDRESS, when it differs, the peer of a
++ * point-to-point link; without IFA_LOCAL (IPv6) IFA_ADDRESS is the address.
++ * Entries keep the dump's order. */
++static void lolif_add_addr(struct darling_ifaddrs* addrs, const unsigned char* p, int len, int* overflow)
++{
++	struct darling_ifaddr a;
++	const unsigned char *address = NULL, *local = NULL, *broadcast = NULL;
++	int at = 8, size;
++
++	if (len < 8)
++		return;
++	memset(&a, 0, sizeof(a));
++	if (p[0] == LOLIF_LINUX_AF_INET)
++	{
++		a.family = LOLIF_AF_INET;
++		size = 4;
++	}
++	else if (p[0] == LOLIF_LINUX_AF_INET6)
++	{
++		a.family = LOLIF_AF_INET6;
++		size = 16;
++	}
++	else
++		return;
++	a.prefixlen = p[1];
++	a.index = (int) lolif_u32(p + 4);
++	if (a.prefixlen > size * 8 || a.index <= 0)
++		return;
++	while (at + 4 <= len)
++	{
++		int alen = lolif_u16(p + at), atype = lolif_u16(p + at + 2) & LOLIF_NLA_TYPE_MASK;
++		if (alen < 4 || alen > len - at)
++			break;
++		if (alen == 4 + size)
++		{
++			if (atype == LOLIF_IFA_ADDRESS)
++				address = p + at + 4;
++			else if (atype == LOLIF_IFA_LOCAL)
++				local = p + at + 4;
++			else if (atype == LOLIF_IFA_BROADCAST)
++				broadcast = p + at + 4;
++		}
++		at += (alen + 3) & ~3;
++	}
++	if (local == NULL || (address != NULL && memcmp(local, address, size) == 0))
++	{
++		if (local == NULL)
++			local = address;
++		address = NULL;
++	}
++	if (local == NULL)
++		return;
++	memcpy(a.addr, local, size);
++	/* IPv4 shows the broadcast address, the peer, or the address itself (macOS
++	 * gives every IPv4 address one); IPv6 only a peer. */
++	if (broadcast == NULL && address == NULL && size == 4)
++		address = local;
++	if (broadcast != NULL || address != NULL)
++	{
++		a.has_dst = 1;
++		memcpy(a.dst, broadcast != NULL ? broadcast : address, size);
++	}
++	if (addrs->count == DARLING_IFADDR_MAX)
++	{
++		*overflow = 1;
++		return;
++	}
++	addrs->entries[addrs->count++] = a;
++}
++
++/* One read of an RTM_GETLINK (into map) or RTM_GETADDR (into addrs) dump (len
++ * bytes): 1 at its end, -1 for an error or a malformed message, 0 when the dump
++ * goes on. */
++static int lolif_parse(struct darling_ifmap* map, struct darling_ifaddrs* addrs, const unsigned char* buf, int len, int* overflow)
 +{
 +	int at = 0;
 +	while (at + 16 <= len)
@@ -14701,8 +14798,10 @@ index 0000000..8089c1e
 +			return 1;
 +		if (type == LOLIF_NLMSG_ERROR)
 +			return -1;
-+		if (type == LOLIF_RTM_NEWLINK)
++		if (type == LOLIF_RTM_NEWLINK && map != NULL)
 +			lolif_add_link(map, buf + at + 16, (int) mlen - 16, overflow);
++		else if (type == LOLIF_RTM_NEWADDR && addrs != NULL)
++			lolif_add_addr(addrs, buf + at + 16, (int) mlen - 16, overflow);
 +		at += (int) ((mlen + 3) & ~3u);
 +	}
 +	return 0;
@@ -14803,7 +14902,8 @@ index 0000000..8089c1e
 +	}
 +}
 +
-+void darling_ifmap_name(const struct darling_ifmap* map, const char* linux_name, char* out)
++/* The entry of a Linux interface; an "eth0:1" label is eth0's. */
++static const struct darling_ifmap_entry* lolif_find(const struct darling_ifmap* map, const char* linux_name)
 +{
 +	char base[DARLING_IFNAMSIZ];
 +	int i;
@@ -14813,14 +14913,44 @@ index 0000000..8089c1e
 +		for (i = 0; i < map->count; i++)
 +		{
 +			if (lolif_same(map->entries[i].linux_name, base))
-+			{
-+				memcpy(out, map->entries[i].name, DARLING_IFNAMSIZ);
-+				return;
-+			}
++				return &map->entries[i];
 +		}
 +	}
-+	if (!lolif_copy(out, linux_name, DARLING_IFNAMSIZ, '\0'))
++	return NULL;
++}
++
++void darling_ifmap_name(const struct darling_ifmap* map, const char* linux_name, char* out)
++{
++	const struct darling_ifmap_entry* e = lolif_find(map, linux_name);
++
++	if (e != NULL)
++		memcpy(out, e->name, DARLING_IFNAMSIZ);
++	else if (!lolif_copy(out, linux_name, DARLING_IFNAMSIZ, '\0'))
 +		out[0] = '\0';
++}
++
++int darling_ifmap_index(const struct darling_ifmap* map, const char* linux_name)
++{
++	const struct darling_ifmap_entry* e = lolif_find(map, linux_name);
++	return e != NULL ? e->index : 0;
++}
++
++/* The low ten flags share their values; Linux's multicast flag differs. macOS
++ * marks loopback and point-to-point interfaces multicast and never NOARP, and
++ * Ethernet-like (broadcast) interfaces SIMPLEX and NOTRAILERS: an active NIC is
++ * 0x8863 <UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST>, lo0 0x8049 and a utun
++ * 0x8051, as on macOS 15.5. */
++unsigned int darling_ifflags_bsd(unsigned int linux_flags)
++{
++	unsigned int flags = linux_flags & 0x03ff;
++
++	if (linux_flags & LOLIF_LINUX_IFF_MULTICAST)
++		flags |= LOLIF_IFF_MULTICAST;
++	if (flags & (LOLIF_IFF_LOOPBACK | LOLIF_IFF_POINTOPOINT))
++		flags = (flags & ~LOLIF_IFF_NOARP) | LOLIF_IFF_MULTICAST;
++	else if (flags & LOLIF_IFF_BROADCAST)
++		flags |= LOLIF_IFF_SIMPLEX | LOLIF_IFF_NOTRAILERS;
++	return flags;
 +}
 +
 +int darling_ifmap_linux(const struct darling_ifmap* map, const char* name, char* out)
@@ -14844,6 +14974,281 @@ index 0000000..8089c1e
 +	return 0;
 +}
 +// END interface names
++
++// BEGIN interface list
++/* darling-lol: NET_RT_IFLIST and NET_RT_IFLIST2, which getifaddrs, if_nameindex,
++ * if_nametoindex and if_indextoname read, as macOS 15.5 lays them out: one
++ * RTM_IFINFO (RTM_IFINFO2) per interface, up or down, with or without addresses,
++ * in index order, each followed by one RTM_NEWADDR per IPv4 and IPv6 address. An
++ * interface's index is its Linux ifindex, which IPv6 scope ids, IP_BOUND_IF and the
++ * routing socket's replies use too; lo0 is 1 as on a Mac. Built from one link dump
++ * and one address dump (darling_iflist_sysctl).
++ *
++ * As on macOS, an IPv4 address carries a netmask cut after its last nonzero byte
++ * (a /24 mask is 7 bytes long) and a broadcast or destination address; an IPv6
++ * address a full netmask, a destination only on loopback and point-to-point links
++ * (an empty one when there is none), and a link-local address its scope (the
++ * interface index) in bytes 2 and 3, the KAME way: getifaddrs moves it to
++ * sin6_scope_id and clears those bytes. */
++
++#define LOLIF_RTM_VERSION 5
++#define LOLIF_RTM_IFA 0xc // RTM_NEWADDR
++#define LOLIF_RTM_IFINFO 0xe
++#define LOLIF_RTM_IFINFO2 0x12
++#define LOLIF_RTA_NETMASK 0x4
++#define LOLIF_RTA_IFP 0x10
++#define LOLIF_RTA_IFA 0x20
++#define LOLIF_RTA_BRD 0x80
++#define LOLIF_IFA_ROUTE 0x1 // RTF_UP
++#define LOLIF_IFA_CLONING 0x100 // RTF_CLONING
++#define LOLIF_IFM_LEN 112 // sizeof(struct if_msghdr)
++#define LOLIF_IFM2_LEN 160 // sizeof(struct if_msghdr2)
++#define LOLIF_IFM_DATA 16 // offsetof(struct if_msghdr, ifm_data)
++#define LOLIF_IFM2_DATA 32 // offsetof(struct if_msghdr2, ifm_data)
++#define LOLIF_IFAM_LEN 20 // sizeof(struct ifa_msghdr)
++#define LOLIF_SDL_MIN 20 // sizeof(struct sockaddr_dl)
++#define LOLIF_SIN_LEN 16
++#define LOLIF_SIN6_LEN 28
++#define LOLIF_IFT_OTHER 0x1
++#define LOLIF_IFT_ETHER 0x6
++#define LOLIF_IFT_PPP 0x17
++#define LOLIF_IFT_LOOP 0x18
++#define LOLIF_IFT_GIF 0x37
++#define LOLIF_IFT_STF 0x39
++#define LOLIF_IFT_L2VLAN 0x87
++#define LOLIF_IFT_IEEE8023ADLAG 0x88
++#define LOLIF_IFT_BRIDGE 0xd1
++
++/* The head if_msghdr, if_msghdr2 and ifa_msghdr share */
++struct lolif_msghdr {
++	unsigned short msglen;
++	unsigned char version;
++	unsigned char type;
++	int addrs;
++	int flags;
++	unsigned short index;
++	unsigned short pad;
++};
++
++/* The head struct if_data and struct if_data64 share */
++struct lolif_if_data {
++	unsigned char type;
++	unsigned char typelen;
++	unsigned char physical;
++	unsigned char addrlen;
++	unsigned char hdrlen;
++	unsigned char recvquota;
++	unsigned char xmitquota;
++	unsigned char unused1;
++	unsigned int mtu;
++};
++
++static int lolif_round(int len)
++{
++	return len > 0 ? (1 + ((len - 1) | 3)) : 4;
++}
++
++/* The link types macOS gives the interface: sdl_type in its link address and
++ * ifi_type in its interface data (a bridge is Ethernet with ifi_type IFT_BRIDGE),
++ * and the link header length. */
++static void lolif_link_type(const struct darling_ifmap_entry* e, int* sdl_type, int* ifi_type, int* hdrlen)
++{
++	*hdrlen = 0;
++	switch (e->kind)
++	{
++		case DARLING_IF_LO:
++			*sdl_type = *ifi_type = LOLIF_IFT_LOOP;
++			*hdrlen = 4;
++			return;
++		case DARLING_IF_GIF:
++			*sdl_type = *ifi_type = LOLIF_IFT_GIF;
++			return;
++		case DARLING_IF_STF:
++			*sdl_type = *ifi_type = LOLIF_IFT_STF;
++			return;
++		case DARLING_IF_PPP:
++			*sdl_type = *ifi_type = LOLIF_IFT_PPP;
++			return;
++	}
++	if (e->type != LOLIF_ARPHRD_ETHER)
++	{
++		*sdl_type = *ifi_type = LOLIF_IFT_OTHER;
++		return;
++	}
++	*sdl_type = *ifi_type = LOLIF_IFT_ETHER;
++	*hdrlen = 14;
++	if (e->kind == DARLING_IF_BRIDGE)
++		*ifi_type = LOLIF_IFT_BRIDGE;
++	else if (e->kind == DARLING_IF_VLAN)
++		*ifi_type = LOLIF_IFT_L2VLAN;
++	else if (e->kind == DARLING_IF_BOND)
++		*ifi_type = LOLIF_IFT_IEEE8023ADLAG;
++}
++
++/* An RTM_IFINFO (v2: RTM_IFINFO2) message for e at out (NULL only measures); its length. */
++static int lolif_put_ifinfo(char* out, const struct darling_ifmap_entry* e, int v2)
++{
++	struct lolif_msghdr h;
++	struct lolif_if_data d;
++	int head = v2 ? LOLIF_IFM2_LEN : LOLIF_IFM_LEN;
++	int nlen = 0, alen, dl_len, sdl_type, ifi_type, hdrlen;
++
++	while (nlen < DARLING_IFNAMSIZ - 1 && e->name[nlen])
++		nlen++;
++	lolif_link_type(e, &sdl_type, &ifi_type, &hdrlen);
++	alen = (sdl_type == LOLIF_IFT_ETHER) ? e->alen : 0;
++	dl_len = lolif_round(8 + nlen + alen);
++	if (dl_len < LOLIF_SDL_MIN)
++		dl_len = LOLIF_SDL_MIN;
++	if (out == NULL)
++		return head + dl_len;
++
++	memset(out, 0, head + dl_len);
++	memset(&h, 0, sizeof(h));
++	h.msglen = head + dl_len;
++	h.version = LOLIF_RTM_VERSION;
++	h.type = v2 ? LOLIF_RTM_IFINFO2 : LOLIF_RTM_IFINFO;
++	h.addrs = LOLIF_RTA_IFP;
++	h.flags = (int) darling_ifflags_bsd(e->flags);
++	h.index = e->index;
++	memcpy(out, &h, sizeof(h));
++
++	memset(&d, 0, sizeof(d));
++	d.type = ifi_type;
++	d.addrlen = alen;
++	d.hdrlen = hdrlen;
++	d.mtu = e->mtu;
++	memcpy(out + (v2 ? LOLIF_IFM2_DATA : LOLIF_IFM_DATA), &d, sizeof(d));
++
++	/* struct sockaddr_dl: the name, then the hardware address */
++	out[head] = dl_len;
++	out[head + 1] = LOLIF_AF_LINK;
++	memcpy(out + head + 2, &h.index, 2);
++	out[head + 4] = sdl_type;
++	out[head + 5] = nlen;
++	out[head + 6] = alen;
++	memcpy(out + head + 8, e->name, nlen);
++	memcpy(out + head + 8 + nlen, e->addr, alen);
++	return head + dl_len;
++}
++
++/* A sockaddr_in of sa_len bytes (0: an empty sockaddr); its room in the message. */
++static int lolif_put_in(char* out, const unsigned char* addr, int sa_len)
++{
++	if (out != NULL)
++	{
++		memset(out, 0, lolif_round(sa_len));
++		if (sa_len > 0)
++		{
++			out[0] = sa_len;
++			out[1] = LOLIF_AF_INET;
++			memcpy(out + 4, addr, sa_len - 4 < 4 ? sa_len - 4 : 4);
++		}
++	}
++	return lolif_round(sa_len);
++}
++
++static int lolif_link_local(const unsigned char* addr)
++{
++	return addr[0] == 0xfe && (addr[1] & 0xc0) == 0x80;
++}
++
++/* A sockaddr_in6; given an index (not for a netmask), a link-local address carries
++ * it in bytes 2-3. */
++static int lolif_put_in6(char* out, const unsigned char* addr, int index)
++{
++	if (out != NULL)
++	{
++		memset(out, 0, LOLIF_SIN6_LEN);
++		out[0] = LOLIF_SIN6_LEN;
++		out[1] = LOLIF_AF_INET6;
++		memcpy(out + 8, addr, 16);
++		if (index > 0 && lolif_link_local(addr))
++		{
++			out[8 + 2] = (index >> 8) & 0xff;
++			out[8 + 3] = index & 0xff;
++		}
++	}
++	return LOLIF_SIN6_LEN;
++}
++
++/* An RTM_NEWADDR message for address a of interface e at out (NULL only measures). */
++static int lolif_put_newaddr(char* out, const struct darling_ifmap_entry* e, const struct darling_ifaddr* a)
++{
++	struct lolif_msghdr h;
++	unsigned char mask[16];
++	int at = LOLIF_IFAM_LEN, addrs = LOLIF_RTA_NETMASK | LOLIF_RTA_IFA | LOLIF_RTA_BRD, flags, i, mask_len = 0;
++
++	memset(mask, 0, sizeof(mask));
++	for (i = 0; i < a->prefixlen; i++)
++		mask[i / 8] |= 0x80 >> (i % 8);
++
++	if (a->family == LOLIF_AF_INET)
++	{
++		for (i = 0; i < 4; i++)
++		{
++			if (mask[i])
++				mask_len = 4 + i + 1;
++		}
++		at += lolif_put_in(out ? out + at : NULL, mask, mask_len);
++		at += lolif_put_in(out ? out + at : NULL, a->addr, LOLIF_SIN_LEN);
++		at += lolif_put_in(out ? out + at : NULL, a->has_dst ? a->dst : a->addr, LOLIF_SIN_LEN);
++		flags = LOLIF_IFA_ROUTE | ((e->flags & LOLIF_IFF_BROADCAST) ? LOLIF_IFA_CLONING : 0);
++	}
++	else
++	{
++		at += lolif_put_in6(out ? out + at : NULL, mask, 0);
++		at += lolif_put_in6(out ? out + at : NULL, a->addr, e->index);
++		if (a->has_dst)
++			at += lolif_put_in6(out ? out + at : NULL, a->dst, e->index);
++		else if ((e->flags & LOLIF_IFF_LOOPBACK) && !lolif_link_local(a->addr))
++			at += lolif_put_in6(out ? out + at : NULL, a->addr, e->index); // ::1 is its own destination
++		else if (e->flags & (LOLIF_IFF_LOOPBACK | LOLIF_IFF_POINTOPOINT))
++			at += lolif_put_in(out ? out + at : NULL, NULL, 0);
++		else
++			addrs &= ~LOLIF_RTA_BRD;
++		flags = (a->prefixlen == 128) ? LOLIF_IFA_ROUTE : LOLIF_IFA_CLONING;
++	}
++
++	if (out != NULL)
++	{
++		int metric = 0;
++		memset(&h, 0, sizeof(h));
++		h.msglen = at;
++		h.version = LOLIF_RTM_VERSION;
++		h.type = LOLIF_RTM_IFA;
++		h.addrs = addrs;
++		h.flags = flags;
++		h.index = e->index;
++		memcpy(out, &h, sizeof(h));
++		memcpy(out + sizeof(h), &metric, sizeof(metric));
++	}
++	return at;
++}
++
++/* The NET_RT_IFLIST (v2: NET_RT_IFLIST2) records for list at out (NULL only
++ * measures); their length. Routing messages hold 16-bit indexes, so an interface
++ * whose ifindex does not fit is left out. */
++static long lolif_messages(const struct darling_iflist* list, int v2, char* out)
++{
++	long total = 0;
++	int i, j;
++
++	for (i = 0; i < list->map.count; i++)
++	{
++		const struct darling_ifmap_entry* e = &list->map.entries[i];
++		if (e->index <= 0 || e->index > 0xffff)
++			continue;
++		total += lolif_put_ifinfo(out ? out + total : NULL, e, v2);
++		for (j = 0; j < list->addrs.count; j++)
++		{
++			if (list->addrs.entries[j].index == e->index)
++				total += lolif_put_newaddr(out ? out + total : NULL, e, &list->addrs.entries[j]);
++		}
++	}
++	return total;
++}
++// END interface list
 +
 +static int lolrt_load(struct lolrt_route* routes, int max)
 +{
@@ -14882,11 +15287,16 @@ index 0000000..8089c1e
 +#define LINUX_SOCK_CLOEXEC 02000000
 +#define LINUX_NETLINK_ROUTE 0
 +#define LINUX_EINTR 4
++#define LINUX_PROT_READ_WRITE 3
++#define LINUX_MAP_PRIVATE_ANONYMOUS 0x22
 +#define LOLIF_RTM_GETLINK 18
++#define LOLIF_RTM_GETADDR 22
 +#define LOLIF_NLM_F_REQUEST 0x1
 +#define LOLIF_NLM_F_DUMP 0x300
 +#define LOLIF_IFLA_EXT_MASK 29
 +#define LOLIF_RTEXT_FILTER_SKIP_STATS 0x8
++// Room for one read of a dump; the kernel fills a read with at most a page or two.
++#define LOLIF_RECV_SIZE 32768
 +
 +struct lolif_request {
 +	unsigned int len; // struct nlmsghdr
@@ -14894,7 +15304,7 @@ index 0000000..8089c1e
 +	unsigned short flags;
 +	unsigned int seq;
 +	unsigned int pid;
-+	unsigned char family; // struct ifinfomsg
++	unsigned char family; // struct ifinfomsg (RTM_GETLINK) or struct ifaddrmsg (RTM_GETADDR)
 +	unsigned char pad;
 +	unsigned short ifi_type;
 +	int index;
@@ -14906,16 +15316,89 @@ index 0000000..8089c1e
 +};
 +_Static_assert(sizeof(struct lolif_request) == 40, "RTM_GETLINK request layout");
 +
-+int darling_ifmap_load(struct darling_ifmap* map, const char* default_ifname)
++_Static_assert(sizeof(struct lolif_msghdr) == __builtin_offsetof(struct ifa_msghdr, ifam_metric), "ifa_msghdr head");
++_Static_assert(LOLIF_IFAM_LEN == sizeof(struct ifa_msghdr) && LOLIF_IFM_LEN == sizeof(struct if_msghdr)
++	&& LOLIF_IFM2_LEN == sizeof(struct if_msghdr2), "routing message sizes");
++_Static_assert(__builtin_offsetof(struct if_msghdr, ifm_index) == 12 && __builtin_offsetof(struct if_msghdr2, ifm_index) == 12
++	&& __builtin_offsetof(struct ifa_msghdr, ifam_index) == 12, "message indexes");
++_Static_assert(LOLIF_IFM_DATA == __builtin_offsetof(struct if_msghdr, ifm_data)
++	&& LOLIF_IFM2_DATA == __builtin_offsetof(struct if_msghdr2, ifm_data), "if_data offsets");
++_Static_assert(__builtin_offsetof(struct if_data, ifi_mtu) == __builtin_offsetof(struct lolif_if_data, mtu)
++	&& __builtin_offsetof(struct if_data64, ifi_mtu) == __builtin_offsetof(struct lolif_if_data, mtu)
++	&& __builtin_offsetof(struct if_data, ifi_hdrlen) == 4 && __builtin_offsetof(struct if_data64, ifi_addrlen) == 3, "if_data head");
++_Static_assert(LOLIF_SDL_MIN == sizeof(struct sockaddr_dl) && LOLIF_SIN_LEN == sizeof(struct sockaddr_in)
++	&& LOLIF_SIN6_LEN == sizeof(struct sockaddr_in6) && __builtin_offsetof(struct sockaddr_in6, sin6_addr) == 8, "sockaddr sizes");
++_Static_assert(LOLIF_RTM_IFA == RTM_NEWADDR && LOLIF_RTM_IFINFO == RTM_IFINFO && LOLIF_RTM_IFINFO2 == RTM_IFINFO2
++	&& LOLIF_RTA_NETMASK == RTA_NETMASK && LOLIF_RTA_IFA == RTA_IFA && LOLIF_RTA_BRD == RTA_BRD, "RTM and RTA values");
++_Static_assert(LOLIF_AF_INET6 == AF_INET6 && LOLIF_IFF_SIMPLEX == IFF_SIMPLEX && LOLIF_IFF_MULTICAST == IFF_MULTICAST
++	&& LOLIF_IFF_NOTRAILERS == IFF_NOTRAILERS && LOLIF_IFT_BRIDGE == IFT_BRIDGE && LOLIF_IFT_STF == IFT_STF
++	&& LOLIF_IFT_GIF == IFT_GIF && LOLIF_IFT_L2VLAN == IFT_L2VLAN, "AF, IFF and IFT values");
++
++/* Anonymous pages for the dumps: a getifaddrs may run on a thread with a small
++ * stack, and the list is about 16 KiB. NULL when none are left. */
++static void* lolif_pages(unsigned long size)
++{
++#ifdef __NR_mmap2
++	long p = LINUX_SYSCALL(__NR_mmap2, 0, size, LINUX_PROT_READ_WRITE, LINUX_MAP_PRIVATE_ANONYMOUS, -1, 0);
++#else
++	long p = LINUX_SYSCALL(__NR_mmap, 0, size, LINUX_PROT_READ_WRITE, LINUX_MAP_PRIVATE_ANONYMOUS, -1, 0);
++#endif
++	return (p < 0 && p > -4096) ? NULL : (void*) p;
++}
++
++/* One rtnetlink dump (RTM_GETLINK into map, or RTM_GETADDR into addrs) on fd, read
++ * into buf. 0, or a negative BSD errno. */
++static int lolif_dump(int fd, int type, struct darling_ifmap* map, struct darling_ifaddrs* addrs,
++	unsigned char* buf, int size, int* overflow)
 +{
 +	struct lolif_request req;
 +	struct { unsigned short family, pad; unsigned int pid, groups; } kernel = { LINUX_AF_NETLINK, 0, 0, 0 };
-+	unsigned char buf[8192];
++	int ret, done = 0, reads;
++
++	memset(&req, 0, sizeof(req));
++	req.type = type;
++	req.flags = LOLIF_NLM_F_REQUEST | LOLIF_NLM_F_DUMP;
++	req.seq = type;
++	if (type == LOLIF_RTM_GETLINK)
++	{
++		req.len = sizeof(req);
++		req.attr_len = 8;
++		req.attr_type = LOLIF_IFLA_EXT_MASK;
++		req.ext_mask = LOLIF_RTEXT_FILTER_SKIP_STATS;
++	}
++	else
++		req.len = 16 + 8; // struct nlmsghdr, struct ifaddrmsg for every family
++	ret = LINUX_SYSCALL(__NR_sendto, fd, &req, req.len, 0, &kernel, sizeof(kernel));
++
++	/* A dump of a few hundred links or addresses takes a few dozen reads. */
++	for (reads = 0; ret >= 0 && done == 0 && reads < 1024; reads++)
++	{
++		ret = LINUX_SYSCALL(__NR_recvfrom, fd, buf, size, 0, NULL, NULL);
++		if (ret == -LINUX_EINTR)
++			ret = 0;
++		else if (ret > 0)
++			done = lolif_parse(map, addrs, buf, ret, overflow);
++		else if (ret == 0)
++			done = -1;
++	}
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return done == 1 ? 0 : -EIO;
++}
++
++/* The host's interfaces into map and, unless addrs is NULL, their addresses into
++ * addrs: one link dump and one address dump on one netlink socket, read into buf
++ * (size bytes). A failed dump leaves both empty. */
++static int lolif_load(struct darling_ifmap* map, struct darling_ifaddrs* addrs, const char* default_ifname,
++	unsigned char* buf, int size)
++{
 +	char def[LOLRT_IFNAMSIZ];
-+	int fd, ret, done = 0, overflow = 0, reads;
++	int fd, ret, overflow = 0, addr_overflow = 0;
 +
 +	map->count = 0;
 +	map->complete = 0;
++	if (addrs != NULL)
++		addrs->count = 0;
 +	if (default_ifname == NULL)
 +	{
 +		darling_route_default_ifname(def);
@@ -14925,38 +15408,63 @@ index 0000000..8089c1e
 +	fd = LINUX_SYSCALL(__NR_socket, LINUX_AF_NETLINK, LINUX_SOCK_RAW | LINUX_SOCK_CLOEXEC, LINUX_NETLINK_ROUTE);
 +	if (fd < 0)
 +		return errno_linux_to_bsd(fd);
-+
-+	memset(&req, 0, sizeof(req));
-+	req.len = sizeof(req);
-+	req.type = LOLIF_RTM_GETLINK;
-+	req.flags = LOLIF_NLM_F_REQUEST | LOLIF_NLM_F_DUMP;
-+	req.seq = 1;
-+	req.attr_len = 8;
-+	req.attr_type = LOLIF_IFLA_EXT_MASK;
-+	req.ext_mask = LOLIF_RTEXT_FILTER_SKIP_STATS;
-+	ret = LINUX_SYSCALL(__NR_sendto, fd, &req, sizeof(req), 0, &kernel, sizeof(kernel));
-+
-+	/* A dump of a few hundred links takes a few dozen reads. */
-+	for (reads = 0; ret >= 0 && done == 0 && reads < 1024; reads++)
-+	{
-+		ret = LINUX_SYSCALL(__NR_recvfrom, fd, buf, sizeof(buf), 0, NULL, NULL);
-+		if (ret == -LINUX_EINTR)
-+			ret = 0;
-+		else if (ret > 0)
-+			done = lolif_parse(map, buf, ret, &overflow);
-+		else if (ret == 0)
-+			done = -1;
-+	}
++	ret = lolif_dump(fd, LOLIF_RTM_GETLINK, map, NULL, buf, size, &overflow);
++	if (ret == 0 && addrs != NULL)
++		ret = lolif_dump(fd, LOLIF_RTM_GETADDR, NULL, addrs, buf, size, &addr_overflow);
 +	close_internal(fd);
 +
-+	if (ret < 0 || done != 1)
++	if (ret != 0)
 +	{
 +		map->count = 0;
-+		return ret < 0 ? errno_linux_to_bsd(ret) : -EIO;
++		if (addrs != NULL)
++			addrs->count = 0;
++		return ret;
 +	}
 +	lolif_assign(map, default_ifname);
 +	map->complete = !overflow;
 +	return 0;
++}
++
++int darling_ifmap_load(struct darling_ifmap* map, const char* default_ifname)
++{
++	unsigned char* buf = lolif_pages(LOLIF_RECV_SIZE);
++	int ret;
++
++	if (buf == NULL)
++	{
++		map->count = 0;
++		map->complete = 0;
++		return -ENOMEM;
++	}
++	ret = lolif_load(map, NULL, default_ifname, buf, LOLIF_RECV_SIZE);
++	LINUX_SYSCALL(__NR_munmap, buf, LOLIF_RECV_SIZE);
++	return ret;
++}
++
++long darling_iflist_sysctl(void* old, unsigned long* oldlen, int v2)
++{
++	unsigned long size = (sizeof(struct darling_iflist) + LOLIF_RECV_SIZE + 4095) & ~4095ul;
++	struct darling_iflist* list;
++	long ret, total;
++
++	if (oldlen == NULL)
++		return -EINVAL;
++	list = lolif_pages(size);
++	if (list == NULL)
++		return -ENOMEM;
++	ret = lolif_load(&list->map, &list->addrs, NULL, (unsigned char*) (list + 1), LOLIF_RECV_SIZE);
++	if (ret == 0)
++	{
++		/* Too small a buffer is ENOMEM with the length needed, as on macOS. */
++		total = lolif_messages(list, v2, NULL);
++		if (old != NULL && (unsigned long) total > *oldlen)
++			ret = -ENOMEM;
++		else if (old != NULL)
++			lolif_messages(list, v2, (char*) old);
++		*oldlen = total;
++	}
++	LINUX_SYSCALL(__NR_munmap, list, size);
++	return ret;
 +}
 +
 +static void lolrt_interface(const struct lolrt_route* r, int* index, unsigned int* mtu)

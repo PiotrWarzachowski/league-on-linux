@@ -329,9 +329,12 @@ class RouteWiringTests(unittest.TestCase):
         self.assertIn('\t\tcase NET_RT_DUMP:\n\t\tcase NET_RT_FLAGS:\n\t\tcase NET_RT_DUMP2:\n'
                       '\t\t\tstatus = darling_route_dump(name[3], name[4], name[5], old, oldlen);', sysctl_net)
         # Routing messages use the interface index getifaddrs/if_indextoname see: the
-        # position in SIOCGIFCONF, counted from 1, as do_iflist numbers interfaces.
-        self.assertIn('*index = (i / sizeof(struct linux_ifreq)) + 1;', sysctl_net)
-        self.assertIn('char buf[IFC_MAX_INTERFACES * sizeof(struct linux_ifreq)];', sysctl_net)
+        # Linux ifindex, which NET_RT_IFLIST gives each interface too.
+        lookup = between(sysctl_net, 'int darling_iflist_lookup(', '\nstatic sysctl_handler(handle_route) {')
+        self.assertIn('__real_ioctl(tmp_sock, LINUX_SIOCGIFINDEX, &tmp) >= 0 && tmp.lifr_ifindex > 0', lookup)
+        self.assertIn('*index = tmp.lifr_ifindex;', lookup)
+        self.assertNotIn('SIOCGIFCONF', lookup)
+        self.assertIn('return darling_iflist_sysctl(old, oldlen, v2);', sysctl_net)
         source = patched_file(ROUTE)
         self.assertIn('if (total + len > size)\n\t\t\t\treturn -ENOMEM;', source)
         cmake = patched_file(EMU + 'CMakeLists.txt')

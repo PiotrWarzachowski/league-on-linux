@@ -410,6 +410,22 @@ no devices, volumes or data.
   the `net.route` sysctl answers `NET_RT_DUMP`, `NET_RT_FLAGS` and
   `NET_RT_DUMP2`, with interface indexes matching `getifaddrs`. IPv6 routes are
   not listed.
+- `getifaddrs`, `if_nameindex`, `if_nametoindex` and `if_indextoname` see every
+  host interface, up or down, with or without addresses, as on macOS.
+  `NET_RT_IFLIST`/`NET_RT_IFLIST2` give one `RTM_IFINFO`(`2`) per interface in
+  index order, then one `RTM_NEWADDR` per IPv4 and IPv6 address, from one
+  rtnetlink link dump and one address dump per call. An interface's index is
+  its Linux ifindex, so `sdl_index`, `if_nametoindex`, IPv6 scope ids,
+  `IP_BOUND_IF`, `SIOCGIFCONF`, the routing socket's replies and the
+  `net.route` dumps agree; indexes may have gaps. Flags read as on a Mac (an
+  active NIC `0x8863`, `lo0` `0x8049`, `utun` `0x8051`), and `SIOCGIFFLAGS`
+  reports the same bits. Link records carry the Ethernet address, MTU, header
+  length and the macOS link type (a bridge is `IFT_BRIDGE`). IPv4 netmasks end
+  after their last nonzero byte and every IPv4 address has a broadcast or
+  destination; IPv6 addresses have full netmasks and a destination only on
+  loopback and point-to-point links. A link-local address carries its scope in
+  `sin6_addr` bytes 2-3, the KAME way, which `getifaddrs` moves to
+  `sin6_scope_id`.
 - Network interfaces have macOS names. `getifaddrs`,
   `if_nametoindex`/`if_indextoname`, `NET_RT_IFLIST`/`NET_RT_IFLIST2`,
   `SIOCGIFCONF`, the interface ioctls that take a name, the routing socket's
