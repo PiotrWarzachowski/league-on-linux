@@ -806,7 +806,7 @@ index 37ce9b8..6c19332 100644
 +	IOPMrootDomain::registerSelf(registry);
  }
 diff --git a/src/stubs-powermanagement.c b/src/stubs-powermanagement.c
-index a568ecc..130fb42 100644
+index a568ecc..8111f3f 100644
 --- a/src/stubs-powermanagement.c
 +++ b/src/stubs-powermanagement.c
 @@ -131,45 +131,6 @@ kern_return_t _io_pm_last_wake_time
@@ -855,7 +855,33 @@ index a568ecc..130fb42 100644
  /* Routine io_pm_declare_system_active */
  
  kern_return_t _io_pm_declare_system_active
-@@ -368,22 +329,6 @@ kern_return_t _io_ps_release_pspowersource
+@@ -188,25 +149,6 @@ kern_return_t _io_pm_declare_system_active
+ }
+ 
+ 
+-/* Routine io_pm_declare_user_active */
+-
+-kern_return_t _io_pm_declare_user_active
+-(
+-	mach_port_t server,
+-	audit_token_t token,
+-	int user_type,
+-	vm_offset_t props,
+-	mach_msg_type_number_t propsCnt,
+-	int *assertion_id,
+-	int *disableAppSleep,
+-	int *return_code
+-)
+-{
+-    STUB();
+-    return KERN_NOT_SUPPORTED;
+-}
+-
+-
+ /* Routine io_pm_declare_network_client_active */
+ 
+ kern_return_t _io_pm_declare_network_client_active
+@@ -368,22 +310,6 @@ kern_return_t _io_ps_release_pspowersource
  }
  
  
@@ -3094,10 +3120,10 @@ index 0000000..0f8ca49
 +#endif
 diff --git a/src/HostPowerInhibit.c b/src/HostPowerInhibit.c
 new file mode 100644
-index 0000000..4103f63
+index 0000000..d5948aa
 --- /dev/null
 +++ b/src/HostPowerInhibit.c
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,159 @@
 +/* Host power-save inhibitors. GPL-3.0-or-later, like iokitd. */
 +#include "HostPowerInhibit.h"
 +#include <stdio.h>
@@ -3107,7 +3133,7 @@ index 0000000..4103f63
 +
 +struct iokitd_power_inhibit {
 +    struct iokitd_logind_api api;
-+    int idle_fd;
++    int lock_fd;
 +    void* screen_bus;
 +    uint32_t screen_cookie;
 +    int screen_held;
@@ -3125,7 +3151,8 @@ index 0000000..4103f63
 +    return r;
 +}
 +
-+static int take_idle_lock_at(struct iokitd_power_inhibit* inhibitor, const char* address)
++static int take_lock_at(struct iokitd_power_inhibit* inhibitor, const char* address,
++                        const char* what, const char* why)
 +{
 +    const struct iokitd_logind_api* api = &inhibitor->api;
 +    struct iokitd_bus_error error = {0};
@@ -3135,11 +3162,11 @@ index 0000000..4103f63
 +    if (r >= 0)
 +        r = api->sd_bus_call_method(bus, "org.freedesktop.login1", "/org/freedesktop/login1",
 +                "org.freedesktop.login1.Manager", "Inhibit", &error, &reply, "ssss",
-+                "idle", "Darling", "macOS application prevents automatic idle sleep", "block");
++                what, "Darling", why, "block");
 +    if (r >= 0) r = api->sd_bus_message_read(reply, "h", &fd);
 +    if (r >= 0) {
-+        inhibitor->idle_fd = api->fcntl(fd, IOKITD_LINUX_F_DUPFD_CLOEXEC, 3);
-+        if (inhibitor->idle_fd < 0) r = -IOKITD_LINUX_ENOMEM;
++        inhibitor->lock_fd = api->fcntl(fd, IOKITD_LINUX_F_DUPFD_CLOEXEC, 3);
++        if (inhibitor->lock_fd < 0) r = -IOKITD_LINUX_ENOMEM;
 +    }
 +    if (reply) api->sd_bus_message_unref(reply);
 +    api->sd_bus_error_free(&error);
@@ -3147,31 +3174,39 @@ index 0000000..4103f63
 +    return r;
 +}
 +
-+static int take_idle_lock(struct iokitd_power_inhibit* inhibitor)
++static int take_lock(struct iokitd_power_inhibit* inhibitor, int kind)
 +{
++    const char* what = kind == IOKITD_INHIBIT_SLEEP ? "sleep" : "idle";
++    const char* why = kind == IOKITD_INHIBIT_SLEEP
++        ? "macOS application prevents system sleep"
++        : "macOS application prevents automatic idle sleep";
 +    const char* addresses[IOKITD_SYSTEM_BUS_CANDIDATES];
 +    int count = iokitd_system_bus_addresses(&inhibitor->api, addresses);
 +    int r = -IOKITD_LINUX_EINVAL;
 +    /* In a container the standard socket is often missing; the host's is
 +     * then under /run/host. */
 +    for (int i = 0; i < count && r < 0; i++)
-+        r = take_idle_lock_at(inhibitor, addresses[i]);
++        r = take_lock_at(inhibitor, addresses[i], what, why);
 +    return r;
++}
++
++static const char* session_bus_address(const struct iokitd_logind_api* api, char* fallback, size_t size)
++{
++    const char* address = api->getenv("DBUS_SESSION_BUS_ADDRESS");
++    if (address && address[0]) return address;
++    const char* runtime = api->getenv("XDG_RUNTIME_DIR");
++    int length = runtime && runtime[0]
++        ? snprintf(fallback, size, "unix:path=%s/bus", runtime)
++        : snprintf(fallback, size, "unix:path=/run/user/%u/bus", (unsigned)getuid());
++    return length < 0 || (size_t)length >= size ? NULL : fallback;
 +}
 +
 +static int take_screen_lock(struct iokitd_power_inhibit* inhibitor)
 +{
 +    const struct iokitd_logind_api* api = &inhibitor->api;
-+    const char* address = api->getenv("DBUS_SESSION_BUS_ADDRESS");
 +    char fallback[512];
-+    if (!address || !address[0]) {
-+        const char* runtime = api->getenv("XDG_RUNTIME_DIR");
-+        int length = runtime && runtime[0]
-+            ? snprintf(fallback, sizeof(fallback), "unix:path=%s/bus", runtime)
-+            : snprintf(fallback, sizeof(fallback), "unix:path=/run/user/%u/bus", (unsigned)getuid());
-+        if (length < 0 || (size_t)length >= sizeof(fallback)) return -IOKITD_LINUX_EINVAL;
-+        address = fallback;
-+    }
++    const char* address = session_bus_address(api, fallback, sizeof(fallback));
++    if (!address) return -IOKITD_LINUX_EINVAL;
 +    struct iokitd_bus_error error = {0};
 +    void* reply = NULL;
 +    int r = connect_bus(api, address, &inhibitor->screen_bus);
@@ -3186,21 +3221,25 @@ index 0000000..4103f63
 +    return r;
 +}
 +
-+int iokitd_power_inhibit_create(const struct iokitd_logind_api* api, int display,
++static int api_complete(const struct iokitd_logind_api* api)
++{
++    return api && api->sd_bus_new && api->sd_bus_set_address && api->sd_bus_set_bus_client &&
++        api->sd_bus_set_method_call_timeout && api->sd_bus_start && api->sd_bus_call_method &&
++        api->sd_bus_message_read && api->sd_bus_message_unref && api->sd_bus_error_free &&
++        api->sd_bus_flush_close_unref && api->fcntl && api->close && api->getenv;
++}
++
++int iokitd_power_inhibit_create(const struct iokitd_logind_api* api, int kind,
 +                              struct iokitd_power_inhibit** result)
 +{
 +    *result = NULL;
-+    if (!api || !api->sd_bus_new || !api->sd_bus_set_address || !api->sd_bus_set_bus_client ||
-+        !api->sd_bus_set_method_call_timeout || !api->sd_bus_start || !api->sd_bus_call_method ||
-+        !api->sd_bus_message_read || !api->sd_bus_message_unref || !api->sd_bus_error_free ||
-+        !api->sd_bus_flush_close_unref || !api->fcntl || !api->close || !api->getenv)
-+        return -IOKITD_LINUX_ENOSYS;
++    if (!api_complete(api)) return -IOKITD_LINUX_ENOSYS;
 +    struct iokitd_power_inhibit* inhibitor = calloc(1, sizeof(*inhibitor));
 +    if (!inhibitor) return -IOKITD_LINUX_ENOMEM;
 +    inhibitor->api = *api;
-+    inhibitor->idle_fd = -1;
-+    int r = take_idle_lock(inhibitor);
-+    if (r >= 0 && display) r = take_screen_lock(inhibitor);
++    inhibitor->lock_fd = -1;
++    int r = take_lock(inhibitor, kind);
++    if (r >= 0 && kind == IOKITD_INHIBIT_DISPLAY) r = take_screen_lock(inhibitor);
 +    if (r < 0) {
 +        iokitd_power_inhibit_destroy(inhibitor);
 +        return r;
@@ -3223,15 +3262,33 @@ index 0000000..4103f63
 +        api->sd_bus_error_free(&error);
 +    }
 +    if (inhibitor->screen_bus) api->sd_bus_flush_close_unref(inhibitor->screen_bus);
-+    if (inhibitor->idle_fd >= 0) api->close(inhibitor->idle_fd);
++    if (inhibitor->lock_fd >= 0) api->close(inhibitor->lock_fd);
 +    free(inhibitor);
++}
++
++int iokitd_host_user_activity(const struct iokitd_logind_api* api)
++{
++    if (!api_complete(api)) return -IOKITD_LINUX_ENOSYS;
++    char fallback[512];
++    const char* address = session_bus_address(api, fallback, sizeof(fallback));
++    if (!address) return -IOKITD_LINUX_EINVAL;
++    struct iokitd_bus_error error = {0};
++    void *bus = NULL, *reply = NULL;
++    int r = connect_bus(api, address, &bus);
++    if (r >= 0)
++        r = api->sd_bus_call_method(bus, "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver",
++                "org.freedesktop.ScreenSaver", "SimulateUserActivity", &error, &reply, "");
++    if (reply) api->sd_bus_message_unref(reply);
++    api->sd_bus_error_free(&error);
++    if (bus) api->sd_bus_flush_close_unref(bus);
++    return r;
 +}
 diff --git a/src/HostPowerInhibit.h b/src/HostPowerInhibit.h
 new file mode 100644
-index 0000000..fed7fbe
+index 0000000..0297dde
 --- /dev/null
 +++ b/src/HostPowerInhibit.h
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,30 @@
 +/* Host power-save inhibitors. GPL-3.0-or-later, like iokitd. */
 +#ifndef IOKITD_HOST_POWER_INHIBIT_H
 +#define IOKITD_HOST_POWER_INHIBIT_H
@@ -3240,30 +3297,43 @@ index 0000000..fed7fbe
 +extern "C" {
 +#endif
 +struct iokitd_power_inhibit;
-+/* display=0 prevents automatic system idle sleep through logind. display=1
-+ * additionally inhibits the desktop ScreenSaver; it fails if that service is
-+ * unavailable, allowing the caller to try a real X11 display backend. */
-+int iokitd_power_inhibit_create(const struct iokitd_logind_api* api, int display,
++/* What iokitd_power_inhibit_create holds. */
++enum {
++    /* A logind "idle" block lock: no automatic system idle sleep. */
++    IOKITD_INHIBIT_IDLE = 0,
++    /* The idle lock plus a desktop ScreenSaver inhibitor; fails if that
++     * service is unavailable, allowing the caller to try a real X11 display
++     * backend. */
++    IOKITD_INHIBIT_DISPLAY = 1,
++    /* A logind "sleep" block lock: no system sleep at all (PreventSystemSleep). */
++    IOKITD_INHIBIT_SLEEP = 2,
++};
++int iokitd_power_inhibit_create(const struct iokitd_logind_api* api, int kind,
 +                              struct iokitd_power_inhibit** result);
 +void iokitd_power_inhibit_destroy(struct iokitd_power_inhibit* inhibitor);
++/* Restart the desktop's idle timer (ScreenSaver SimulateUserActivity on the
++ * session bus). Best effort: returns a negative errno when the desktop does
++ * not offer it. */
++int iokitd_host_user_activity(const struct iokitd_logind_api* api);
 +#ifdef __cplusplus
 +}
 +#endif
 +#endif
 diff --git a/src/PowerAssertions.h b/src/PowerAssertions.h
-index 1e4a975..84803d2 100644
+index 1e4a975..2b906a4 100644
 --- a/src/PowerAssertions.h
 +++ b/src/PowerAssertions.h
-@@ -21,6 +21,8 @@
+@@ -21,6 +21,9 @@
  #define POWERASSERTIONS_H
  #include <IOKit/pwr_mgt/IOPMLib.h>
  #include <unordered_map>
++#include <string>
 +#include <vector>
 +#include "PowerAssertionReport.h"
  #include <dispatch/dispatch.h>
  
  void initPM();
-@@ -28,14 +30,17 @@ void initPM();
+@@ -28,14 +31,17 @@ void initPM();
  class PowerAssertion
  {
  public:
@@ -3284,7 +3354,7 @@ index 1e4a975..84803d2 100644
  };
  
  class AppAssertions
-@@ -44,16 +49,23 @@ private:
+@@ -44,17 +50,39 @@ private:
  	AppAssertions(int pid);
  	~AppAssertions();
  public:
@@ -3295,26 +3365,55 @@ index 1e4a975..84803d2 100644
  	{
  		int refcount;
  		PowerAssertion* assertion;
-+		bool enabled;
++		bool enabled; // the client's level; record.timedOut can still hold it inactive
 +		iokitd_pm::AssertionRecord record;
++		void* timer;  // the pending timeout, if armed
  	};
  	HeldAssertion* getAssertion(int assertionId);
 -	int createAssertion(PowerAssertion* which);
++	// The record's timeout is armed as powerd does; an assertion whose
++	// timeout already expired with TimeoutActionRelease is gone on return.
 +	IOReturn createAssertion(PowerAssertion* which, bool enabled,
 +		iokitd_pm::AssertionRecord record, int* assertionId);
-+	IOReturn setEnabled(HeldAssertion* assertion, bool enabled);
++	IOReturn setEnabled(int assertionId, bool enabled);
++	IOReturn setTimeout(int assertionId, iokitd_pm::TimeoutValue value, double seconds,
++		const std::string& text);
  	void killAssertion(int assertionId);
++	// The timer of (pid, assertionId) fired.
++	static void timeoutExpired(int pid, int assertionId);
 +	// Every held assertion of every process, sorted by PID, then ID. The
 +	// views point into the bookkeeping: use them before it changes.
 +	static void snapshot(std::vector<iokitd_pm::AssertionView>& views);
  private:
++	static bool active(const HeldAssertion& held) { return held.enabled && !held.record.timedOut; }
++	// Takes or drops the backend hold after `held` changed from wasActive.
++	static void updateHold(HeldAssertion& held, bool wasActive);
++	// Applies a timer plan; ExpireNow may erase the assertion.
++	void applyTimer(int assertionId, iokitd_pm::TimerPlan plan);
++	void expire(int assertionId);
++
++	int m_pid;
  	std::unordered_map<int, HeldAssertion> m_heldAssertions;
  	int m_nextAssertionNumber = 1;
+ 
+@@ -62,4 +90,12 @@ private:
+ 	static std::unordered_map<int, AppAssertions*> m_instances;
+ };
+ 
++// Timeout timers on iokitd's main queue, and the CFAbsoluteTime clock the
++// reports use. The host tests replace them with a fake clock.
++void* pmArmTimer(double seconds, int pid, int assertionId);
++void pmCancelTimer(void* timer);
++double pmNow();
++// Sends SIGTERM to the owner of a TimeoutActionKillProcess assertion.
++void pmKillProcess(int pid);
++
+ #endif
 diff --git a/src/PowerAssertions.mm b/src/PowerAssertions.mm
-index fa55d2f..5285b99 100644
+index fa55d2f..3dc1b6c 100644
 --- a/src/PowerAssertions.mm
 +++ b/src/PowerAssertions.mm
-@@ -19,10 +19,18 @@
+@@ -19,10 +19,20 @@
  
  #include "PowerAssertions.h"
  #include "PowerAssertionsX11.h"
@@ -3324,6 +3423,8 @@ index fa55d2f..5285b99 100644
  #include <string>
 +#include <climits>
 +#include <cstring>
++#include <new>
++#include <signal.h>
 +#include <os/log.h>
 +#include <libproc.h>
 +#include <sys/param.h>
@@ -3333,7 +3434,7 @@ index fa55d2f..5285b99 100644
  #include <bsm/libbsm.h>
  #import <Foundation/NSString.h>
  
-@@ -30,34 +38,64 @@ extern "C" {
+@@ -30,73 +40,192 @@ extern "C" {
  #include "powermanagementServer.h"
  }
  
@@ -3354,8 +3455,36 @@ index fa55d2f..5285b99 100644
 +	}
 +};
 +
++// PreventSystemSleep: no system sleep at all, demand sleep included.
++class PowerAssertionPreventSystemSleep : public PowerAssertion
++{
++	struct iokitd_power_inhibit* m_host = nullptr;
++	IOReturn activate() override
++	{
++		const auto* api = iokitd_host_power_api();
++		return api && iokitd_power_inhibit_create(api, IOKITD_INHIBIT_SLEEP, &m_host) == 0
++			? kIOReturnSuccess : kIOReturnNotReady;
++	}
++	const char* name() const override { return "system sleep"; }
++	void deactivate() override
++	{
++		iokitd_power_inhibit_destroy(m_host);
++		m_host = nullptr;
++	}
++};
++
++// UserIsActive (IOPMAssertionDeclareUserActivity) holds nothing on the host:
++// declaring the activity restarts the desktop's own idle timer instead.
++class PowerAssertionUserActivity : public PowerAssertion
++{
++	IOReturn activate() override { return kIOReturnSuccess; }
++	const char* name() const override { return "user activity"; }
++	void deactivate() override {}
++};
++
  std::unordered_map<int, AppAssertions*> AppAssertions::m_instances;
  static std::unordered_map<std::string, PowerAssertion*> g_assertionKinds;
++static PowerAssertionUserActivity g_userActivity;
  
  void initPM()
  {
@@ -3364,25 +3493,86 @@ index fa55d2f..5285b99 100644
 +	// Legacy and modern spellings share one backend and one hold count.
 +	static PowerAssertionPreventIdleSleep idle;
 +	static PowerAssertionPreventDisplaySleep display;
++	static PowerAssertionPreventSystemSleep systemSleep;
 +	g_assertionKinds = {
 +		{[(NSString*)kIOPMAssertionTypeNoIdleSleep UTF8String], &idle},
 +		{[(NSString*)kIOPMAssertPreventUserIdleSystemSleep UTF8String], &idle},
 +		{[(NSString*)kIOPMAssertionTypeNoDisplaySleep UTF8String], &display},
 +		{[(NSString*)kIOPMAssertPreventUserIdleDisplaySleep UTF8String], &display},
++		{[(NSString*)kIOPMAssertionTypePreventSystemSleep UTF8String], &systemSleep},
++		{[(NSString*)kIOPMAssertionTypeDenySystemSleep UTF8String], &systemSleep},
 +	};
  }
  
 -static PowerAssertion* getByType(NSString* type)
--{
++namespace
++{
++struct TimerContext
+ {
 -	auto it = g_assertionKinds.find([type UTF8String]);
 -	if (it != g_assertionKinds.end())
 -		return it->second;
 -	return nullptr;
--}
--
++	int pid;
++	int assertionId;
++};
++
++void timerFired(void* context)
++{
++	auto* timer = static_cast<TimerContext*>(context);
++	AppAssertions::timeoutExpired(timer->pid, timer->assertionId);
+ }
+ 
 -void PowerAssertion::addRef()
-+IOReturn PowerAssertion::addRef()
++void timerCancelled(void* context)
  {
++	delete static_cast<TimerContext*>(context);
++}
++}
++
++// One-shot timers on the main queue, where the MIG requests run too.
++void* pmArmTimer(double seconds, int pid, int assertionId)
++{
++	TimerContext* context = new (std::nothrow) TimerContext{pid, assertionId};
++	if (!context) return nullptr;
++	dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
++	if (!timer)
++	{
++		delete context;
++		return nullptr;
++	}
++	dispatch_set_context(timer, context);
++	dispatch_source_set_event_handler_f(timer, timerFired);
++	dispatch_source_set_cancel_handler_f(timer, timerCancelled);
++	// A timeout beyond dispatch_time's range never fires.
++	double nanoseconds = seconds * NSEC_PER_SEC;
++	dispatch_time_t start = nanoseconds < 4e18
++		? dispatch_time(DISPATCH_TIME_NOW, (int64_t)nanoseconds) : DISPATCH_TIME_FOREVER;
++	dispatch_source_set_timer(timer, start, DISPATCH_TIME_FOREVER, NSEC_PER_SEC / 100);
++	dispatch_resume(timer);
++	return timer;
++}
++
++void pmCancelTimer(void* timer)
++{
++	if (!timer) return;
++	dispatch_source_t source = (dispatch_source_t)timer;
++	dispatch_source_cancel(source);
++	dispatch_release(source);
++}
++
++double pmNow()
++{
++	return CFAbsoluteTimeGetCurrent();
++}
++
++void pmKillProcess(int pid)
++{
++	if (pid > 0) kill(pid, SIGTERM);
++}
++
++IOReturn PowerAssertion::addRef()
++{
 +	// macOS always grants a valid assertion; whether the host stays awake is
 +	// best effort. Without logind (no system bus, no libsystemd) or a desktop
 +	// inhibitor, the assertion is still held and reported, and released as
@@ -3412,7 +3602,9 @@ index fa55d2f..5285b99 100644
  		deactivate();
  }
  
-@@ -66,37 +104,31 @@ AppAssertions::AppAssertions(int pid)
+-AppAssertions::AppAssertions(int pid)
++AppAssertions::AppAssertions(int pid) : m_pid(pid)
+ {
  	m_processSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
  	if (!m_processSource)
  		throw std::runtime_error("dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC) failed");
@@ -3440,7 +3632,10 @@ index fa55d2f..5285b99 100644
 -	if (m_processSource != nullptr)
 -		dispatch_release(m_processSource);
 +	for (auto& item : m_heldAssertions)
-+		if (item.second.enabled) item.second.assertion->delRef();
++	{
++		pmCancelTimer(item.second.timer);
++		if (active(item.second)) item.second.assertion->delRef();
++	}
 +	dispatch_source_cancel(m_processSource);
 +	dispatch_release(m_processSource);
  }
@@ -3465,7 +3660,7 @@ index fa55d2f..5285b99 100644
  	}
  	catch (const std::exception& e)
  	{
-@@ -108,126 +140,392 @@ AppAssertions* AppAssertions::get(int pid)
+@@ -108,126 +237,572 @@ AppAssertions* AppAssertions::get(int pid)
  AppAssertions::HeldAssertion* AppAssertions::getAssertion(int assertionId)
  {
  	auto it = m_heldAssertions.find(assertionId);
@@ -3473,47 +3668,96 @@ index fa55d2f..5285b99 100644
 -		return &it->second;
 -	return nullptr;
 +	return it == m_heldAssertions.end() ? nullptr : &it->second;
- }
- 
--int AppAssertions::createAssertion(PowerAssertion* which)
++}
++
++void AppAssertions::updateHold(HeldAssertion& held, bool wasActive)
++{
++	// addRef always succeeds: the assertion is granted with or without a host hold.
++	bool isActive = active(held);
++	if (isActive && !wasActive) (void)held.assertion->addRef();
++	else if (!isActive && wasActive) held.assertion->delRef();
++}
++
 +IOReturn AppAssertions::createAssertion(PowerAssertion* which, bool enabled,
 +	iokitd_pm::AssertionRecord record, int* assertionId)
- {
++{
 +	// Daemon-wide serial in the upper half, like powerd's GlobalUniqueID.
 +	static uint32_t globalSerial = 0;
 +	if (m_nextAssertionNumber == INT_MAX) return kIOReturnNoResources;
-+	if (enabled)
-+	{
-+		IOReturn result = which->addRef();
-+		if (result != kIOReturnSuccess) return result;
-+	}
- 	int number = m_nextAssertionNumber++;
++	int number = m_nextAssertionNumber;
++	record.globalId = ((uint64_t)++globalSerial << 32) | (uint32_t)number;
++	try { m_heldAssertions.emplace(number, HeldAssertion{1, which, false, std::move(record), nullptr}); }
++	catch (...) { return kIOReturnNoMemory; }
++	m_nextAssertionNumber++;
++	*assertionId = number;
++	// Turning the level on takes the hold and arms the timeout.
++	if (enabled) setEnabled(number, true);
++	return kIOReturnSuccess;
++}
++
++IOReturn AppAssertions::setEnabled(int assertionId, bool enabled)
++{
++	HeldAssertion* held = getAssertion(assertionId);
++	if (!held) return kIOReturnBadArgument;
++	// Turning an expired assertion on again re-arms it, as powerd does.
++	if (held->enabled == enabled && !(enabled && held->record.timedOut)) return kIOReturnSuccess;
++	bool wasActive = active(*held);
++	held->enabled = enabled;
++	iokitd_pm::TimerPlan plan = enabled ? iokitd_pm::armTimeout(held->record, pmNow())
++		: iokitd_pm::disarmTimeout(held->record);
++	updateHold(*held, wasActive);
++	applyTimer(assertionId, plan);
++	return kIOReturnSuccess;
++}
++
++IOReturn AppAssertions::setTimeout(int assertionId, iokitd_pm::TimeoutValue value, double seconds,
++	const std::string& text)
++{
++	HeldAssertion* held = getAssertion(assertionId);
++	if (!held) return kIOReturnBadArgument;
++	bool wasActive = active(*held);
++	iokitd_pm::TimerPlan plan = iokitd_pm::setTimeout(held->record, value, seconds, text,
++		held->enabled, pmNow());
++	updateHold(*held, wasActive);
++	applyTimer(assertionId, plan);
++	return kIOReturnSuccess;
+ }
+ 
+-int AppAssertions::createAssertion(PowerAssertion* which)
++void AppAssertions::applyTimer(int assertionId, iokitd_pm::TimerPlan plan)
+ {
+-	int number = m_nextAssertionNumber++;
 -	HeldAssertion held = { 1, which };
 -	m_heldAssertions.insert(std::make_pair(number, held));
 -	which->addRef();
 -	return number;
-+	record.globalId = ((uint64_t)++globalSerial << 32) | (uint32_t)number;
-+	try { m_heldAssertions.emplace(number, HeldAssertion{1, which, enabled, std::move(record)}); }
-+	catch (...)
-+	{
-+		if (enabled) which->delRef();
-+		return kIOReturnNoMemory;
-+	}
-+	*assertionId = number;
-+	return kIOReturnSuccess;
++	HeldAssertion* held = getAssertion(assertionId);
++	if (!held) return;
++	pmCancelTimer(held->timer);
++	held->timer = nullptr;
++	if (plan.step == iokitd_pm::TimerStep::Schedule)
++		held->timer = pmArmTimer(plan.seconds, m_pid, assertionId);
++	else if (plan.step == iokitd_pm::TimerStep::ExpireNow)
++		expire(assertionId);
 +}
 +
-+IOReturn AppAssertions::setEnabled(HeldAssertion* held, bool enabled)
++void AppAssertions::expire(int assertionId)
 +{
-+	if (held->enabled == enabled) return kIOReturnSuccess;
-+	if (enabled)
-+	{
-+		IOReturn result = held->assertion->addRef();
-+		if (result != kIOReturnSuccess) return result;
-+	}
-+	else held->assertion->delRef();
-+	held->enabled = enabled;
-+	return kIOReturnSuccess;
++	HeldAssertion* held = getAssertion(assertionId);
++	if (!held || !active(*held)) return;
++	pmCancelTimer(held->timer);
++	held->timer = nullptr;
++	iokitd_pm::TimeoutEffect effect = iokitd_pm::expireTimeout(held->record, pmNow());
++	updateHold(*held, true);
++	os_log(OS_LOG_DEFAULT, "iokitd: power assertion %d timed out", assertionId);
++	if (effect == iokitd_pm::TimeoutEffect::Release) killAssertion(assertionId);
++	else if (effect == iokitd_pm::TimeoutEffect::KillProcess) pmKillProcess(m_pid);
++}
++
++void AppAssertions::timeoutExpired(int pid, int assertionId)
++{
++	AppAssertions* app = get(pid, false);
++	if (app) app->expire(assertionId);
  }
  
  void AppAssertions::killAssertion(int assertionId)
@@ -3524,7 +3768,8 @@ index fa55d2f..5285b99 100644
 -
 -	it->second.assertion->delRef();
 +	if (it == m_heldAssertions.end()) return;
-+	if (it->second.enabled) it->second.assertion->delRef();
++	pmCancelTimer(it->second.timer);
++	if (active(it->second)) it->second.assertion->delRef();
  	m_heldAssertions.erase(it);
  }
  
@@ -3540,21 +3785,23 @@ index fa55d2f..5285b99 100644
 -	int *return_code
 -)
 +void AppAssertions::snapshot(std::vector<iokitd_pm::AssertionView>& views)
-+{
+ {
+-	if (!props)
+-		return KERN_INVALID_ARGUMENT;
 +	views.clear();
 +	for (const auto& app : m_instances)
 +		for (const auto& item : app.second->m_heldAssertions)
-+			views.push_back({app.first, item.first, item.second.enabled, &item.second.record});
++			views.push_back({app.first, item.first, active(item.second), &item.second.record});
 +	iokitd_pm::sortViews(views);
 +}
-+
+ 
+-	CFDataRef data = CFDataCreateWithBytesNoCopy(nullptr, (const UInt8*) props, propsCnt, kCFAllocatorNull);
+-	CFDictionaryRef properties = (CFDictionaryRef) CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
 +// These MIG routines return their IOReturn in return_code and KERN_SUCCESS for
 +// transport. Consequently they own (and consume) the request's OOL data even
 +// when validation fails; dispatch_mig_server must not destroy it a second time.
 +static CFPropertyListRef copyPropertyList(vm_offset_t props, mach_msg_type_number_t count)
- {
--	if (!props)
--		return KERN_INVALID_ARGUMENT;
++{
 +	CFPropertyListRef result = nullptr;
 +	if (props && count)
 +	{
@@ -3568,7 +3815,8 @@ index fa55d2f..5285b99 100644
 +	if (props) vm_deallocate(mach_task_self(), props, count);
 +	return result;
 +}
-+
+ 
+-	CFRelease(data);
 +static CFDictionaryRef copyProperties(vm_offset_t props, mach_msg_type_number_t count)
 +{
 +	CFPropertyListRef result = copyPropertyList(props, count);
@@ -3580,15 +3828,51 @@ index fa55d2f..5285b99 100644
 +	return (CFDictionaryRef)result;
 +}
  
--	CFDataRef data = CFDataCreateWithBytesNoCopy(nullptr, (const UInt8*) props, propsCnt, kCFAllocatorNull);
--	CFDictionaryRef properties = (CFDictionaryRef) CFPropertyListCreateWithData(nullptr, data, kCFPropertyListImmutable, nullptr, nullptr);
+-	vm_deallocate(mach_task_self(), props, propsCnt);
 +static std::string sanitizedString(CFTypeRef value)
 +{
 +	if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return std::string();
 +	return iokitd_pm::sanitizeString([(NSString*)value UTF8String]);
 +}
  
--	CFRelease(data);
+-	if (!properties)
+-		return KERN_INVALID_ARGUMENT;
+-	
+-	if (CFGetTypeID(properties) != CFDictionaryGetTypeID())
++// TimeoutSeconds as powerd keeps it: a number arms a timer and is echoed with
++// its own type, a string is only echoed.
++static void timeoutValue(CFTypeRef value, iokitd_pm::TimeoutValue* kind, double* seconds, std::string* text)
++{
++	*kind = iokitd_pm::TimeoutValue::None;
++	*seconds = 0;
++	text->clear();
++	if (!value) return;
++	if (CFGetTypeID(value) == CFNumberGetTypeID())
+ 	{
+-		std::cerr << "Unexpected properties data type\n";
+-		CFRelease(properties);
+-		return KERN_INVALID_ARGUMENT;
++		double number = 0;
++		CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &number);
++		if (number != number) return; // NaN
++		*kind = CFNumberIsFloatType((CFNumberRef)value) ? iokitd_pm::TimeoutValue::Real
++			: iokitd_pm::TimeoutValue::Integer;
++		*seconds = number;
+ 	}
++	else if (CFGetTypeID(value) == CFStringGetTypeID())
++	{
++		*kind = iokitd_pm::TimeoutValue::Text;
++		*text = sanitizedString(value);
++	}
++}
++
++// powerd keeps any TimeoutAction string and acts on the ones it knows.
++static void setTimeoutAction(iokitd_pm::AssertionRecord& record, CFTypeRef value)
++{
++	record.hasTimeoutAction = value && CFGetTypeID(value) == CFStringGetTypeID();
++	record.timeoutAction = record.hasTimeoutAction ? sanitizedString(value) : std::string();
++}
++
 +// What IOPMAssertionCopyProperties and the per-process lists report later.
 +static iokitd_pm::AssertionRecord assertionRecord(CFDictionaryRef properties, const char* type, pid_t pid)
 +{
@@ -3600,14 +3884,17 @@ index fa55d2f..5285b99 100644
 +	CFTypeRef restart = CFDictionaryGetValue(properties, kIOPMAssertionAllowsDeviceRestart);
 +	record.allowsDeviceRestart = restart && CFGetTypeID(restart) == CFBooleanGetTypeID() &&
 +		CFBooleanGetValue((CFBooleanRef)restart);
-+	record.createdAt = CFAbsoluteTimeGetCurrent();
++	record.createdAt = pmNow();
++	timeoutValue(CFDictionaryGetValue(properties, kIOPMAssertionTimeoutKey),
++		&record.timeoutValue, &record.timeoutSeconds, &record.timeoutText);
++	setTimeoutAction(record, CFDictionaryGetValue(properties, kIOPMAssertionTimeoutActionKey));
 +	char processName[2 * MAXCOMLEN + 1] = {};
 +	if (proc_name(pid, processName, sizeof(processName)) > 0)
 +		record.processName = iokitd_pm::sanitizeString(processName);
 +	return record;
 +}
  
--	vm_deallocate(mach_task_self(), props, propsCnt);
+-	CFStringRef cftype = (CFStringRef) CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
 +static bool assertionLevel(CFDictionaryRef properties, bool* enabled)
 +{
 +	CFTypeRef number = CFDictionaryGetValue(properties, kIOPMAssertionLevelKey);
@@ -3620,10 +3907,7 @@ index fa55d2f..5285b99 100644
 +	return true;
 +}
  
--	if (!properties)
--		return KERN_INVALID_ARGUMENT;
--	
--	if (CFGetTypeID(properties) != CFDictionaryGetTypeID())
+-	if (!cftype || CFStringGetTypeID() != CFGetTypeID(cftype))
 +kern_return_t _io_pm_assertion_create(mach_port_t server, audit_token_t token,
 +	vm_offset_t props, mach_msg_type_number_t propsCnt, int* assertion_id,
 +	int* disableAppSleep, int* enTrIntensity, int* return_code)
@@ -3636,18 +3920,10 @@ index fa55d2f..5285b99 100644
 +	if (!properties) return KERN_SUCCESS;
 +	CFTypeRef type = CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
 +	bool enabled = true;
-+	CFTypeRef timeout = CFDictionaryGetValue(properties, kIOPMAssertionTimeoutKey);
-+	double seconds = 0;
-+	if (timeout && (CFGetTypeID(timeout) != CFNumberGetTypeID() ||
-+		!CFNumberGetValue((CFNumberRef)timeout, kCFNumberDoubleType, &seconds)))
-+		*return_code = kIOReturnBadArgument;
-+	else if (seconds != 0)
-+		// Timed assertions need expiration scheduling. Do not silently turn
-+		// a timed request into an indefinite host inhibition.
-+		*return_code = kIOReturnUnsupported;
-+	else if (type && CFGetTypeID(type) == CFStringGetTypeID() && assertionLevel(properties, &enabled))
++	// A TimeoutSeconds/TimeoutAction pair is armed by createAssertion.
++	if (type && CFGetTypeID(type) == CFStringGetTypeID() && assertionLevel(properties, &enabled))
  	{
--		std::cerr << "Unexpected properties data type\n";
+-		std::cerr << "kIOPMAssertionTypeKey is not a string\n";
 -		CFRelease(properties);
 -		return KERN_INVALID_ARGUMENT;
 +		const char* typeName = [(NSString*)type UTF8String];
@@ -3666,15 +3942,15 @@ index fa55d2f..5285b99 100644
 +	return KERN_SUCCESS;
 +}
  
--	CFStringRef cftype = (CFStringRef) CFDictionaryGetValue(properties, kIOPMAssertionTypeKey);
--
--	if (!cftype || CFStringGetTypeID() != CFGetTypeID(cftype))
+-	PowerAssertion* pa = getByType((NSString*) cftype);
+-	if (pa == nullptr)
 +kern_return_t _io_pm_assertion_retain_release(mach_port_t server, audit_token_t token,
 +	int assertion_id, int action, int* retainCnt, int* disableAppSleep,
 +	int* enableAppSleep, int* return_code)
 +{
 +	*retainCnt = *disableAppSleep = *enableAppSleep = 0;
-+	*return_code = kIOReturnNotFound;
++	// powerd answers an unknown or already released ID with kIOReturnBadArgument.
++	*return_code = kIOReturnBadArgument;
 +	pid_t callerPid;
 +	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
 +	AppAssertions* app = AppAssertions::get(callerPid, false);
@@ -3682,7 +3958,7 @@ index fa55d2f..5285b99 100644
 +	if (!held) return KERN_SUCCESS;
 +	if (action == kIOPMAssertionMIGDoRetain)
  	{
--		std::cerr << "kIOPMAssertionTypeKey is not a string\n";
+-		std::cerr << "Unsupported assertion type\n";
 -		CFRelease(properties);
 -		return KERN_INVALID_ARGUMENT;
 +		if (held->refcount == INT_MAX) { *return_code = kIOReturnNoResources; return KERN_SUCCESS; }
@@ -3698,8 +3974,6 @@ index fa55d2f..5285b99 100644
 +	return KERN_SUCCESS;
 +}
  
--	PowerAssertion* pa = getByType((NSString*) cftype);
--	if (pa == nullptr)
 +kern_return_t _io_pm_assertion_set_properties(mach_port_t server, audit_token_t token,
 +	int assertion_id, vm_offset_t props, mach_msg_type_number_t propsCnt,
 +	int* disableAppSleep, int* enableAppSleep, int* enTrIntensity, int* return_code)
@@ -3709,32 +3983,37 @@ index fa55d2f..5285b99 100644
 +	*return_code = kIOReturnBadArgument;
 +	CFDictionaryRef properties = copyProperties(props, propsCnt);
 +	if (!properties) return KERN_SUCCESS;
+ 	pid_t callerPid;
+ 	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	AppAssertions* app = AppAssertions::get(callerPid, false);
++	auto* held = app ? app->getAssertion(assertion_id) : nullptr;
 +	bool enabled = true;
-+	if (CFDictionaryGetCount(properties) != 1 || !CFDictionaryContainsKey(properties, kIOPMAssertionLevelKey))
-+		*return_code = kIOReturnUnsupported;
-+	else if (assertionLevel(properties, &enabled))
- 	{
--		std::cerr << "Unsupported assertion type\n";
--		CFRelease(properties);
--		return KERN_INVALID_ARGUMENT;
-+		pid_t callerPid;
-+		audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
-+		AppAssertions* app = AppAssertions::get(callerPid, false);
-+		auto* held = app ? app->getAssertion(assertion_id) : nullptr;
-+		*return_code = held ? app->setEnabled(held, enabled) : kIOReturnNotFound;
- 	}
++	// An unknown or released ID, or an invalid level, is a bad argument as on
++	// powerd. powerd merges every other key; iokitd applies the ones it
++	// reports and ignores the rest.
++	if (held && assertionLevel(properties, &enabled))
++	{
++		CFTypeRef value = CFDictionaryGetValue(properties, kIOPMAssertionNameKey);
++		if (value && CFGetTypeID(value) == CFStringGetTypeID()) held->record.name = sanitizedString(value);
++		value = CFDictionaryGetValue(properties, kIOPMAssertionDetailsKey);
++		if (value && CFGetTypeID(value) == CFStringGetTypeID()) held->record.details = sanitizedString(value);
++		if (CFDictionaryContainsKey(properties, kIOPMAssertionTimeoutActionKey))
++			setTimeoutAction(held->record, CFDictionaryGetValue(properties, kIOPMAssertionTimeoutActionKey));
++		*return_code = kIOReturnSuccess;
++		if (CFDictionaryContainsKey(properties, kIOPMAssertionLevelKey))
++			*return_code = app->setEnabled(assertion_id, enabled);
++		if (*return_code == kIOReturnSuccess && CFDictionaryContainsKey(properties, kIOPMAssertionTimeoutKey))
++		{
++			// IOPMAssertionSetTimeout: re-arms the assertion, or clears its timeout with 0.
++			iokitd_pm::TimeoutValue kind;
++			double seconds;
++			std::string text;
++			timeoutValue(CFDictionaryGetValue(properties, kIOPMAssertionTimeoutKey), &kind, &seconds, &text);
++			*return_code = app->setTimeout(assertion_id, kind, seconds, text);
++		}
++	}
 +	CFRelease(properties);
 +	return KERN_SUCCESS;
-+}
- 
--	pid_t callerPid;
--	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
-+static void setString(CFMutableDictionaryRef dict, CFStringRef key, const std::string& value)
-+{
-+	CFStringRef string = CFStringCreateWithCString(nullptr, value.c_str(), kCFStringEncodingUTF8);
-+	if (!string) return;
-+	CFDictionarySetValue(dict, key, string);
-+	CFRelease(string);
 +}
  
 -	// std::cout << "Creating assertion for PID " << callerPid << std::endl;
@@ -3755,14 +4034,90 @@ index fa55d2f..5285b99 100644
 -	int *enableAppSleep,
 -	int *return_code
 -)
-+static void setNumber(CFMutableDictionaryRef dict, CFStringRef key, CFNumberType type, const void* value)
++// The local user is active: restart the desktop's idle timer, at most every
++// few seconds since every call is a synchronous session-bus round trip.
++static void declareHostUserActivity()
  {
--	pid_t callerPid;
--	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	static double last = 0;
++	double now = pmNow();
++	if (last != 0 && now >= last && now - last < 10) return;
++	last = now;
++	const auto* api = iokitd_host_power_api();
++	if (api) iokitd_host_user_activity(api);
++}
++
++// IOPMAssertionDeclareUserActivity: a UserIsActive assertion released after
++// the display sleep timer. A caller passing its own live UserIsActive ID gets
++// the same ID back, renamed and re-armed, as on powerd.
++kern_return_t _io_pm_declare_user_active(mach_port_t server, audit_token_t token,
++	int user_type, vm_offset_t props, mach_msg_type_number_t propsCnt,
++	int* assertion_id, int* disableAppSleep, int* return_code)
++{
++	*disableAppSleep = 0;
++	*return_code = kIOReturnBadArgument;
++	int previous = *assertion_id;
++	*assertion_id = kIOPMNullAssertionID;
++	CFDictionaryRef properties = copyProperties(props, propsCnt);
++	if (!properties) return KERN_SUCCESS;
+ 	pid_t callerPid;
+ 	audit_token_to_au32(token, nullptr, nullptr, nullptr, nullptr, nullptr, &callerPid, nullptr, nullptr);
++	AppAssertions* app = AppAssertions::get(callerPid);
++	if (!app) *return_code = kIOReturnNoResources;
++	else
++	{
++		iokitd_pm::AssertionRecord record = assertionRecord(properties, iokitd_pm::kUserActivityType, callerPid);
++		record.hasTimeoutAction = true;
++		record.timeoutAction = iokitd_pm::kUserActivityTimeoutAction;
++		auto* held = previous != kIOPMNullAssertionID ? app->getAssertion(previous) : nullptr;
++		if (held && held->record.trueType == iokitd_pm::kUserActivityType)
++		{
++			held->record.name = record.name;
++			held->record.timeoutAction = record.timeoutAction;
++			held->record.hasTimeoutAction = true;
++			*return_code = app->setEnabled(previous, true);
++			if (*return_code == kIOReturnSuccess)
++				*return_code = app->setTimeout(previous, iokitd_pm::TimeoutValue::Real,
++					iokitd_pm::kUserActivityTimeoutSeconds, std::string());
++			if (*return_code == kIOReturnSuccess) *assertion_id = previous;
++		}
++		else
++		{
++			record.timeoutValue = iokitd_pm::TimeoutValue::Real;
++			record.timeoutSeconds = iokitd_pm::kUserActivityTimeoutSeconds;
++			*return_code = app->createAssertion(&g_userActivity, true, std::move(record), assertion_id);
++		}
++		if (*return_code == kIOReturnSuccess && user_type == kIOPMUserActiveLocal)
++			declareHostUserActivity();
++	}
++	CFRelease(properties);
++	return KERN_SUCCESS;
++}
++
++static void setString(CFMutableDictionaryRef dict, CFStringRef key, const std::string& value)
++{
++	CFStringRef string = CFStringCreateWithCString(nullptr, value.c_str(), kCFStringEncodingUTF8);
++	if (!string) return;
++	CFDictionarySetValue(dict, key, string);
++	CFRelease(string);
++}
+ 
+-	AppAssertions* appAssertions = AppAssertions::get(callerPid);
+-	AppAssertions::HeldAssertion* ha = appAssertions->getAssertion(assertion_id);
++static void setNumber(CFMutableDictionaryRef dict, CFStringRef key, CFNumberType type, const void* value)
++{
 +	CFNumberRef number = CFNumberCreate(nullptr, type, value);
 +	if (!number) return;
 +	CFDictionarySetValue(dict, key, number);
 +	CFRelease(number);
++}
+ 
+-	if (!ha)
++static void setDate(CFMutableDictionaryRef dict, CFStringRef key, double absoluteTime)
++{
++	CFDateRef date = CFDateCreate(nullptr, absoluteTime);
++	if (!date) return;
++	CFDictionarySetValue(dict, key, date);
++	CFRelease(date);
 +}
 +
 +// The keys powerd reports for one assertion on macOS 15.5.
@@ -3772,7 +4127,8 @@ index fa55d2f..5285b99 100644
 +		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 +	if (!dict) return nullptr;
 +	const iokitd_pm::AssertionRecord& record = *view.record;
-+	int level = view.enabled ? kIOPMAssertionLevelOn : kIOPMAssertionLevelOff;
++	// A timed-out assertion is inactive but keeps reporting its level as on.
++	int level = view.enabled || record.timedOut ? kIOPMAssertionLevelOn : kIOPMAssertionLevelOff;
 +	int64_t globalId = (int64_t)record.globalId;
 +	setString(dict, kIOPMAssertionTypeKey, record.type);
 +	setString(dict, kIOPMAssertionTrueTypeKey, record.trueType);
@@ -3785,23 +4141,44 @@ index fa55d2f..5285b99 100644
 +	setNumber(dict, kIOPMAssertionGlobalUniqueIDKey, kCFNumberSInt64Type, &globalId);
 +	if (record.allowsDeviceRestart)
 +		CFDictionarySetValue(dict, kIOPMAssertionAllowsDeviceRestart, kCFBooleanTrue);
-+	CFDateRef created = CFDateCreate(nullptr, record.createdAt);
-+	if (created)
++	setDate(dict, kIOPMAssertionCreateDateKey, record.createdAt);
++	switch (record.timeoutValue)
+ 	{
+-		std::cerr << "_io_pm_assertion_retain_release() cannot find assertion " << assertion_id << std::endl;
+-		return KERN_INVALID_ARGUMENT;
++	case iokitd_pm::TimeoutValue::Integer:
 +	{
-+		CFDictionarySetValue(dict, kIOPMAssertionCreateDateKey, created);
-+		CFRelease(created);
++		int64_t seconds = record.timeoutSeconds >= 9.2e18 ? INT64_MAX
++			: record.timeoutSeconds <= -9.2e18 ? INT64_MIN : (int64_t)record.timeoutSeconds;
++		setNumber(dict, kIOPMAssertionTimeoutKey, kCFNumberSInt64Type, &seconds);
++		break;
 +	}
++	case iokitd_pm::TimeoutValue::Real:
++		setNumber(dict, kIOPMAssertionTimeoutKey, kCFNumberFloat64Type, &record.timeoutSeconds);
++		break;
++	case iokitd_pm::TimeoutValue::Text:
++		setString(dict, kIOPMAssertionTimeoutKey, record.timeoutText);
++		break;
++	case iokitd_pm::TimeoutValue::None:
++		break;
+ 	}
++	if (record.hasTimeoutAction) setString(dict, kIOPMAssertionTimeoutActionKey, record.timeoutAction);
++	if (record.hasTimeLeft)
++		setNumber(dict, kIOPMAssertionTimeoutTimeLeftKey, kCFNumberSInt64Type, &record.timeLeft);
++	if (record.hasUpdateTime) setDate(dict, kIOPMAssertionTimeoutUpdateTimeKey, record.updateTime);
++	if (record.hasTimedOutAt) setDate(dict, kIOPMAssertionTimedOutDateKey, record.timedOutAt);
 +	return dict;
 +}
  
--	AppAssertions* appAssertions = AppAssertions::get(callerPid);
--	AppAssertions::HeldAssertion* ha = appAssertions->getAssertion(assertion_id);
+-	*return_code = 0;
+-	if (action == kIOPMAssertionMIGDoRetain)
 +static CFArrayRef copyAssertionArray(const std::vector<iokitd_pm::AssertionView>& views)
 +{
 +	CFMutableArrayRef array = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
 +	if (!array) return nullptr;
 +	for (const auto& view : views)
-+	{
+ 	{
+-		*retainCnt = ++ha->refcount;
 +		CFDictionaryRef dict = copyAssertionProperties(view);
 +		if (!dict)
 +		{
@@ -3810,11 +4187,11 @@ index fa55d2f..5285b99 100644
 +		}
 +		CFArrayAppendValue(array, dict);
 +		CFRelease(dict);
-+	}
+ 	}
+-	else if (action == kIOPMAssertionMIGDoRelease)
 +	return array;
 +}
- 
--	if (!ha)
++
 +// IOPMCopyAssertionsStatus: one 0/1 number per assertion type.
 +static CFDictionaryRef copyStatus(const std::vector<iokitd_pm::AssertionView>& views)
 +{
@@ -3825,18 +4202,20 @@ index fa55d2f..5285b99 100644
 +	if (!dict) return nullptr;
 +	for (size_t i = 0; i < iokitd_pm::kStatusTypeCount; i++)
  	{
--		std::cerr << "_io_pm_assertion_retain_release() cannot find assertion " << assertion_id << std::endl;
--		return KERN_INVALID_ARGUMENT;
+-		*retainCnt = --ha->refcount;
+-		if (ha->refcount == 0)
+-			appAssertions->killAssertion(assertion_id);
 +		CFStringRef key = CFStringCreateWithCString(nullptr, iokitd_pm::kStatusTypes[i], kCFStringEncodingUTF8);
 +		if (!key) continue;
 +		setNumber(dict, key, kCFNumberIntType, &values[i]);
 +		CFRelease(key);
  	}
+-	else
+-		return KERN_INVALID_ARGUMENT;
 +	return dict;
 +}
  
--	*return_code = 0;
--	if (action == kIOPMAssertionMIGDoRetain)
+-    return KERN_NOT_SUPPORTED;
 +// IOPMCopyAssertionsByProcess and IOPMCopyInactiveAssertionsByProcess. A
 +// dictionary keyed by PID cannot be serialized, so powerd sends an array of
 +// {AssertPID, PerTaskAssertions} and IOKitUser rebuilds the dictionary.
@@ -3848,8 +4227,7 @@ index fa55d2f..5285b99 100644
 +	CFMutableArrayRef array = CFArrayCreateMutable(nullptr, 0, &kCFTypeArrayCallBacks);
 +	if (!array) return kIOReturnNoMemory;
 +	for (const auto& group : groups)
- 	{
--		*retainCnt = ++ha->refcount;
++	{
 +		CFArrayRef perTask = copyAssertionArray(group.second);
 +		CFMutableDictionaryRef entry = perTask ? CFDictionaryCreateMutable(nullptr, 0,
 +			&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : nullptr;
@@ -3864,8 +4242,7 @@ index fa55d2f..5285b99 100644
 +		CFArrayAppendValue(array, entry);
 +		CFRelease(perTask);
 +		CFRelease(entry);
- 	}
--	else if (action == kIOPMAssertionMIGDoRelease)
++	}
 +	*collection = array;
 +	return kIOReturnSuccess;
 +}
@@ -3890,17 +4267,12 @@ index fa55d2f..5285b99 100644
 +	case kIOPMAssertionMIGCopyInactive:
 +		return copyByProcess(views, whichData == kIOPMAssertionMIGCopyAll, collection);
 +	case kIOPMAssertionMIGCopyByType:
- 	{
--		*retainCnt = --ha->refcount;
--		if (ha->refcount == 0)
--			appAssertions->killAssertion(assertion_id);
++	{
 +		if (!selectorData || CFGetTypeID(selectorData) != CFStringGetTypeID()) return kIOReturnBadArgument;
 +		auto selected = iokitd_pm::selectByType(views, [(NSString*)selectorData UTF8String]);
 +		if (selected.empty()) return kIOReturnSuccess; // no holder: no data, as powerd
 +		return (*collection = copyAssertionArray(selected)) ? kIOReturnSuccess : kIOReturnNoMemory;
- 	}
--	else
--		return KERN_INVALID_ARGUMENT;
++	}
 +	case kIOPMPowerEventsMIGCopyScheduledEvents:
 +	case kIOPMPowerEventsMIGCopyRepeatEvents:
 +		// iokitd schedules no power events; powerd sends no data when none are.
@@ -3909,8 +4281,7 @@ index fa55d2f..5285b99 100644
 +		return kIOReturnBadArgument;
 +	}
 +}
- 
--    return KERN_NOT_SUPPORTED;
++
 +kern_return_t _io_pm_assertion_copy_details(mach_port_t server, audit_token_t token,
 +	int assertion_id, int whichData, vm_offset_t props, mach_msg_type_number_t propsCnt,
 +	vm_offset_t* assertions, mach_msg_type_number_t* assertionsCnt, int* return_val)
@@ -5180,10 +5551,10 @@ index 0000000..63b5175
 +}
 diff --git a/src/PowerAssertionReport.h b/src/PowerAssertionReport.h
 new file mode 100644
-index 0000000..c7b6dba
+index 0000000..751e814
 --- /dev/null
 +++ b/src/PowerAssertionReport.h
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,292 @@
 +/*
 + This file is part of Darling.
 +
@@ -5265,8 +5636,15 @@ index 0000000..c7b6dba
 +	if (!type) return "";
 +	if (std::strcmp(type, "NoIdleSleepAssertion") == 0) return "PreventUserIdleSystemSleep";
 +	if (std::strcmp(type, "NoDisplaySleepAssertion") == 0) return "PreventUserIdleDisplaySleep";
++	if (std::strcmp(type, "DenySystemSleep") == 0) return "PreventSystemSleep";
 +	return type;
 +}
++
++// IOPMAssertionDeclareUserActivity holds a UserIsActive assertion that powerd
++// releases after the display sleep timer; the reference Mac reports 600 s.
++constexpr const char* kUserActivityType = "UserIsActive";
++constexpr const char* kUserActivityTimeoutAction = "TimeoutActionRelease";
++constexpr double kUserActivityTimeoutSeconds = 600;
 +
 +// Copy at most maxBytes of UTF-8, cut on a character boundary, with control
 +// characters (C0, DEL, and invalid lead bytes) replaced by spaces.
@@ -5296,6 +5674,10 @@ index 0000000..c7b6dba
 +	return out;
 +}
 +
++// How TimeoutSeconds was sent, and so how it is echoed: powerd keeps the
++// client's value. Only a nonzero number arms a timer.
++enum class TimeoutValue { None, Integer, Real, Text };
++
 +// What one assertion reports besides its owner, ID and level.
 +struct AssertionRecord
 +{
@@ -5307,7 +5689,104 @@ index 0000000..c7b6dba
 +	bool allowsDeviceRestart = false;
 +	double createdAt = 0;      // AssertStartWhen, CFAbsoluteTime
 +	uint64_t globalId = 0;     // GlobalUniqueID
++
++	TimeoutValue timeoutValue = TimeoutValue::None;
++	double timeoutSeconds = 0; // TimeoutSeconds, Integer or Real
++	std::string timeoutText;   // TimeoutSeconds, Text, sanitized
++	bool hasTimeoutAction = false;
++	std::string timeoutAction; // TimeoutAction, only when the client set one
++	bool hasTimeLeft = false;
++	int64_t timeLeft = 0;      // AssertTimeoutTimeLeft: whole seconds when armed
++	bool hasUpdateTime = false;
++	double updateTime = 0;     // AssertTimeoutUpdateTime
++	bool hasTimedOutAt = false;
++	double timedOutAt = 0;     // AssertTimedOutWhen
++	// The timeout fired: the level stays on but the assertion is inactive
++	// until the client turns it on again or sets a new timeout.
++	bool timedOut = false;
 +};
++
++// powerd's timeout bookkeeping on macOS 15.5. Only an enabled assertion runs
++// its timer; turning it on, or setting a timeout, restarts the full interval
++// and the start date. AssertTimeoutTimeLeft is the whole-second interval at
++// arming, not a countdown. On expiry TimeoutActionRelease releases the
++// assertion, TimeoutActionKillProcess also signals its owner, and every
++// other action (TurnOff, Log, unknown, none) leaves it listed as inactive with
++// AssertLevel still on.
++enum class TimerStep { Cancel, Schedule, ExpireNow };
++struct TimerPlan
++{
++	TimerStep step;
++	double seconds;
++};
++enum class TimeoutEffect { TurnOff, Release, KillProcess };
++
++inline bool hasNumericTimeout(const AssertionRecord& r)
++{
++	return r.timeoutValue == TimeoutValue::Integer || r.timeoutValue == TimeoutValue::Real;
++}
++
++inline int64_t wholeSeconds(double seconds)
++{
++	if (!(seconds > 0)) return 0;
++	if (seconds >= 9.2e18) return INT64_MAX;
++	return (int64_t)seconds;
++}
++
++// The level is turned on (at creation too): arm a numeric timeout.
++inline TimerPlan armTimeout(AssertionRecord& r, double now)
++{
++	r.timedOut = false;
++	r.hasTimedOutAt = false;
++	r.hasTimeLeft = false;
++	if (!hasNumericTimeout(r) || r.timeoutSeconds == 0) return {TimerStep::Cancel, 0};
++	if (r.timeoutSeconds < 0) return {TimerStep::ExpireNow, 0};
++	r.createdAt = now;
++	r.hasTimeLeft = true;
++	r.timeLeft = wholeSeconds(r.timeoutSeconds);
++	r.hasUpdateTime = true;
++	r.updateTime = now;
++	return {TimerStep::Schedule, r.timeoutSeconds};
++}
++
++// The level is turned off: the timer stops and the time left is dropped.
++inline TimerPlan disarmTimeout(AssertionRecord& r)
++{
++	r.timedOut = false;
++	r.hasTimeLeft = false;
++	return {TimerStep::Cancel, 0};
++}
++
++// IOPMAssertionSetTimeout or IOPMAssertionSetProperty(TimeoutSeconds).
++inline TimerPlan setTimeout(AssertionRecord& r, TimeoutValue value, double seconds,
++	const std::string& text, bool levelOn, double now)
++{
++	r.timeoutValue = value;
++	r.timeoutSeconds = hasNumericTimeout(r) ? seconds : 0;
++	r.timeoutText = value == TimeoutValue::Text ? text : std::string();
++	TimerPlan plan = levelOn ? armTimeout(r, now) : disarmTimeout(r);
++	r.hasTimedOutAt = false;
++	r.createdAt = now;
++	r.hasUpdateTime = true;
++	r.updateTime = now;
++	return plan;
++}
++
++inline TimeoutEffect timeoutEffect(const AssertionRecord& r)
++{
++	if (r.hasTimeoutAction && r.timeoutAction == "TimeoutActionRelease") return TimeoutEffect::Release;
++	if (r.hasTimeoutAction && r.timeoutAction == "TimeoutActionKillProcess") return TimeoutEffect::KillProcess;
++	return TimeoutEffect::TurnOff;
++}
++
++// The timer fired (or a negative timeout was armed).
++inline TimeoutEffect expireTimeout(AssertionRecord& r, double now)
++{
++	r.timedOut = true;
++	r.hasTimedOutAt = true;
++	r.timedOutAt = now;
++	return timeoutEffect(r);
++}
 +
 +struct AssertionView
 +{

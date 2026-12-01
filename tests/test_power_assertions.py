@@ -17,6 +17,16 @@ IOPMCopyAssertionsByType, IOPMCopyInactiveAssertionsByProcess and
 IOPMAssertionCopyProperties) all reach io_pm_assertion_copy_details, which was
 a KERN_NOT_SUPPORTED stub. iokitd now answers them from its own bookkeeping
 with the keys the reference Mac (macOS 15.5) reports.
+
+iokitd also refused PreventSystemSleep (and its legacy DenySystemSleep
+spelling) and every assertion with a TimeoutSeconds, and
+IOPMAssertionDeclareUserActivity reached a stub. On the reference Mac all of
+them succeed: PreventSystemSleep is now a logind "sleep" block lock (best
+effort, granted anyway), timed assertions run a one-shot timer on iokitd's
+queue and are turned off (TurnOff, Log, unknown actions), released or have
+their owner signalled when it fires, and DeclareUserActivity holds a
+UserIsActive assertion released after 600 s and restarts the desktop's idle
+timer. The timer tests drive the bookkeeping with a fake clock.
 """
 from pathlib import Path
 import re
@@ -46,7 +56,7 @@ FAKE_SD_BUS = r'''
 struct fake_bus { char address[256]; };
 static const char* reachable;      /* the one address that accepts connections */
 static char started[8][256];       /* addresses passed to sd_bus_start, in order */
-static int starts, inhibits, open_fds, closed_fds;
+static int starts, inhibits, open_fds, closed_fds, bus_closes, activities, screensaver;
 static char env_system_bus[256];
 static int env_set;
 static char last_mode[32];
@@ -63,7 +73,7 @@ static int f_start(void* bus)
 	starts++;
 	return reachable && strcmp(a, reachable) == 0 ? 1 : -2; /* ENOENT */
 }
-static void* f_close(void* bus) { free(bus); return NULL; }
+static void* f_close(void* bus) { bus_closes++; free(bus); return NULL; }
 static int f_match(void* bus, void** slot, const char* s, const char* p, const char* i,
 	const char* m, iokitd_bus_handler cb, void* u)
 { (void)bus; (void)s; (void)p; (void)i; (void)m; (void)cb; (void)u; *slot = (void*)1; return 0; }
@@ -71,6 +81,13 @@ static int f_call(void* bus, const char* d, const char* p, const char* i, const 
 	struct iokitd_bus_error* e, void** reply, const char* types, ...)
 {
 	(void)bus; (void)d; (void)p; (void)i; (void)e; (void)types;
+	if (strcmp(m, "SimulateUserActivity") == 0) {
+		assert(strcmp(d, "org.freedesktop.ScreenSaver") == 0 && strcmp(types, "") == 0);
+		activities++;
+		if (!screensaver) return -95;
+		*reply = (void*)1;
+		return 1;
+	}
 	if (strcmp(m, "Inhibit") != 0) return -95; /* EOPNOTSUPP: no ScreenSaver */
 	va_list ap; va_start(ap, types);
 	const char* what = va_arg(ap, const char*);
@@ -116,7 +133,7 @@ static struct iokitd_logind_api api(void)
 static void reset(const char* bus, const char* env)
 {
 	reachable = bus;
-	starts = inhibits = open_fds = closed_fds = 0;
+	starts = inhibits = open_fds = closed_fds = bus_closes = activities = screensaver = 0;
 	memset(started, 0, sizeof(started));
 	env_set = env != NULL;
 	snprintf(env_system_bus, sizeof(env_system_bus), "%s", env ? env : "");
@@ -162,6 +179,33 @@ int main(void)
 	reset(NULL, NULL);
 	held = NULL;
 	assert(iokitd_power_inhibit_create(&a, 0, &held) < 0 && !held && starts == 2);
+
+	/* PreventSystemSleep: a logind sleep block lock on the same candidates. */
+	assert(IOKITD_INHIBIT_IDLE == 0 && IOKITD_INHIBIT_DISPLAY == 1);
+	reset(CONTAINER, NULL);
+	held = NULL;
+	assert(iokitd_power_inhibit_create(&a, IOKITD_INHIBIT_SLEEP, &held) == 0 && held);
+	assert(starts == 2 && strcmp(started[1], CONTAINER) == 0);
+	assert(inhibits == 1 && strcmp(last_mode, "sleep:block") == 0);
+	iokitd_power_inhibit_destroy(held);
+	assert(closed_fds == 1);
+	reset(NULL, NULL);
+	held = NULL;
+	assert(iokitd_power_inhibit_create(&a, IOKITD_INHIBIT_SLEEP, &held) < 0 && !held && starts == 2);
+
+	/* DeclareUserActivity: one SimulateUserActivity call on the session bus;
+	 * the bus is closed whether or not the desktop offers it. */
+	char session[64];
+	snprintf(session, sizeof(session), "unix:path=/run/user/%u/bus", (unsigned)getuid());
+	reset(session, NULL);
+	assert(iokitd_host_user_activity(&a) < 0 && activities == 1 && bus_closes == 1 && inhibits == 0);
+	assert(starts == 1 && strcmp(started[0], session) == 0);
+	reset(NULL, NULL);
+	assert(iokitd_host_user_activity(&a) < 0 && activities == 0 && bus_closes == 1);
+	reset(session, NULL);
+	screensaver = 1;
+	assert(iokitd_host_user_activity(&a) >= 0 && activities == 1 && bus_closes == 1);
+	assert(iokitd_host_user_activity(NULL) < 0);
 
 	/* The sleep monitor uses the same candidates and reconnects to the winner. */
 	struct iokitd_logind_callbacks callbacks = { cb, cb };
@@ -263,9 +307,18 @@ REFERENCE_ASSERTION_KEYS = [
     'CFSTR("Process Name")', 'kIOPMAssertionDetailsKey', 'kIOPMAssertionAllowsDeviceRestart',
 ]
 
+# Timeout keys of a timed assertion on the reference Mac. TimeoutAction only
+# when the client set one; TimeoutSeconds echoes the client's own value.
+REFERENCE_TIMEOUT_KEYS = [
+    'kIOPMAssertionTimeoutKey', 'kIOPMAssertionTimeoutActionKey',
+    'kIOPMAssertionTimeoutTimeLeftKey', 'kIOPMAssertionTimeoutUpdateTimeKey',
+    'kIOPMAssertionTimedOutDateKey',
+]
+
 REPORT_HARNESS = r'''
 #include "PowerAssertionReport.h"
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 using namespace iokitd_pm;
@@ -306,6 +359,8 @@ int main()
 	assert(std::string(canonicalType("NoIdleSleepAssertion")) == "PreventUserIdleSystemSleep");
 	assert(std::string(canonicalType("NoDisplaySleepAssertion")) == "PreventUserIdleDisplaySleep");
 	assert(std::string(canonicalType("PreventUserIdleSystemSleep")) == "PreventUserIdleSystemSleep");
+	assert(std::string(canonicalType("DenySystemSleep")) == "PreventSystemSleep");
+	assert(std::string(canonicalType("PreventSystemSleep")) == "PreventSystemSleep");
 
 	// No assertions: everything 0 except EnableIdleSleep, as on the Mac.
 	std::vector<AssertionView> views;
@@ -342,6 +397,73 @@ int main()
 
 	views[2].enabled = true;
 	assert(status(views, "PreventUserIdleDisplaySleep") == 1);
+
+	// DenySystemSleep is listed under PreventSystemSleep, as on the Mac.
+	AssertionRecord deny = record("DenySystemSleep");
+	std::vector<AssertionView> sleepViews = {{9, 1, true, &deny}};
+	assert(status(sleepViews, "PreventSystemSleep") == 1);
+	assert(selectByType(sleepViews, "PreventSystemSleep").size() == 1);
+	assert(selectByType(sleepViews, "DenySystemSleep").size() == 1);
+
+	// A 2 s timeout armed at creation: TimeLeft is the whole interval, the
+	// update and start dates are the arming time.
+	AssertionRecord timed = record("PreventUserIdleSystemSleep");
+	timed.timeoutValue = TimeoutValue::Real;
+	timed.timeoutSeconds = 2;
+	TimerPlan plan = armTimeout(timed, 100);
+	assert(plan.step == TimerStep::Schedule && plan.seconds == 2);
+	assert(timed.hasTimeLeft && timed.timeLeft == 2 && timed.hasUpdateTime && timed.updateTime == 100);
+	assert(timed.createdAt == 100 && !timed.timedOut && !timed.hasTimedOutAt);
+	// Expiry: no action means TurnOff; TimeLeft is kept, TimedOutWhen added.
+	assert(expireTimeout(timed, 102) == TimeoutEffect::TurnOff);
+	assert(timed.timedOut && timed.hasTimedOutAt && timed.timedOutAt == 102 && timed.timeLeft == 2);
+	// A new timeout re-arms it with a fresh start date.
+	plan = setTimeout(timed, TimeoutValue::Real, 30, std::string(), true, 103);
+	assert(plan.step == TimerStep::Schedule && plan.seconds == 30);
+	assert(!timed.timedOut && !timed.hasTimedOutAt && timed.timeLeft == 30);
+	assert(timed.createdAt == 103 && timed.updateTime == 103);
+	// TimeoutSeconds 0 clears the timer but keeps an update date.
+	plan = setTimeout(timed, TimeoutValue::Real, 0, std::string(), true, 104);
+	assert(plan.step == TimerStep::Cancel && !timed.hasTimeLeft && timed.updateTime == 104);
+	assert(timed.timeoutValue == TimeoutValue::Real && timed.timeoutSeconds == 0);
+	// Level off stops the timer and drops TimeLeft, nothing else.
+	setTimeout(timed, TimeoutValue::Integer, 4, std::string(), true, 105);
+	plan = disarmTimeout(timed);
+	assert(plan.step == TimerStep::Cancel && !timed.hasTimeLeft && timed.updateTime == 105);
+	// A timeout set while off is only armed when the level comes back on.
+	plan = setTimeout(timed, TimeoutValue::Integer, 1, std::string(), false, 106);
+	assert(plan.step == TimerStep::Cancel && !timed.hasTimeLeft && timed.updateTime == 106);
+	plan = armTimeout(timed, 110);
+	assert(plan.step == TimerStep::Schedule && timed.timeLeft == 1 && timed.createdAt == 110);
+	// Whole seconds, clamped; a negative timeout expires at once without dates.
+	assert(wholeSeconds(1.5) == 1 && wholeSeconds(1e12) == 1000000000000LL);
+	assert(wholeSeconds(1e300) == INT64_MAX && wholeSeconds(-5) == 0);
+	AssertionRecord negative = record("PreventUserIdleSystemSleep");
+	negative.timeoutValue = TimeoutValue::Real;
+	negative.timeoutSeconds = -5;
+	assert(armTimeout(negative, 100).step == TimerStep::ExpireNow);
+	assert(!negative.hasTimeLeft && !negative.hasUpdateTime);
+	// A string is echoed but arms nothing; no timeout at all arms nothing.
+	AssertionRecord text = record("PreventUserIdleSystemSleep");
+	plan = setTimeout(text, TimeoutValue::Text, 0, "5", true, 100);
+	assert(plan.step == TimerStep::Cancel && text.timeoutText == "5" && !text.hasTimeLeft);
+	assert(armTimeout(deny, 100).step == TimerStep::Cancel && !deny.hasUpdateTime);
+	// Actions: Release and KillProcess act; Log, unknown and none turn off.
+	AssertionRecord action = record("PreventUserIdleSystemSleep");
+	assert(timeoutEffect(action) == TimeoutEffect::TurnOff);
+	action.hasTimeoutAction = true;
+	action.timeoutAction = "TimeoutActionRelease";
+	assert(timeoutEffect(action) == TimeoutEffect::Release);
+	action.timeoutAction = "TimeoutActionKillProcess";
+	assert(timeoutEffect(action) == TimeoutEffect::KillProcess);
+	action.timeoutAction = "TimeoutActionLog";
+	assert(timeoutEffect(action) == TimeoutEffect::TurnOff);
+	action.timeoutAction = "Bogus";
+	assert(timeoutEffect(action) == TimeoutEffect::TurnOff);
+	// DeclareUserActivity's assertion, as the reference Mac reports it.
+	assert(std::string(kUserActivityType) == "UserIsActive");
+	assert(std::string(kUserActivityTimeoutAction) == "TimeoutActionRelease");
+	assert(kUserActivityTimeoutSeconds == 600);
 	std::puts("OK");
 	return 0;
 }
@@ -351,12 +473,14 @@ BOOKKEEPING_HARNESS = r'''
 #include <cassert>
 #include <climits>
 #include <cstdio>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "PowerAssertionReport.h"
 typedef int IOReturn;
 typedef void* dispatch_source_t;
 static const IOReturn kIOReturnSuccess = 0;
+static const IOReturn kIOReturnBadArgument = (IOReturn)0xe00002c2;
 static const IOReturn kIOReturnNoMemory = (IOReturn)0xe00002bd;
 static const IOReturn kIOReturnNoResources = (IOReturn)0xe00002be;
 
@@ -371,8 +495,48 @@ struct Fake : PowerAssertion
 	const char* name() const override { return "fake"; }
 };
 
+// The main queue's timers, driven by a fake clock.
+struct FakeTimer
+{
+	double due;
+	int pid;
+	int id;
+	bool cancelled;
+};
+static double fakeNow = 1000;
+static std::vector<FakeTimer*> timers;
+static std::vector<int> signalled;
+void* pmArmTimer(double seconds, int pid, int assertionId)
+{
+	timers.push_back(new FakeTimer{fakeNow + seconds, pid, assertionId, false});
+	return timers.back();
+}
+void pmCancelTimer(void* timer)
+{
+	if (timer) static_cast<FakeTimer*>(timer)->cancelled = true;
+}
+double pmNow() { return fakeNow; }
+void pmKillProcess(int pid) { signalled.push_back(pid); }
+static int armed()
+{
+	int count = 0;
+	for (FakeTimer* timer : timers) count += !timer->cancelled;
+	return count;
+}
+static void advance(double seconds)
+{
+	fakeNow += seconds;
+	for (size_t i = 0; i < timers.size(); i++)
+	{
+		FakeTimer* timer = timers[i];
+		if (timer->cancelled || timer->due > fakeNow) continue;
+		timer->cancelled = true; // one shot
+		AppAssertions::timeoutExpired(timer->pid, timer->id);
+	}
+}
+
 std::unordered_map<int, AppAssertions*> AppAssertions::m_instances;
-AppAssertions::AppAssertions(int) : m_processSource(nullptr) {}
+AppAssertions::AppAssertions(int pid) : m_pid(pid), m_processSource(nullptr) {}
 AppAssertions::~AppAssertions() {}
 AppAssertions* AppAssertions::get(int pid, bool create)
 {
@@ -385,8 +549,13 @@ AppAssertions* AppAssertions::get(int pid, bool create)
 %(add_ref)s
 %(del_ref)s
 %(get_assertion)s
+%(update_hold)s
 %(create)s
 %(set_enabled)s
+%(set_timeout)s
+%(apply_timer)s
+%(expire)s
+%(timeout_expired)s
 %(kill)s
 %(snapshot)s
 
@@ -397,6 +566,25 @@ static iokitd_pm::AssertionRecord named(const char* type, const char* name)
 	r.trueType = iokitd_pm::canonicalType(type);
 	r.name = iokitd_pm::sanitizeString(name);
 	return r;
+}
+
+static iokitd_pm::AssertionRecord timed(const char* type, double seconds, const char* action = nullptr)
+{
+	iokitd_pm::AssertionRecord r = named(type, "timed");
+	r.timeoutValue = iokitd_pm::TimeoutValue::Real;
+	r.timeoutSeconds = seconds;
+	r.hasTimeoutAction = action != nullptr;
+	if (action) r.timeoutAction = action;
+	return r;
+}
+
+static const iokitd_pm::AssertionView* find(int pid, int id)
+{
+	static std::vector<iokitd_pm::AssertionView> views;
+	AppAssertions::snapshot(views);
+	for (const auto& view : views)
+		if (view.pid == pid && view.id == id) return &view;
+	return nullptr;
 }
 
 int main()
@@ -426,7 +614,7 @@ int main()
 	assert(views[1].record->globalId != views[0].record->globalId);
 
 	// Turning the level on or off moves an assertion between the lists.
-	assert(client->setEnabled(client->getAssertion(second), true) == kIOReturnSuccess);
+	assert(client->setEnabled(second, true) == kIOReturnSuccess);
 	AppAssertions::snapshot(views);
 	assert(views[2].enabled && display.active == 1);
 	assert(iokitd_pm::groupByProcess(views, false).empty());
@@ -435,6 +623,86 @@ int main()
 	AppAssertions::snapshot(views);
 	assert(views.size() == 2 && views[1].id == 2);
 	assert(idle.active == 1); // still held by the helper
+	helper->killAssertion(other);
+	client->killAssertion(second);
+	assert(idle.active == 0 && display.active == 0 && armed() == 0);
+
+	// TurnOff (no action): the timer fires once, the hold goes, the
+	// assertion stays listed as inactive with its level on.
+	Fake sleep;
+	int id = 0;
+	assert(client->createAssertion(&idle, true, timed("PreventUserIdleSystemSleep", 2), &id) == kIOReturnSuccess);
+	assert(idle.active == 1 && armed() == 1);
+	const iokitd_pm::AssertionView* view = find(500, id);
+	assert(view->enabled && view->record->hasTimeLeft && view->record->timeLeft == 2);
+	assert(view->record->updateTime == fakeNow && view->record->createdAt == fakeNow);
+	advance(1);
+	assert(idle.active == 1);
+	advance(1.5);
+	assert(idle.active == 0 && armed() == 0);
+	view = find(500, id);
+	assert(view && !view->enabled && view->record->timedOut && view->record->hasTimedOutAt);
+	assert(client->getAssertion(id)->enabled); // AssertLevel stays on
+	// Setting the level on again re-arms the full interval.
+	assert(client->setEnabled(id, true) == kIOReturnSuccess);
+	assert(idle.active == 1 && armed() == 1 && find(500, id)->enabled && !find(500, id)->record->hasTimedOutAt);
+	// IOPMAssertionSetTimeout re-arms; 0 clears the timer and keeps the hold.
+	assert(client->setTimeout(id, iokitd_pm::TimeoutValue::Integer, 30, std::string()) == kIOReturnSuccess);
+	assert(armed() == 1 && find(500, id)->record->timeLeft == 30);
+	assert(client->setTimeout(id, iokitd_pm::TimeoutValue::Real, 0, std::string()) == kIOReturnSuccess);
+	assert(armed() == 0 && idle.active == 1 && !find(500, id)->record->hasTimeLeft);
+	advance(60);
+	assert(idle.active == 1 && find(500, id)->enabled);
+	// Level off stops a running timer; nothing fires while off.
+	client->setTimeout(id, iokitd_pm::TimeoutValue::Real, 4, std::string());
+	assert(client->setEnabled(id, false) == kIOReturnSuccess);
+	assert(armed() == 0 && idle.active == 0);
+	advance(10);
+	assert(!find(500, id)->record->timedOut);
+	// Killing a timed assertion cancels its timer.
+	client->setEnabled(id, true);
+	assert(armed() == 1);
+	client->killAssertion(id);
+	assert(armed() == 0 && idle.active == 0);
+
+	// TimeoutActionRelease: gone when the timer fires.
+	assert(client->createAssertion(&sleep, true, timed("PreventSystemSleep", 1, "TimeoutActionRelease"), &id) == kIOReturnSuccess);
+	assert(sleep.active == 1);
+	advance(1);
+	assert(!client->getAssertion(id) && sleep.active == 0 && !find(500, id));
+	// TimeoutActionLog behaves like TurnOff on macOS 15.5.
+	assert(client->createAssertion(&sleep, true, timed("PreventSystemSleep", 1, "TimeoutActionLog"), &id) == kIOReturnSuccess);
+	advance(1);
+	assert(client->getAssertion(id) && sleep.active == 0 && !find(500, id)->enabled);
+	client->killAssertion(id);
+	// TimeoutActionKillProcess: turned off, then the owner is signalled.
+	assert(client->createAssertion(&sleep, true, timed("PreventSystemSleep", 1, "TimeoutActionKillProcess"), &id) == kIOReturnSuccess);
+	advance(1);
+	assert(signalled.size() == 1 && signalled[0] == 500 && sleep.active == 0);
+	client->killAssertion(id);
+
+	// Created off: nothing is armed until the level comes on.
+	assert(client->createAssertion(&idle, false, timed("PreventUserIdleSystemSleep", 2), &id) == kIOReturnSuccess);
+	assert(armed() == 0 && !find(500, id)->record->hasTimeLeft);
+	advance(5);
+	assert(!find(500, id)->record->timedOut);
+	client->setEnabled(id, true);
+	assert(armed() == 1 && idle.active == 1);
+	advance(2);
+	assert(idle.active == 0);
+	client->killAssertion(id);
+
+	// A negative timeout expires at once; with Release the ID is already gone.
+	assert(client->createAssertion(&idle, true, timed("PreventUserIdleSystemSleep", -5), &id) == kIOReturnSuccess);
+	assert(armed() == 0 && idle.active == 0 && find(500, id)->record->timedOut);
+	client->killAssertion(id);
+	assert(client->createAssertion(&idle, true, timed("PreventUserIdleSystemSleep", -5, "TimeoutActionRelease"), &id) == kIOReturnSuccess);
+	assert(id > 0 && !client->getAssertion(id) && idle.active == 0);
+
+	// Unknown IDs are bad arguments, as on powerd.
+	assert(client->setEnabled(9999, true) != kIOReturnSuccess);
+	assert(client->setTimeout(9999, iokitd_pm::TimeoutValue::Real, 1, std::string()) != kIOReturnSuccess);
+	for (FakeTimer* timer : timers) delete timer;
 	std::puts("OK");
 	return 0;
 }
@@ -497,18 +765,26 @@ class PowerAssertionChecks(unittest.TestCase):
         self.assertIn('iokitd_pm::AssertionRecord record;', app_assertions)
         power_assertion = power_assertion.replace('protected:', 'public:')
         source = self.patched('src/PowerAssertions.mm')
+        # The timer hooks are declared after the class; the harness fakes them.
+        self.assertIn('void* pmArmTimer(double seconds, int pid, int assertionId);', header)
         parts = {
             'power_assertion': power_assertion,
             'app_assertions': app_assertions,
             'add_ref': compat.function(source, 'PowerAssertion::addRef'),
             'del_ref': compat.function(source, 'PowerAssertion::delRef'),
             'get_assertion': function(source, 'AppAssertions::getAssertion'),
+            'update_hold': function(source, 'AppAssertions::updateHold'),
             'create': compat.function(source, 'AppAssertions::createAssertion'),
             'set_enabled': compat.function(source, 'AppAssertions::setEnabled'),
+            'set_timeout': compat.function(source, 'AppAssertions::setTimeout'),
+            'apply_timer': function(source, 'AppAssertions::applyTimer'),
+            'expire': function(source, 'AppAssertions::expire'),
+            'timeout_expired': function(source, 'AppAssertions::timeoutExpired'),
             'kill': compat.function(source, 'AppAssertions::killAssertion'),
             'snapshot': compat.function(source, 'AppAssertions::snapshot'),
         }
-        parts['add_ref'] = parts['add_ref'].replace('os_log(OS_LOG_DEFAULT,', '((void)')
+        for name in ('add_ref', 'expire'):
+            parts[name] = parts[name].replace('os_log(OS_LOG_DEFAULT,', '((void)')
         self.build_and_run('c++', {'PowerAssertionReport.h': self.patched('src/PowerAssertionReport.h'),
                                    'check.cpp': BOOKKEEPING_HARNESS % parts},
                            ['-std=c++17', '-O0', '-Wno-unused-value'])
@@ -544,12 +820,73 @@ class PowerAssertionChecks(unittest.TestCase):
         for key in REFERENCE_ASSERTION_KEYS:
             self.assertIn(key, properties)
         self.assertIn('kIOPMAssertionLevelOn : kIOPMAssertionLevelOff', properties)
+        # An expired (TurnOff) assertion is listed as inactive with AssertLevel on.
+        self.assertIn('view.enabled || record.timedOut ?', properties)
+        for key in REFERENCE_TIMEOUT_KEYS:
+            self.assertIn(key, properties)
+        self.assertIn('kIOPMAssertionTimeoutTimeLeftKey, kCFNumberSInt64Type', properties)
+        self.assertIn('kIOPMAssertionTimeoutKey, kCFNumberFloat64Type', properties)
         # Client strings are stored sanitized and bounded, never raw.
         record = function(source, 'assertionRecord')
         self.assertIn('sanitizedString(CFDictionaryGetValue(properties, kIOPMAssertionNameKey))', record)
         self.assertIn('iokitd_pm::sanitizeString(processName)', record)
         self.assertIn('assertionRecord(properties, typeName, callerPid)',
                       compat.function(source, '_io_pm_assertion_create'))
+
+    def test_system_sleep_and_timed_assertions_are_granted(self):
+        source = self.patched('src/PowerAssertions.mm')
+        init = compat.function(source, 'initPM')
+        for type_name in ('kIOPMAssertionTypePreventSystemSleep', 'kIOPMAssertionTypeDenySystemSleep'):
+            self.assertIn('{[(NSString*)' + type_name + ' UTF8String], &systemSleep}', init)
+        activate = source[source.index('class PowerAssertionPreventSystemSleep'):]
+        activate = activate[:activate.index('};')]
+        self.assertIn('iokitd_power_inhibit_create(api, IOKITD_INHIBIT_SLEEP, &m_host)', activate)
+        # A timeout is no longer a reason to refuse the assertion.
+        create = compat.function(source, '_io_pm_assertion_create')
+        self.assertNotIn('kIOReturnUnsupported;\n\telse if (type', create)
+        self.assertNotIn('kIOPMAssertionTimeoutKey', create)
+        record = function(source, 'assertionRecord')
+        self.assertIn('CFDictionaryGetValue(properties, kIOPMAssertionTimeoutKey)', record)
+        self.assertIn('CFDictionaryGetValue(properties, kIOPMAssertionTimeoutActionKey)', record)
+        # IOPMAssertionSetTimeout and TimeoutAction changes are honoured.
+        set_properties = compat.function(source, '_io_pm_assertion_set_properties')
+        self.assertIn('app->setTimeout(assertion_id, kind, seconds, text)', set_properties)
+        self.assertIn('setTimeoutAction(held->record', set_properties)
+        self.assertNotIn('kIOReturnUnsupported', set_properties)
+        # Unknown or released IDs: kIOReturnBadArgument, as powerd answers.
+        for routine in ('_io_pm_assertion_set_properties', '_io_pm_assertion_retain_release'):
+            body = compat.function(source, routine)
+            self.assertIn('*return_code = kIOReturnBadArgument;', body)
+            self.assertNotIn('kIOReturnNotFound', body)
+        # One-shot timers on the main queue, where the MIG requests run; the
+        # cancel handler frees the context exactly once.
+        arm = compat.function(source, 'pmArmTimer')
+        self.assertIn('DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue()', arm)
+        self.assertIn('dispatch_source_set_cancel_handler_f(timer, timerCancelled)', arm)
+        self.assertIn('DISPATCH_TIME_FOREVER, NSEC_PER_SEC / 100', arm)
+        self.assertIn('dispatch_source_cancel(source)', compat.function(source, 'pmCancelTimer'))
+        self.assertIn('kill(pid, SIGTERM)', compat.function(source, 'pmKillProcess'))
+        destructor = source[source.index('AppAssertions::~AppAssertions()'):]
+        self.assertIn('pmCancelTimer(item.second.timer);', destructor[:destructor.index('\n}\n')])
+
+    def test_declare_user_activity_is_served_by_iokitd(self):
+        stubs = self.patched('src/stubs-powermanagement.c')
+        self.assertNotIn('_io_pm_declare_user_active', stubs)
+        source = self.patched('src/PowerAssertions.mm')
+        declare = compat.function(source, '_io_pm_declare_user_active')
+        self.assertIn('iokitd_pm::kUserActivityTimeoutSeconds', declare)
+        self.assertIn('iokitd_pm::kUserActivityTimeoutAction', declare)
+        self.assertIn('assertionRecord(properties, iokitd_pm::kUserActivityType, callerPid)', declare)
+        # The caller's own live UserIsActive ID is re-armed and returned again.
+        self.assertIn('held->record.trueType == iokitd_pm::kUserActivityType', declare)
+        self.assertIn('*assertion_id = previous;', declare)
+        self.assertIn('user_type == kIOPMUserActiveLocal', declare)
+        self.assertIn('return KERN_SUCCESS;', declare)
+        self.assertNotIn('KERN_NOT_SUPPORTED', declare)
+        # The host's idle timer is restarted at most every 10 s.
+        host = compat.function(source, 'declareHostUserActivity')
+        self.assertIn('now - last < 10', host)
+        self.assertIn('iokitd_host_user_activity(api)', host)
 
     def test_display_assertion_keeps_the_system_awake_without_dpms(self):
         source = self.patched('src/PowerAssertionsX11.mm')
