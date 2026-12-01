@@ -441,6 +441,13 @@ int main(void)
 	assert(_sysctl_procargs(77, buf, &len, 1) == 0 && argc_of(buf) == 4);
 	EXPECT(buf + 4, len - 4, "/usr/bin/prog\0\0\0" "prog\0" "-a\0" "\0" "b\0");
 
+	/* mldr rewrote argv in place: the old area's length stays, NUL-padded.
+	 * The trailing run of NULs is padding, not empty arguments. */
+	process(FX("/usr/sbin/notifyd\0\0\0\0\0\0\0\0\0\0"), "", 0, "/usr/sbin/notifyd");
+	len = sizeof(buf);
+	assert(_sysctl_procargs(77, buf, &len, 1) == 0 && argc_of(buf) == 1);
+	EXPECT(buf + 4, len - 4, "/usr/sbin/notifyd\0\0\0\0\0\0\0" "/usr/sbin/notifyd\0");
+
 	/* a cmdline without its last NUL still ends with one; no recorded
 	 * executable path: argv[0] stands in */
 	process(FX("prog\0" "abc"), NULL, 0, NULL);

@@ -14034,7 +14034,7 @@ index a1b55f5..e6540d8 100644
  host_statistics64(
  #endif
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
-index 6600da7..8a9e5e8 100644
+index 6600da7..726c880 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
 @@ -13,6 +13,7 @@
@@ -14160,7 +14160,7 @@ index 6600da7..8a9e5e8 100644
  
  	kinfo->kinfo.kp_eproc.e_pcred.p_ruid = uid;
  	kinfo->kinfo.kp_eproc.e_pcred.p_svuid = uid;
-@@ -335,62 +393,311 @@ static void free_chain(struct kinfo_proc_chain* chain)
+@@ -335,62 +393,317 @@ static void free_chain(struct kinfo_proc_chain* chain)
  	}
  }
  
@@ -14245,17 +14245,20 @@ index 6600da7..8a9e5e8 100644
 +	procargs_put(area, cap, &pos, args, args_len);
 +	if (args_len > 0 && args[args_len - 1] != '\0')
 +		procargs_put(area, cap, &pos, NULL, 1);
-+
+ 
+-		len = strlen(cmdline);
+-		cmdline[len-1] = '\0'; // comm ends with \r
 +	if (env != NULL && env_len > 0)
 +	{
 +		procargs_put(area, cap, &pos, env, env_len);
 +		if (env[env_len - 1] != '\0')
 +			procargs_put(area, cap, &pos, NULL, 1);
 +		procargs_put(area, cap, &pos, NULL, 1);
-+	}
+ 	}
 +	return pos;
 +}
-+
+ 
+-	for (i = 0; i < sizeof(cmdline)-1; i++)
 +// The bytes XNU copies out for a caller buffer of buflen bytes: the whole area,
 +// or, when the buffer is smaller, its last buflen bytes with the part XNU
 +// clears to keep its pre-rdar://25397314 result (a page-rounded copy-in of only
@@ -14279,7 +14282,8 @@ index 6600da7..8a9e5e8 100644
 +	zero_from = small_start + (long) buflen;
 +
 +	for (i = 0; i < buflen; i++)
-+	{
+ 	{
+-		if (!cmdline[i])
 +		long offset = copy_end - (long) buflen + (long) i;
 +		dst[i] = (offset >= zero_from) ? '\0' : area[offset];
 +	}
@@ -14354,11 +14358,12 @@ index 6600da7..8a9e5e8 100644
 +	for (;;)
 +	{
 +		long rd;
- 
--		len = strlen(cmdline);
--		cmdline[len-1] = '\0'; // comm ends with \r
++
 +		if (len == cap)
-+		{
+ 		{
+-			argc++;
+-			if (argc == 1)
+-				arg0len = i;
 +			char* bigger;
 +
 +			if (cap >= limit)
@@ -14370,12 +14375,15 @@ index 6600da7..8a9e5e8 100644
 +			free(data);
 +			data = bigger;
 +			cap *= 2;
-+		}
+ 		}
+-		if (i > 0 && !cmdline[i-1] && !cmdline[i])
+-		{
+-			argslen = i;
 +		rd = sys_read(fd, data + len, (cap < limit ? cap : limit) - len);
 +		if (rd <= 0)
-+			break;
+ 			break;
 +		len += rd;
- 	}
++	}
 +	close_internal(fd);
 +	*out_len = len;
 +	return data;
@@ -14394,8 +14402,7 @@ index 6600da7..8a9e5e8 100644
 +
 +	if (buflen == NULL)
 +		return -EINVAL;
- 
--	for (i = 0; i < sizeof(cmdline)-1; i++)
++
 +	__simple_sprintf(path, "/proc/%d/cmdline", pid);
 +	args = procargs_read_file(path, PROCARGS_ARG_MAX, &args_len);
 +	if (args == NULL)
@@ -14411,6 +14418,12 @@ index 6600da7..8a9e5e8 100644
 +		if (args_len > 0 && args[args_len - 1] == '\n')
 +			args[args_len - 1] = '\0';
 +	}
++	// mldr rewrites argv in place, so /proc/<pid>/cmdline of a guest process
++	// keeps the old area's length: the strings, then a run of NULs. A run of
++	// NULs at the end is padding, not empty arguments (`ps -o args` showed
++	// notifyd followed by dozens of spaces).
++	while (args_len > 1 && args[args_len - 1] == '\0' && args[args_len - 2] == '\0')
++		args_len--;
 +	argc = procargs_count_strings(args, args_len);
 +
 +	// The executable path darlingserver recorded, as a guest path; argv[0] otherwise.
@@ -14422,27 +14435,27 @@ index 6600da7..8a9e5e8 100644
 +			exec_path.path[0] = '\0';
 +	}
 +	if (exec_path.path[0] == '\0')
- 	{
--		if (!cmdline[i])
++	{
 +		unsigned long n = 0;
 +		while (n < args_len && n < sizeof(exec_path.path) - 1 && args[n] != '\0')
- 		{
--			argc++;
--			if (argc == 1)
--				arg0len = i;
++		{
 +			exec_path.path[n] = args[n];
 +			n++;
  		}
--		if (i > 0 && !cmdline[i-1] && !cmdline[i])
 +		exec_path.path[n] = '\0';
-+	}
-+
+ 	}
+-	totallen = sizeof(int) + arg0len + 2 + argslen + 1;
+ 
+-	if (*buflen < totallen)
 +	darling_process_uidgid(pid, &target_uid, &target_gid);
 +	if (target_uid == sys_getuid() || sys_getuid() == 0)
-+	{
+ 	{
+-		*buflen = totallen;
+-		ret = (buf) ? -ENOSPC : 0;
 +		__simple_sprintf(path, "/proc/%d/environ", pid);
 +		env = procargs_read_file(path, PROCARGS_ARG_MAX, &env_len);
-+	}
+ 	}
+-	else
 +
 +	argslen = procargs_area(NULL, 0, exec_path.path, args, args_len, env, env_len);
 +
@@ -14456,31 +14469,24 @@ index 6600da7..8a9e5e8 100644
 +	if (argc_yes)
 +	{
 +		if (user_len <= sizeof(int))
- 		{
--			argslen = i;
--			break;
++		{
 +			ret = -EINVAL;
 +			goto out;
- 		}
++		}
 +		user_len -= sizeof(int);
 +	}
 +	if (user_len == 0 || user_len > PROCARGS_ARG_MAX)
 +	{
 +		ret = -EINVAL;
 +		goto out;
- 	}
--	totallen = sizeof(int) + arg0len + 2 + argslen + 1;
- 
--	if (*buflen < totallen)
++	}
++
 +	area = (char*) malloc(argslen);
 +	if (area == NULL)
- 	{
--		*buflen = totallen;
--		ret = (buf) ? -ENOSPC : 0;
++	{
 +		ret = -ENOMEM;
 +		goto out;
- 	}
--	else
++	}
 +	procargs_area(area, argslen, exec_path.path, args, args_len, env, env_len);
 +
 +	if (argc_yes)
