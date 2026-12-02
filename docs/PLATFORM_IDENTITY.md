@@ -630,6 +630,12 @@ no devices, volumes or data.
   removes the old link). Directory reads of `/Volumes` leave out Darling's
   host-root mount point `SystemRoot`; the path `/Volumes/SystemRoot` itself
   still resolves for Darling and the launcher.
+- `listxattr()` and `flistxattr()` list only the names a macOS caller can
+  address: the Linux `user.` names with that prefix removed. overlayfs
+  bookkeeping (`user.overlay.*`) and other Linux namespaces (`security.*`,
+  `trusted.*`) are left out, so `ls -l` no longer shows `@` on directories
+  that have no extended attribute on the Mac, and a size query returns the
+  filtered length.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and

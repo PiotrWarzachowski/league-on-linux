@@ -560,10 +560,10 @@ index 0000000..c310159
 +#endif
 diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/xattr/name.h b/darling/src/libsystem_kernel/emulation/include/conversion/xattr/name.h
 new file mode 100644
-index 0000000..976e5d0
+index 0000000..758c6b7
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/conversion/xattr/name.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,121 @@
 +#ifndef DARLING_CONVERSION_XATTR_NAME
 +#define DARLING_CONVERSION_XATTR_NAME
 +
@@ -630,6 +630,58 @@ index 0000000..976e5d0
 +	if (linux_errno == -61 /* LINUX_ENODATA */)
 +		return -93 /* ENOATTR */;
 +	return errno_linux_to_bsd(linux_errno);
++}
++
++/*
++ * Listing: a Darwin caller sees only the names it can address, which are the
++ * Linux "user." names with that prefix removed. Other namespaces (security.*,
++ * trusted.*, system.*) and overlayfs bookkeeping (user.overlay.*, e.g.
++ * overlay.impure on a copied-up directory) are left out, so `ls -l` shows no
++ * "@" where the Mac has no extended attribute. BUF holds LEN bytes of
++ * NUL-separated Linux names; the kept names are compacted in place and the new
++ * length is returned.
++ */
++static inline unsigned long xattr_names_to_bsd(char* buf, unsigned long len)
++{
++	unsigned long in = 0, out = 0;
++
++	while (in < len) {
++		unsigned long n = 0, i;
++		const char* s = buf + in;
++
++		while (in + n < len && s[n] != '\0')
++			n++;
++		if (n > 5 && __builtin_strncmp(s, "user.", 5) == 0 &&
++		    !(n >= 13 && __builtin_strncmp(s, "user.overlay.", 13) == 0)) {
++			/* out <= in, so a forward copy never overwrites unread bytes. */
++			for (i = 5; i < n; i++)
++				buf[out++] = s[i];
++			buf[out++] = '\0';
++		}
++		in += n + 1;
++	}
++	return out;
++}
++
++/* Room for the Linux list read before filtering; longer lists fall back to
++ * the caller's buffer (see xattr_list_copy_out). */
++#define XATTR_LIST_TMP 4096
++
++/*
++ * TMP holds RET bytes of Linux names. Filter them and answer the Darwin call:
++ * a size query (NAMEBUF NULL or SIZE 0) gets the filtered length, a buffer too
++ * small for the filtered list gets ERANGE, otherwise the names are copied.
++ */
++static inline long xattr_list_copy_out(char* tmp, long ret, char* namebuf, unsigned long size)
++{
++	unsigned long n = xattr_names_to_bsd(tmp, (unsigned long) ret);
++
++	if (namebuf == 0 || size == 0)
++		return (long) n;
++	if (n > size)
++		return -34 /* ERANGE */;
++	__builtin_memcpy(namebuf, tmp, n);
++	return (long) n;
 +}
 +
 +#endif /* DARLING_CONVERSION_XATTR_NAME */
@@ -10444,12 +10496,14 @@ index daca861..4b53ad2 100644
 +	return ret;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c
-index f4740ec..bc88090 100644
+index f4740ec..2e3cb68 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c
-@@ -2,12 +2,38 @@
+@@ -1,13 +1,22 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/xattr/listxattr.h>
  
  #include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/duct_errno.h>
  #include <darling/emulation/conversion/errno.h>
 +#include <darling/emulation/conversion/xattr/name.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
@@ -10458,51 +10512,44 @@ index f4740ec..bc88090 100644
  
  #define XATTR_NOFOLLOW	1
  
-+/* Strip the "user." prefix from each NUL-separated name in the buffer so
-+ * Darwin callers see namespace-less names, and compact the buffer. */
-+static unsigned long xattr_strip_user_prefix(char* namebuf, unsigned long len)
++static long list_linux(const char* path, int nofollow, char* buf, unsigned long size)
 +{
-+	char* in = namebuf;
-+	char* out = namebuf;
-+	char* end = namebuf + len;
-+
-+	while (in < end) {
-+		unsigned long n = 0;
-+		const char* s = in;
-+		char* dst = out;
-+		if (__builtin_strncmp(s, "user.", 5) == 0)
-+			s += 5;
-+		while (s + n < end && s[n] != '\0') {
-+			dst[n] = s[n];
-+			n++;
-+		}
-+		dst[n] = '\0';
-+		out += n + 1;
-+		in += (s - in) + n + 1;
-+	}
-+	return (unsigned long)(out - namebuf);
++	if (nofollow)
++		return LINUX_SYSCALL(__NR_llistxattr, path, buf, size);
++	return LINUX_SYSCALL(__NR_listxattr, path, buf, size);
 +}
 +
  long sys_listxattr(const char* path, char* namebuf, unsigned long size, int options)
  {
  	int ret;
-@@ -23,12 +49,15 @@ long sys_listxattr(const char* path, char* namebuf, unsigned long size, int opti
- 		return errno_linux_to_bsd(ret);
- 
- 	if (options & XATTR_NOFOLLOW)
--		ret = LINUX_SYSCALL(__NR_llistxattr, path, namebuf, size);
-+		ret = LINUX_SYSCALL(__NR_llistxattr, vc.path, namebuf, size);
- 	else
--		ret = LINUX_SYSCALL(__NR_listxattr, path, namebuf, size);
-+		ret = LINUX_SYSCALL(__NR_listxattr, vc.path, namebuf, size);
- 
+@@ -22,13 +31,19 @@ long sys_listxattr(const char* path, char* namebuf, unsigned long size, int opti
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
  
-+	if (namebuf != 0 && ret > 0)
-+		ret = (int) xattr_strip_user_prefix(namebuf, (unsigned long) ret);
+-	if (options & XATTR_NOFOLLOW)
+-		ret = LINUX_SYSCALL(__NR_llistxattr, path, namebuf, size);
+-	else
+-		ret = LINUX_SYSCALL(__NR_listxattr, path, namebuf, size);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return ret;
++	char tmp[XATTR_LIST_TMP];
++	long lret = list_linux(vc.path, options & XATTR_NOFOLLOW, tmp, sizeof(tmp));
++	if (lret == -LINUX_ERANGE) {
++		/* A list longer than TMP: filter in the caller's buffer instead. */
++		lret = list_linux(vc.path, options & XATTR_NOFOLLOW, namebuf, size);
++		if (lret < 0)
++			return errno_linux_to_bsd(lret);
++		if (namebuf != 0 && size != 0)
++			lret = (long) xattr_names_to_bsd(namebuf, (unsigned long) lret);
++		return lret;
++	}
++	if (lret < 0)
++		return errno_linux_to_bsd(lret);
 +
- 	return ret;
++	return xattr_list_copy_out(tmp, lret, namebuf, size);
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
 index 628a4f7..5b75aa6 100644
@@ -22433,3 +22480,74 @@ index 8377a32..f9cf5d8 100644
  	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
  		return -EINVAL;
  	if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c
+index e3c303a..c749315 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c
+@@ -3,7 +3,9 @@
+ #include <sys/stat.h>
+ 
+ #include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/xattr/name.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/conversion/stat/common.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
+@@ -19,11 +21,20 @@
+ #	define MAXPATHLEN 1024
+ #endif
+ 
++/* Symbolic links are listed by path with llistxattr; anything else by fd. */
++static long list_linux(int fd, const char* link_path, char* buf, unsigned long size)
++{
++	if (link_path != 0)
++		return LINUX_SYSCALL(__NR_llistxattr, link_path, buf, size);
++	return LINUX_SYSCALL(__NR_flistxattr, fd, buf, size);
++}
++
+ long sys_flistxattr(int fd, char* namebuf, unsigned long size, int options)
+ {
+ 	int ret;
+ 
+ 	struct linux_stat st;
++	char path[4096] = {0};
+ 	ret = LINUX_SYSCALL(STAT_CALL, fd, &st);
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+@@ -32,7 +43,6 @@ long sys_flistxattr(int fd, char* namebuf, unsigned long size, int options)
+ 		// for links, we need to use `llistxattr`
+ 		// so translate the fd to a Linux path
+ 		char buf[64] = {0};
+-		char path[4096] = {0};
+ 		__simple_sprintf(buf, "/proc/self/fd/%d", fd);
+ 		#if defined(__NR_readlink)
+ 			ret = LINUX_SYSCALL(__NR_readlink, buf, path, sizeof(path) - 1);
+@@ -42,13 +52,21 @@ long sys_flistxattr(int fd, char* namebuf, unsigned long size, int options)
+ 		if (ret < 0)
+ 			return errno_linux_to_bsd(ret);
+ 		path[ret] = '\0';
+-		ret = LINUX_SYSCALL(__NR_llistxattr, path, namebuf, size);
+-	} else {
+-		ret = LINUX_SYSCALL(__NR_flistxattr, fd, namebuf, size);
+ 	}
+ 
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++	char tmp[XATTR_LIST_TMP];
++	long lret = list_linux(fd, S_ISLNK(st.st_mode) ? path : 0, tmp, sizeof(tmp));
++	if (lret == -LINUX_ERANGE) {
++		/* A list longer than TMP: filter in the caller's buffer instead. */
++		lret = list_linux(fd, S_ISLNK(st.st_mode) ? path : 0, namebuf, size);
++		if (lret < 0)
++			return errno_linux_to_bsd(lret);
++		if (namebuf != 0 && size != 0)
++			lret = (long) xattr_names_to_bsd(namebuf, (unsigned long) lret);
++		return lret;
++	}
++	if (lret < 0)
++		return errno_linux_to_bsd(lret);
+ 
+-	return ret;
++	return xattr_list_copy_out(tmp, lret, namebuf, size);
+ }
