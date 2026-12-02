@@ -646,6 +646,10 @@ no devices, volumes or data.
   the Linux calls. The `IPC_STAT`/`IPC_SET` structures are converted between
   the macOS layouts (72, 76 and 116 bytes) and Linux's (104, 112 and 120), so
   `semctl(IPC_STAT)` no longer writes past the caller's structure.
+  As on the Mac, x86_64 `shmctl`, `msgctl` and `semctl` are libsystem_kernel's
+  system call stubs (libsystem_c's legacy pre-UNIX03 wrappers are i386-only),
+  and `shmget` keeps macOS's `kern.sysv` limits: a segment over `shmmax`
+  (4 MiB) fails with `EINVAL` and a process's ninth attachment with `EMFILE`.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and

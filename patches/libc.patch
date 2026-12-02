@@ -1,0 +1,78 @@
+diff --git a/sys/msgctl.c b/sys/msgctl.c
+index 32a1ba2..16aa3bd 100644
+--- a/sys/msgctl.c
++++ b/sys/msgctl.c
+@@ -20,6 +20,15 @@
+  * 
+  * @APPLE_LICENSE_HEADER_END@
+  */
++/*
++ * darling-lol: this is the legacy msgctl() that converts to the pre-UNIX03
++ * structures. macOS builds it only for i386; on x86_64 msgctl() is the
++ * system call stub in libsystem_kernel, which takes the UNIX03 layout.
++ * Exported from libsystem_c it came first in libSystem, so x86_64
++ * programs got the old layout back from IPC_STAT.
++ */
++#if defined(__i386__)
++
+ #include <unistd.h>
+ #include <stdarg.h>
+ #include <sys/msg.h>
+@@ -103,3 +112,5 @@ msgctl(int msqid, int cmd, struct msqid_ds *ds)
+ 
+ 	return (rv);
+ }
++
++#endif /* __i386__ */
+diff --git a/sys/semctl.c b/sys/semctl.c
+index 494f3e0..a0047fa 100644
+--- a/sys/semctl.c
++++ b/sys/semctl.c
+@@ -20,6 +20,15 @@
+  * 
+  * @APPLE_LICENSE_HEADER_END@
+  */
++/*
++ * darling-lol: this is the legacy semctl() that converts to the pre-UNIX03
++ * structures. macOS builds it only for i386; on x86_64 semctl() is the
++ * system call stub in libsystem_kernel, which takes the UNIX03 layout.
++ * Exported from libsystem_c it came first in libSystem, so x86_64
++ * programs got the old layout back from IPC_STAT.
++ */
++#if defined(__i386__)
++
+ #include <unistd.h>
+ #include <stdarg.h>
+ #include <sys/sem.h>
+@@ -120,3 +129,5 @@ semctl(int semid, int semnum, int cmd, ...)
+ 
+ 	return (rv);
+ }
++
++#endif /* __i386__ */
+diff --git a/sys/shmctl.c b/sys/shmctl.c
+index 952d484..080e769 100644
+--- a/sys/shmctl.c
++++ b/sys/shmctl.c
+@@ -20,6 +20,15 @@
+  * 
+  * @APPLE_LICENSE_HEADER_END@
+  */
++/*
++ * darling-lol: this is the legacy shmctl() that converts to the pre-UNIX03
++ * structures. macOS builds it only for i386; on x86_64 shmctl() is the
++ * system call stub in libsystem_kernel, which takes the UNIX03 layout.
++ * Exported from libsystem_c it came first in libSystem, so x86_64
++ * programs got the old layout back from IPC_STAT.
++ */
++#if defined(__i386__)
++
+ #include <unistd.h>
+ #include <sys/shm.h>
+ 
+@@ -84,3 +93,5 @@ shmctl(int shmid, int cmd, struct shmid_ds *ds)
+ 
+ 	return (rv);
+ }
++
++#endif /* __i386__ */

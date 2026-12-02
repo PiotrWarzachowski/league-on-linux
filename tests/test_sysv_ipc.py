@@ -127,6 +127,35 @@ class SysvIpcLayoutTests(unittest.TestCase):
                          ['77', '501', '600', '3', '8192', '10', '11', '2', '1700000000', '0'])
 
 
+class LegacyLibcWrapperTests(unittest.TestCase):
+    """x86_64 shmctl/msgctl/semctl are libsystem_kernel's system call stubs.
+
+    On the reference Mac an x86_64 program's shmctl, msgctl and semctl resolve
+    to __shmctl, __msgctl and __semctl in libsystem_kernel (dladdr). Darling's
+    libsystem_c also exported Libc's legacy wrappers, which libSystem found
+    first; they convert to the pre-UNIX03 structures (16-byte ipc_perm), so
+    IPC_STAT returned the old layout to UNIX03 callers.
+    """
+    LIBC = (ROOT / 'patches/libc.patch').read_text()
+
+    def test_legacy_wrappers_are_i386_only(self):
+        for name in ('shmctl.c', 'msgctl.c', 'semctl.c'):
+            match = re.search(r'^diff --git a/sys/%s b/sys/%s\n(.*?)(?=^diff --git |\Z)'
+                              % (re.escape(name), re.escape(name)), self.LIBC, re.S | re.M)
+            self.assertIsNotNone(match, name)
+            text = match.group(1)
+            with self.subTest(name=name):
+                self.assertIn('+#if defined(__i386__)', text)
+                self.assertIn('+#endif /* __i386__ */', text)
+                # The guard comes before the code it hides.
+                self.assertLess(text.index('+#if defined(__i386__)'), text.index(' #include'))
+
+    def test_libc_is_pinned(self):
+        manifest = (ROOT / 'upstream/manifest.json').read_text()
+        self.assertIn('"path": "src/external/libc"', manifest)
+        self.assertIn('"patch": "patches/libc.patch"', manifest)
+
+
 class SysvIpcSyscallTests(unittest.TestCase):
     def test_syscall_table_has_the_macos_numbers(self):
         text = added(BASE + 'src/xnu_syscall/bsd/bsd_syscall_table.c')
@@ -153,6 +182,19 @@ class SysvIpcSyscallTests(unittest.TestCase):
         for path in ('src/xnu_syscall/bsd/impl/sysv_shm/shm.c', 'src/xnu_syscall/bsd/impl/sysv_msg/msg.c'):
             self.assertIn('if (cmd != BSD_IPC_RMID && cmd != BSD_IPC_SET && cmd != BSD_IPC_STAT)\n'
                           '\t\treturn errno_linux_to_bsd(-LINUX_EINVAL);', added(BASE + path))
+
+    def test_shared_memory_keeps_the_macos_limits(self):
+        # The reference Mac: shmget(4 MiB + 1) fails with EINVAL and the ninth
+        # shmat() of a process with EMFILE (kern.sysv.shmmax / shmseg).
+        text = added(BASE + 'src/xnu_syscall/bsd/impl/sysv_shm/shm.c')
+        self.assertIn('#define BSD_SHMMAX 4194304UL', text)
+        self.assertIn('#define BSD_SHMSEG 8', text)
+        self.assertIn('if (size > BSD_SHMMAX)\n\t\treturn errno_linux_to_bsd(-LINUX_EINVAL);', text)
+        self.assertIn('return -BSD_EMFILE;', text)
+        # A failed attach and a detach give the slot back.
+        self.assertEqual(text.count('__atomic_sub_fetch(&shm_attached, 1, __ATOMIC_RELAXED);'), 3)
+        sysctl = PATCH[PATCH.index('sysv_quad_handler(handle_sysv_shmmax'):][:80]
+        self.assertIn('4194304', sysctl)
 
     def test_message_calls_are_cancellation_points(self):
         text = added(BASE + 'src/xnu_syscall/bsd/impl/sysv_msg/msg.c')

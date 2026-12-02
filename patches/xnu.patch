@@ -23117,10 +23117,10 @@ index 0000000..60794ef
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c
 new file mode 100644
-index 0000000..278869b
+index 0000000..c5a38ff
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,93 @@
 +/*
 + * darling-lol: SysV shared memory (shmget, shmat, shmdt, shmctl).
 + *
@@ -23129,6 +23129,10 @@ index 0000000..278869b
 + * and command numbers are the same on both systems; shmctl converts the
 + * status structure (see conversion/sysv_ipc/ds.h) and, as xnu does, accepts
 + * only IPC_RMID, IPC_SET and IPC_STAT.
++ *
++ * The limits are the ones kern.sysv reports, as macOS 15.5 enforces them: a
++ * segment larger than shmmax (4 MiB) fails with EINVAL and a process's ninth
++ * attachment (shmseg 8) with EMFILE. Linux allows far more of both.
 + */
 +#include <darling/emulation/xnu_syscall/bsd/impl/sysv_shm/shm.h>
 +
@@ -23137,9 +23141,22 @@ index 0000000..278869b
 +#include <darling/emulation/conversion/duct_errno.h>
 +#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 +
++#define BSD_SHMMAX 4194304UL
++#define BSD_SHMSEG 8
++#define BSD_EMFILE 24
++
++/* Attachments of this process. Memory is copied on fork() and replaced on
++ * exec(), as the attachments themselves are, so the count follows them. */
++static int shm_attached;
++
 +long sys_shmget(int32_t key, unsigned long size, int shmflg)
 +{
-+	long ret = LINUX_SYSCALL(__NR_shmget, key, size, shmflg);
++	long ret;
++
++	if (size > BSD_SHMMAX)
++		return errno_linux_to_bsd(-LINUX_EINVAL);
++
++	ret = LINUX_SYSCALL(__NR_shmget, key, size, shmflg);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
 +	return ret;
@@ -23149,9 +23166,20 @@ index 0000000..278869b
 +{
 +	/* The attach address is returned as is; a valid user address is never in
 +	 * the -4095..-1 range Linux uses for errors. */
-+	long ret = LINUX_SYSCALL(__NR_shmat, shmid, shmaddr, shmflg);
++	long ret;
++
++	if (__atomic_add_fetch(&shm_attached, 1, __ATOMIC_RELAXED) > BSD_SHMSEG)
++	{
++		__atomic_sub_fetch(&shm_attached, 1, __ATOMIC_RELAXED);
++		return -BSD_EMFILE;
++	}
++
++	ret = LINUX_SYSCALL(__NR_shmat, shmid, shmaddr, shmflg);
 +	if (ret < 0 && ret >= -4095)
++	{
++		__atomic_sub_fetch(&shm_attached, 1, __ATOMIC_RELAXED);
 +		return errno_linux_to_bsd(ret);
++	}
 +	return ret;
 +}
 +
@@ -23160,6 +23188,7 @@ index 0000000..278869b
 +	long ret = LINUX_SYSCALL(__NR_shmdt, shmaddr);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
++	__atomic_sub_fetch(&shm_attached, 1, __ATOMIC_RELAXED);
 +	return 0;
 +}
 +

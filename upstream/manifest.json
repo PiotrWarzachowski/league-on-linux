@@ -296,6 +296,14 @@
       ]
     },
     {
+      "path": "src/external/libc",
+      "revision": "5a38c8dabf9e76b39407c24bc13134e33e5594e6",
+      "repository": "https://github.com/darlinghq/darling-Libc.git",
+      "patch": "patches/libc.patch",
+      "modified_files": 3,
+      "new_files": []
+    },
+    {
       "path": "src/external/libcxx",
       "revision": "c47677d3ba33bdabbfb07e75f531831579355a2d",
       "repository": "https://github.com/darlinghq/darling-libcxx.git",
