@@ -22726,10 +22726,10 @@ index b331ea9..963a4d5 100644
  }
 diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h
 new file mode 100644
-index 0000000..e646c50
+index 0000000..61bccd1
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,240 @@
 +#ifndef DARLING_CONVERSION_SYSV_IPC_DS
 +#define DARLING_CONVERSION_SYSV_IPC_DS
 +
@@ -22747,6 +22747,11 @@ index 0000000..e646c50
 + */
 +
 +#include <stdint.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
 +
 +#define BSD_IPC_RMID 0
 +#define BSD_IPC_SET  1
@@ -22878,12 +22883,39 @@ index 0000000..e646c50
 +_Static_assert(__builtin_offsetof(struct bsd_msqid_ds, msg_rtime) == 76, "macOS msg_rtime");
 +_Static_assert(__builtin_offsetof(struct bsd_msqid_ds, msg_ctime) == 88, "macOS msg_ctime");
 +
++/*
++ * Owners: the guest's own Linux uid and gid (e.g. 1000) are its macOS uid and
++ * gid (501/20, what getuid() returns), as for file ownership, so a program
++ * finds itself as the owner and creator. Other ids pass through.
++ */
++struct ipc_owner
++{
++	uint32_t linux_uid, linux_gid;
++	uint32_t bsd_uid, bsd_gid;
++};
++
++static inline void ipc_owner_get(struct ipc_owner* o)
++{
++	o->linux_uid = (uint32_t) LINUX_SYSCALL(__NR_getuid);
++	o->linux_gid = (uint32_t) LINUX_SYSCALL(__NR_getgid);
++	o->bsd_uid = (uint32_t) sys_getuid();
++	o->bsd_gid = (uint32_t) sys_getgid();
++}
++
++static inline uint32_t ipc_id_map(uint32_t id, uint32_t from, uint32_t to)
++{
++	return id == from ? to : id;
++}
++
 +static inline void ipc_perm_linux_to_bsd(const struct linux_ipc64_perm* in, struct bsd_ipc_perm* out)
 +{
-+	out->uid = in->uid;
-+	out->gid = in->gid;
-+	out->cuid = in->cuid;
-+	out->cgid = in->cgid;
++	struct ipc_owner o;
++
++	ipc_owner_get(&o);
++	out->uid = ipc_id_map(in->uid, o.linux_uid, o.bsd_uid);
++	out->gid = ipc_id_map(in->gid, o.linux_gid, o.bsd_gid);
++	out->cuid = ipc_id_map(in->cuid, o.linux_uid, o.bsd_uid);
++	out->cgid = ipc_id_map(in->cgid, o.linux_gid, o.bsd_gid);
 +	out->mode = (uint16_t) in->mode;
 +	out->_seq = in->seq;
 +	out->_key = in->key;
@@ -22892,9 +22924,12 @@ index 0000000..e646c50
 +/* IPC_SET reads only the owner and the permission bits on both systems. */
 +static inline void ipc_perm_bsd_to_linux(const struct bsd_ipc_perm* in, struct linux_ipc64_perm* out)
 +{
++	struct ipc_owner o;
++
++	ipc_owner_get(&o);
 +	__builtin_memset(out, 0, sizeof(*out));
-+	out->uid = in->uid;
-+	out->gid = in->gid;
++	out->uid = ipc_id_map(in->uid, o.bsd_uid, o.linux_uid);
++	out->gid = ipc_id_map(in->gid, o.bsd_gid, o.linux_gid);
 +	out->mode = in->mode;
 +}
 +

@@ -72,6 +72,23 @@ def added(path):
                      if line.startswith('+') and not line.startswith('+++'))
 
 
+STUBS = r'''
+#define __NR_getuid 102
+#define __NR_getgid 104
+#define LINUX_SYSCALL(nr) ((nr) == __NR_getuid ? 1000L : 1000L)
+static long sys_getuid(void) { return 501; }
+static long sys_getgid(void) { return 20; }
+'''
+
+
+def host_header():
+    """ds.h with the emulation headers replaced by stubs: the guest runs as
+    Linux uid/gid 1000 and macOS uid 501, gid 20."""
+    text = added(DS_H) + '\n'
+    text = re.sub(r'^#include <darling/emulation/[^>]+>\n', '', text, flags=re.M)
+    return text.replace('#include <stdint.h>\n', '#include <stdint.h>\n' + STUBS, 1)
+
+
 def compiler():
     return shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')
 
@@ -82,7 +99,7 @@ class SysvIpcLayoutTests(unittest.TestCase):
         if not cc:
             self.skipTest('no C compiler')
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, 'ds.h').write_text(added(DS_H) + '\n')
+            Path(tmp, 'ds.h').write_text(host_header())
             src = ('#include <stdio.h>\n#include <stddef.h>\n' + extra_includes + '#include "ds.h"\n'
                    'int main(void)\n{\n' + body + '\treturn 0;\n}\n')
             Path(tmp, 'main.c').write_text(src)
@@ -115,16 +132,28 @@ class SysvIpcLayoutTests(unittest.TestCase):
         body = r'''
 	struct linux_shmid64_ds l = {0};
 	struct bsd_shmid_ds b;
-	l.shm_perm.key = 77; l.shm_perm.uid = 501; l.shm_perm.mode = 0600; l.shm_perm.seq = 3;
+	l.shm_perm.key = 77; l.shm_perm.uid = 1000; l.shm_perm.cuid = 0; l.shm_perm.gid = 1000;
+	l.shm_perm.mode = 0600; l.shm_perm.seq = 3;
 	l.shm_segsz = 8192; l.shm_cpid = 10; l.shm_lpid = 11; l.shm_nattch = 2; l.shm_ctime = 1700000000;
 	__builtin_memset(&b, 0xff, sizeof(b));
 	shmid_ds_linux_to_bsd(&l, &b);
-	printf("%d %u %o %u %llu %d %d %u %lld %llu\n", b.shm_perm._key, b.shm_perm.uid, b.shm_perm.mode,
+	printf("%d %u %u %u %o %u %llu %d %d %u %lld %llu\n", b.shm_perm._key, b.shm_perm.uid, b.shm_perm.cuid,
+	       b.shm_perm.gid, b.shm_perm.mode,
 	       b.shm_perm._seq, (unsigned long long) b.shm_segsz, b.shm_cpid, b.shm_lpid, b.shm_nattch,
 	       (long long) b.shm_ctime, (unsigned long long) b.shm_internal);
 '''
         self.assertEqual(self.run_c(body).split(),
-                         ['77', '501', '600', '3', '8192', '10', '11', '2', '1700000000', '0'])
+                         ['77', '501', '0', '20', '600', '3', '8192', '10', '11', '2', '1700000000', '0'])
+
+    def test_ipc_set_maps_the_owner_back(self):
+        body = r'''
+	struct bsd_ipc_perm b = {0};
+	struct linux_ipc64_perm l;
+	b.uid = 501; b.gid = 0; b.mode = 0640;
+	ipc_perm_bsd_to_linux(&b, &l);
+	printf("%u %u %o\n", l.uid, l.gid, l.mode);
+'''
+        self.assertEqual(self.run_c(body).split(), ['1000', '0', '640'])
 
 
 class LegacyLibcWrapperTests(unittest.TestCase):
