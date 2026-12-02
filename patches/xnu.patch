@@ -9473,10 +9473,10 @@ index fc2cdb7..9bc58e6 100644
  		ret = LINUX_SYSCALL(__NR_mknod, vc.path, mode | LINUX_S_IFIFO, 0);
  	#else
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-index a6a5162..ee6c553 100644
+index a6a5162..e1d3098 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-@@ -19,6 +19,398 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
+@@ -19,6 +19,408 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
  extern __SIZE_TYPE__ strlcpy(char* dst, const char* src, __SIZE_TYPE__ size);
  extern __SIZE_TYPE__ strlen(const char* str);
  extern int strncmp(const char* s1, const char* s2, __SIZE_TYPE__ len);
@@ -9780,6 +9780,16 @@ index a6a5162..ee6c553 100644
 +		buf->f_files = buf->f_ffree = 0;
 +		buf->f_fsid = 0;
 +	}
++	else if (index == LOLSYS_VOL_DEVFS)
++	{
++		/* macOS devfs is always full: its size is what its nodes use, with
++		 * nothing free (df: "devfs 201 201 0 100% 696 0 100% /dev"). Keep the
++		 * real used blocks and files of the Linux /dev instead of its free space. */
++		buf->f_blocks = buf->f_blocks > buf->f_bfree ? buf->f_blocks - buf->f_bfree : 0;
++		buf->f_bfree = buf->f_bavail = 0;
++		buf->f_files = buf->f_files > buf->f_ffree ? buf->f_files - buf->f_ffree : 0;
++		buf->f_ffree = 0;
++	}
 +}
 +
 +/* buf holds a converted Linux statfs whose f_mntonname is the guest path of the Linux
@@ -9875,7 +9885,7 @@ index a6a5162..ee6c553 100644
  
  long sys_statfs(const char* path, struct bsd_statfs* buf)
  {
-@@ -32,11 +424,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
+@@ -32,11 +434,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
  
  long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  {
@@ -9889,7 +9899,7 @@ index a6a5162..ee6c553 100644
  
  	struct vchroot_expand_args vc;
  	vc.flags = 0;
-@@ -56,49 +446,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+@@ -56,49 +456,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
  

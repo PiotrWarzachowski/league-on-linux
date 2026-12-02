@@ -196,7 +196,9 @@ int main(void)
 	assert(strcmp(b.f_fstypename, "devfs") == 0 && strcmp(b.f_mntonname, "/dev") == 0);
 	assert(strcmp(b.f_mntfromname, "devfs") == 0 && b.f_type == 19 && b.f_flags == 0x04101000);
 	b = linux_view("/dev/null", "/Volumes/SystemRoot/dev", "devtmpfs", 0x1000);
-	assert(b.f_type == 19 && strcmp(b.f_mntonname, "/dev") == 0 && b.f_blocks == 1000);
+	assert(b.f_type == 19 && strcmp(b.f_mntonname, "/dev") == 0);
+	/* macOS devfs is always full: the used blocks and files, nothing free. */
+	assert(b.f_blocks == 600 && b.f_bfree == 0 && b.f_bavail == 0 && b.f_files == 22 && b.f_ffree == 0);
 	b = linux_view("/dev/pts/3", "/dev/pts", "devpts", 0x1000);
 	assert(b.f_type == 19 && strcmp(b.f_fstypename, "devfs") == 0);
 	b = linux_view("/devices", "/", "overlay", 0x1000);
