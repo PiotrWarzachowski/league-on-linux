@@ -16229,18 +16229,19 @@ index fbd3263..d647c46 100644
 +	return copyout_u32(free_pages_value(free_kib, reported_pages()), old, oldlen);
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
-index 0a7e492..e5e1af2 100644
+index 0a7e492..8e93af4 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,8 @@
  #include <darling/emulation/conversion/dirent/getdirentries.h>
  #include <darling/emulation/conversion/errno.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 +#include <darling/emulation/xnu_syscall/bsd/impl/misc/fd_view.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
  
  #define LINUX_SEEK_SET 0
  #define LINUX_SEEK_CUR 1
-@@ -23,6 +24,18 @@ extern int strcmp(const char* str1, const char* str2);
+@@ -23,6 +25,35 @@ extern int strcmp(const char* str1, const char* str2);
  #define BSD_DIRENT64_MIN_SIZE ALIGN(sizeof(struct bsd_dirent64) + 2, 4)
  #define LINUX_DIRENT64_MIN_SIZE ALIGN(sizeof(struct linux_dirent64) + 2, 8)
  
@@ -16256,24 +16257,42 @@ index 0a7e492..e5e1af2 100644
 +	return *name != 0 || darling_fd_view_type(pid, fd) >= 0;
 +}
 +
++/* darling-lol: a Mac's /Volumes lists the boot volume ("Macintosh HD") and mounted
++ * disks. Darling's host-root mount point SystemRoot is not shown there; the path
++ * /Volumes/SystemRoot keeps working. The directory's guest path is looked up only
++ * when an entry with that name turns up: *where is 0 until then, 1 for /Volumes and
++ * -1 otherwise. */
++static int volumes_entry_hidden(int fd, const char* name, int* where)
++{
++	if (strcmp(name, "SystemRoot") != 0)
++		return 0;
++	if (*where == 0)
++	{
++		char path[1024];
++		*where = (fdpath(fd, path, sizeof(path)) >= 0 && strcmp(path, "/Volumes") == 0) ? 1 : -1;
++	}
++	return *where == 1;
++}
++
  static inline void round_to_4(unsigned short* reclen)
  {
  	if (*reclen & 3)
-@@ -48,6 +61,9 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
+@@ -48,6 +79,10 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
  	if (basep)
  		*basep = 0;
  
 +	int fd_dir_pid = darling_fd_view_directory_pid(fd);
++	int volumes_dir = 0;
 +again:
 +	bpos = 0;
  	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, sizeof(buf));
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
-@@ -62,6 +78,12 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
+@@ -62,6 +97,12 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
  		bsd = (struct bsd_dirent*) (ibuf + opos);
  		slen = strlen(l64->d_name);
  
-+		if (!fd_entry_visible(fd_dir_pid, l64->d_name))
++		if (!fd_entry_visible(fd_dir_pid, l64->d_name) || volumes_entry_hidden(fd, l64->d_name, &volumes_dir))
 +		{
 +			bpos += l64->d_reclen;
 +			continue;
@@ -16282,7 +16301,7 @@ index 0a7e492..e5e1af2 100644
  		if (len-opos < sizeof(struct bsd_dirent) + slen + 1)
  			break;
  
-@@ -78,6 +100,10 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
+@@ -78,6 +119,10 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
  		bpos += l64->d_reclen;
  	}
  
@@ -16293,21 +16312,22 @@ index 0a7e492..e5e1af2 100644
  	return opos;
  }
  
-@@ -98,6 +124,9 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
+@@ -98,6 +143,10 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
  	if (basep)
  		*basep = 0;
  
 +	int fd_dir_pid = darling_fd_view_directory_pid(fd);
++	int volumes_dir = 0;
 +again:
 +	bpos = 0;
  	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, sizeof(buf));
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
-@@ -112,6 +141,12 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
+@@ -112,6 +161,12 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
  		bsd = (struct bsd_dirent64*) (ibuf + opos);
  		slen = strlen(l64->d_name);
  
-+		if (!fd_entry_visible(fd_dir_pid, l64->d_name))
++		if (!fd_entry_visible(fd_dir_pid, l64->d_name) || volumes_entry_hidden(fd, l64->d_name, &volumes_dir))
 +		{
 +			bpos += l64->d_reclen;
 +			continue;
@@ -16316,7 +16336,7 @@ index 0a7e492..e5e1af2 100644
  		if (len-opos < sizeof(struct bsd_dirent64) + slen + 1)
  			break;
  
-@@ -129,6 +164,10 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
+@@ -129,6 +184,10 @@ long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
  		bpos += l64->d_reclen;
  	}
  

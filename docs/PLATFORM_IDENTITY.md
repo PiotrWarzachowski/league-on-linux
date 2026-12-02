@@ -625,6 +625,11 @@ no devices, volumes or data.
   on a Mac, launchctl's System bootstrap no longer runs launchd's boot-time
   fsck, which remounts `/` read-write or halts; macOS 15.5 never does either
   on its sealed snapshot.
+- `/Volumes` lists what the reference Mac's does: the boot volume link
+  `Macintosh HD -> /` (Darling called it `DarlingEmulatedDrive`; a reinstall
+  removes the old link). Directory reads of `/Volumes` leave out Darling's
+  host-root mount point `SystemRoot`; the path `/Volumes/SystemRoot` itself
+  still resolves for Darling and the launcher.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and

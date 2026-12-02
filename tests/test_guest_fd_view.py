@@ -201,7 +201,7 @@ static long sys_setrlimit(unsigned int which, const struct xnu_rlimit* rlp) { (v
 
     def test_dev_fd_listing_and_pidlistfds_use_the_same_view(self):
         dirent = patched_file(EMU + 'src/xnu_syscall/bsd/impl/dirent/getdirentries.c')
-        self.assertEqual(dirent.count('if (!fd_entry_visible(fd_dir_pid, l64->d_name))'), 2)
+        self.assertEqual(dirent.count('if (!fd_entry_visible(fd_dir_pid, l64->d_name) || volumes_entry_hidden(fd, l64->d_name, &volumes_dir))'), 2)
         self.assertEqual(dirent.count('goto again;'), 2)
         info = patched_file(EMU + 'src/xnu_syscall/bsd/impl/misc/proc_info.c')
         self.assertIn('case PROC_PIDLISTFDS:', info)

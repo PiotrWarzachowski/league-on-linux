@@ -14185,10 +14185,10 @@ index 072a6e244..80f00398e 100755
  
  echo "No instances running now"
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 8077b7e9..18d580e4 100644
+index 8077b7e9..5e3e4be0 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -204,39 +204,153 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
+@@ -204,39 +204,164 @@ install(DIRECTORY DESTINATION libexec/darling/private/tmp)
  InstallSymlink(private/etc ${CMAKE_INSTALL_PREFIX}/libexec/darling/etc)
  InstallSymlink(private/var ${CMAKE_INSTALL_PREFIX}/libexec/darling/var)
  
@@ -14258,8 +14258,20 @@ index 8077b7e9..18d580e4 100644
  
  install(DIRECTORY DESTINATION libexec/darling/Volumes)
  install(DIRECTORY DESTINATION libexec/darling/Volumes/SystemRoot)
- InstallSymlink(/ ${CMAKE_INSTALL_PREFIX}/libexec/darling/Volumes/DarlingEmulatedDrive)
- 
+-InstallSymlink(/ ${CMAKE_INSTALL_PREFIX}/libexec/darling/Volumes/DarlingEmulatedDrive)
++# darling-lol: macOS names the boot volume's link in /Volumes "Macintosh HD"
++# ("/Volumes/Macintosh HD -> /"). InstallSymlink does not quote its paths, so the
++# link with a space in its name is made here, and the old DarlingEmulatedDrive link
++# of earlier installs is removed (file(REMOVE) deletes the link, never its target).
++install(CODE "
++	set(_lol_volumes \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/libexec/darling/Volumes\")
++	file(MAKE_DIRECTORY \"\${_lol_volumes}\")
++	if (IS_SYMLINK \"\${_lol_volumes}/DarlingEmulatedDrive\")
++		file(REMOVE \"\${_lol_volumes}/DarlingEmulatedDrive\")
++	endif ()
++	execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink / \"\${_lol_volumes}/Macintosh HD\")
++")
++
 +# The mount points of macOS 15.5's boot volume group, which statfs and getfsstat
 +# report (statfs.c in the xnu emulation): the VM, Preboot and Update volumes, and
 +# the Data volume with the auto_home automount point. On a Mac the firmlinked
@@ -14278,7 +14290,7 @@ index 8077b7e9..18d580e4 100644
 +execute_process(COMMAND "${CMAKE_COMMAND}" -E create_symlink
 +	"../../../../usr/local" "${DARLING_SYSTEM_VOLUMES}/Data/usr/local")
 +install(DIRECTORY "${DARLING_SYSTEM_VOLUMES}/" DESTINATION libexec/darling/System/Volumes)
-+
+ 
  install(DIRECTORY DESTINATION libexec/darling/proc)
  
  install(DIRECTORY DESTINATION libexec/darling/var/root)

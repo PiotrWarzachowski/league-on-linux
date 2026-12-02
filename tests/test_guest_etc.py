@@ -286,6 +286,32 @@ class GuestEtcInstallTests(unittest.TestCase):
             for name in ('xarts', 'iSCPreboot', 'Hardware'):
                 self.assertNotIn(name, cmake[start:end])
 
+    def test_boot_volume_link_is_macintosh_hd(self):
+        # macOS lists the boot volume as "/Volumes/Macintosh HD -> /"; Darling called it
+        # DarlingEmulatedDrive. A reinstall over an old layer drops the old link and
+        # keeps / itself.
+        cmake = self.patched('darling', CMAKE)
+        start = cmake.index('# darling-lol: macOS names the boot volume')
+        end = cmake.index('\n")\n', start) + 3
+        self.assertNotIn('InstallSymlink(/ ${CMAKE_INSTALL_PREFIX}/libexec/darling/Volumes/DarlingEmulatedDrive)', cmake)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder) / 'base'
+            volumes = base / 'libexec/darling/Volumes'
+            volumes.mkdir(parents=True)
+            (volumes / 'SystemRoot').mkdir()
+            os.symlink('/', volumes / 'DarlingEmulatedDrive')
+            work = Path(folder) / 'work'
+            work.mkdir()
+            (work / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.13)\nproject(volumes NONE)\n' + cmake[start:end] + '\n')
+            for _ in range(2):  # installing twice keeps one good link
+                subprocess.run(['cmake', '-S', str(work), '-B', str(work / 'build'),
+                                '-DCMAKE_INSTALL_PREFIX=' + str(base)], check=True, capture_output=True)
+                subprocess.run(['cmake', '--install', str(work / 'build')], check=True, capture_output=True)
+                self.assertEqual(sorted(p.name for p in volumes.iterdir()), ['Macintosh HD', 'SystemRoot'])
+                self.assertEqual(os.readlink(volumes / 'Macintosh HD'), '/')
+            self.assertTrue(Path('/').is_dir())
+
     def test_no_guest_code_reads_the_removed_links(self):
         # gethostuuid() reads the host machine-id through /Volumes/SystemRoot and
         # getfsstat() reads no mount table; neither goes through guest /etc.
