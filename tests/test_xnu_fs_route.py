@@ -5,8 +5,10 @@ sysctl do.
 Source-only: reads patches/xnu.patch and compiles the pure helpers from the patched
 C files against small fakes. Never starts Darling.
 On macOS 15.5 `mount` prints "/dev/disk3s1s1 on / (apfs, sealed, local, read-only,
-journaled)" and "devfs on /dev (devfs, local, nobrowse)"; statfs on an APFS volume
-reports f_iosize 1048576. `route -n get default` prints "interface: en0" and
+journaled)" on the Apple silicon reference Mac and "/dev/disk1s5s1 on / (...)" on an
+Intel one, "devfs on /dev (devfs, local, nobrowse)" and the Data volume with "(apfs,
+local, journaled, nobrowse, protect, root data)"; statfs on an APFS volume reports
+f_iosize 1048576, and on a firmlinked path (/Users, /private/tmp) the Data volume. `route -n get default` prints "interface: en0" and
 `netstat -rn` lists the default route with flags UGScg.
 """
 from pathlib import Path
@@ -72,18 +74,63 @@ static size_t test_strlcpy(char* dst, const char* src, size_t size)
 	return len;
 }
 #define strlcpy test_strlcpy
-@FUNCTIONS@
-static unsigned int view(const char* path, const char* mnt, const char* type, char* on, char* fs, char* from)
+/* struct bsd_statfs64 of the patched conversion/stat/common.h: macOS's struct statfs64 */
+struct bsd_statfs64
 {
-	strcpy(on, mnt);
-	strcpy(fs, type);
-	strcpy(from, "source");
-	return lolsys_guest_volume(path, on, 1024, fs, 16, from, 1024);
+	unsigned int f_bsize;
+	int f_iosize;
+	long long f_blocks;
+	long long f_bfree;
+	long long f_bavail;
+	long long f_files;
+	long long f_ffree;
+	unsigned long long f_fsid;
+	unsigned int f_owner;
+	unsigned int f_type;
+	unsigned int f_flags;
+	unsigned int f_fssubtype;
+	char f_fstypename[16];
+	char f_mntonname[1024];
+	char f_mntfromname[1024];
+	unsigned int f_flags_ext;
+	unsigned int f_reserved[7];
+};
+@FUNCTIONS@
+/* A converted Linux statfs: the guest path of the Linux mount point and the Linux names. */
+static struct bsd_statfs64 linux_view(const char* path, const char* mnt, const char* type, unsigned int flags)
+{
+	struct bsd_statfs64 b;
+	memset(&b, 0, sizeof(b));
+	b.f_bsize = 4096;
+	b.f_blocks = 1000; b.f_bfree = 400; b.f_bavail = 300; b.f_files = 77; b.f_ffree = 55;
+	b.f_fsid = 0x1234;
+	b.f_type = 0xEF53;
+	b.f_flags = flags;
+	strcpy(b.f_mntonname, mnt);
+	strcpy(b.f_fstypename, type);
+	strcpy(b.f_mntfromname, "/dev/nvme0n1p2");
+	lolsys_guest_volume(&b, path);
+	return b;
+}
+static int is_volume(const struct bsd_statfs64* b, const char* on, const char* from, unsigned int flags,
+	unsigned int ext)
+{
+	return strcmp(b->f_mntonname, on) == 0 && strcmp(b->f_mntfromname, from) == 0 &&
+		strcmp(b->f_fstypename, "apfs") == 0 && b->f_type == 26 && b->f_iosize == 1048576 &&
+		b->f_flags == flags && b->f_flags_ext == ext &&
+		/* the real numbers stay */
+		b->f_bsize == 4096 && b->f_blocks == 1000 && b->f_bfree == 400 && b->f_bavail == 300 &&
+		b->f_files == 77 && b->f_ffree == 55 && b->f_fsid == 0x1234;
 }
 int main(void)
 {
-	char on[1024], fs[16], from[1024];
+	/* f_flags of each volume on the reference Mac (macOS 15.5). */
+	const unsigned int ROOT = 0x4480d001, DATA = 0x04909080, VM = 0x14909004, OTHER = 0x04909000;
+	struct bsd_statfs64 b;
 	unsigned int t;
+
+	assert(sizeof(struct bsd_statfs64) == 2168);
+	assert(offsetof(struct bsd_statfs64, f_flags_ext) == 2136);
 
 	/* Linux disk file systems are local APFS volumes; a few keep their macOS names. */
 	assert(strcmp(lolsys_macos_fstype("overlay", &t), "apfs") == 0 && t == 0x1a);
@@ -97,28 +144,94 @@ int main(void)
 	assert(strcmp(lolsys_macos_fstype("iso9660", NULL), "cd9660") == 0);
 	assert(lolsys_macos_fstype("proc", NULL) == NULL && lolsys_macos_fstype("sysfs", NULL) == NULL);
 
-	/* The prefix root: "/" on apfs, whatever the overlay is called on the host. */
-	t = view("/Users/u/Library", "/", "overlay", on, fs, from);
-	assert(t == 26 && strcmp(fs, "apfs") == 0 && strcmp(on, "/") == 0 && strcmp(from, "source") == 0);
-	/* Something the host stacks inside the prefix is still the root volume. */
-	t = view("/private/tmp/x", "/private/tmp", "tmpfs", on, fs, from);
-	assert(t == 26 && strcmp(on, "/") == 0);
-	/* The host root and what is mounted below it are /Volumes/SystemRoot. */
-	t = view("/Volumes/SystemRoot/etc/hosts", "/Volumes/SystemRoot", "ext4", on, fs, from);
-	assert(t == 26 && strcmp(fs, "apfs") == 0 && strcmp(on, "/Volumes/SystemRoot") == 0);
-	t = view("/Volumes/SystemRoot/tmp/a", "/Volumes/SystemRoot/tmp", "btrfs", on, fs, from);
-	assert(t == 26 && strcmp(on, "/Volumes/SystemRoot") == 0);
+	/* Outside the firmlinked folders the prefix is the sealed system snapshot on /. */
+	b = linux_view("/", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/", "/dev/disk1s5s1", ROOT, 0) && lolsys_statfs_is_sealed(&b));
+	b = linux_view("/System/Library/Frameworks", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/", "/dev/disk1s5s1", ROOT, 0));
+	b = linux_view("/usr/bin", "/", "ext4", 0x1000);
+	assert(is_volume(&b, "/", "/dev/disk1s5s1", ROOT, 0));
+	b = linux_view("/System/Volumes", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/", "/dev/disk1s5s1", ROOT, 0));
+	/* The firmlinked folders, and what the host stacks inside them, are the Data volume. */
+	b = linux_view("/Users/Shared/Riot Games", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1) && !lolsys_statfs_is_sealed(&b));
+	b = linux_view("/private/tmp/x", "/private/tmp", "tmpfs", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	b = linux_view("/usr/local/bin", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	b = linux_view("/System/Library/Caches/x", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	b = linux_view("/System/Volumes/Data", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	b = linux_view("/Applications", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	b = linux_view("/Library/Preferences", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	/* A sibling name is not a firmlink. */
+	b = linux_view("/Usersx", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/", "/dev/disk1s5s1", ROOT, 0));
+	/* The host root behind /Volumes/SystemRoot is reached through /Volumes: Data. */
+	b = linux_view("/Volumes/SystemRoot/etc/hosts", "/Volumes/SystemRoot", "ext4", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	b = linux_view("/Volumes/SystemRoot/tmp/a", "/Volumes/SystemRoot/tmp", "btrfs", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA, 1));
+	/* A read-only Linux mount stays read-only. */
+	b = linux_view("/Users/u", "/", "overlay", 0x1000 | 0x1);
+	assert(is_volume(&b, "/System/Volumes/Data", "/dev/disk1s1", DATA | 0x1, 1));
+	/* The other volumes of the group. */
+	b = linux_view("/System/Volumes/VM", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/VM", "/dev/disk1s4", VM, 0));
+	b = linux_view("/System/Volumes/Preboot", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Preboot", "/dev/disk1s2", OTHER, 0));
+	b = linux_view("/System/Volumes/Update", "/", "overlay", 0x1000);
+	assert(is_volume(&b, "/System/Volumes/Update", "/dev/disk1s6", OTHER, 0));
+	/* The empty auto_home automount holds nothing. */
+	b = linux_view("/System/Volumes/Data/home", "/", "overlay", 0x1000);
+	assert(strcmp(b.f_mntonname, "/System/Volumes/Data/home") == 0 && strcmp(b.f_mntfromname, "map auto_home") == 0);
+	assert(strcmp(b.f_fstypename, "autofs") == 0 && b.f_type == 29 && b.f_flags == 0x04500000);
+	assert(b.f_blocks == 0 && b.f_bavail == 0 && b.f_files == 0 && b.f_bsize == 1024 && b.f_iosize == 512);
 	/* The guest /dev is devfs on /dev, even where the prefix holds the directory. */
-	t = view("/dev", "/", "overlay", on, fs, from);
-	assert(t == 19 && strcmp(fs, "devfs") == 0 && strcmp(on, "/dev") == 0 && strcmp(from, "devfs") == 0);
-	t = view("/dev/null", "/Volumes/SystemRoot/dev", "devtmpfs", on, fs, from);
-	assert(t == 19 && strcmp(on, "/dev") == 0);
-	t = view("/dev/pts/3", "/dev/pts", "devpts", on, fs, from);
-	assert(t == 19 && strcmp(fs, "devfs") == 0);
-	assert(view("/devices", "/", "overlay", on, fs, from) == 26 && strcmp(fs, "apfs") == 0);
+	b = linux_view("/dev", "/", "overlay", 0x1000);
+	assert(strcmp(b.f_fstypename, "devfs") == 0 && strcmp(b.f_mntonname, "/dev") == 0);
+	assert(strcmp(b.f_mntfromname, "devfs") == 0 && b.f_type == 19 && b.f_flags == 0x04101000);
+	b = linux_view("/dev/null", "/Volumes/SystemRoot/dev", "devtmpfs", 0x1000);
+	assert(b.f_type == 19 && strcmp(b.f_mntonname, "/dev") == 0 && b.f_blocks == 1000);
+	b = linux_view("/dev/pts/3", "/dev/pts", "devpts", 0x1000);
+	assert(b.f_type == 19 && strcmp(b.f_fstypename, "devfs") == 0);
+	b = linux_view("/devices", "/", "overlay", 0x1000);
+	assert(strcmp(b.f_fstypename, "apfs") == 0 && strcmp(b.f_mntonname, "/") == 0);
 	/* Linux-only file systems keep their name and mount point. */
-	t = view("/proc/1/stat", "/proc", "proc", on, fs, from);
-	assert(t == 0 && strcmp(fs, "proc") == 0 && strcmp(on, "/proc") == 0);
+	b = linux_view("/proc/1/stat", "/proc", "proc", 0x1000);
+	assert(b.f_type == 0xEF53 && strcmp(b.f_fstypename, "proc") == 0 && strcmp(b.f_mntonname, "/proc") == 0);
+	/* A removable or network volume keeps its own mount point and macOS name. */
+	b = linux_view("/Volumes/SystemRoot/media/stick/a", "/Volumes/SystemRoot/media/stick", "vfat", 0x1000);
+	assert(strcmp(b.f_fstypename, "msdos") == 0 && strcmp(b.f_mntonname, "/Volumes/SystemRoot/media/stick") == 0);
+	assert(b.f_flags == 0x1000 && b.f_iosize == 4096);
+
+	/* The volume index follows /usr/share/firmlinks. */
+	assert(lolsys_volume_index("/Volumes") == LOLSYS_VOL_DATA);
+	assert(lolsys_volume_index("/opt/homebrew") == LOLSYS_VOL_DATA);
+	assert(lolsys_volume_index("/cores") == LOLSYS_VOL_DATA);
+	assert(lolsys_volume_index("/usr/share/snmp") == LOLSYS_VOL_DATA);
+	assert(lolsys_volume_index("/usr/share/man") == LOLSYS_VOL_ROOT);
+	assert(lolsys_volume_index("/System/Library") == LOLSYS_VOL_ROOT);
+	assert(lolsys_volume_index("") == LOLSYS_VOL_ROOT);
+
+	/* getfsstat's list, in the Intel Mac's `mount` order, without Apple silicon's volumes. */
+	assert(LOLSYS_VOL_COUNT == 7);
+	assert(strcmp(lolsys_volumes[0].mnton, "/") == 0 && strcmp(lolsys_volumes[1].mnton, "/dev") == 0);
+	assert(strcmp(lolsys_volumes[2].mnton, "/System/Volumes/VM") == 0);
+	assert(strcmp(lolsys_volumes[3].mnton, "/System/Volumes/Preboot") == 0);
+	assert(strcmp(lolsys_volumes[4].mnton, "/System/Volumes/Update") == 0);
+	assert(strcmp(lolsys_volumes[5].mnton, "/System/Volumes/Data") == 0);
+	assert(strcmp(lolsys_volumes[6].mnton, "/System/Volumes/Data/home") == 0);
+	for (t = 0; t < LOLSYS_VOL_COUNT; t++) {
+		assert(lolsys_volume_index(lolsys_volumes[t].probe) == (int) t);
+		assert(strstr(lolsys_volumes[t].mnton, "SystemRoot") == NULL);
+		assert(strstr(lolsys_volumes[t].mnton, "xarts") == NULL && strstr(lolsys_volumes[t].mnton, "iSCPreboot") == NULL);
+		assert(strstr(lolsys_volumes[t].mnton, "Hardware") == NULL && strstr(lolsys_volumes[t].mnton, "mnt1") == NULL);
+	}
 
 	/* A mount point covers itself and what lies below it, not a longer sibling name. */
 	assert(lolsys_mount_covers("/", 1, "/anything"));
@@ -251,7 +364,8 @@ class StatfsVolumeTests(unittest.TestCase):
         statfs = patched_file(STAT + 'statfs.c')
         table = between(statfs, '#define LOLSYS_VFS_NFS 2', '/* The macOS name of a Linux')
         functions = [table] + [c_function(statfs, name) for name in (
-            'lolsys_macos_fstype', 'lolsys_path_in', 'lolsys_guest_volume', 'lolsys_mount_covers')]
+            'lolsys_macos_fstype', 'lolsys_path_in', 'lolsys_volume_index', 'lolsys_set_volume',
+            'lolsys_guest_volume', 'lolsys_statfs_is_sealed', 'lolsys_mount_covers')]
         run_harness(STATFS_HARNESS.replace('@FUNCTIONS@', '\n'.join(functions)))
 
 
@@ -260,8 +374,9 @@ class StatfsSourceTests(unittest.TestCase):
         statfs = patched_file(STAT + 'statfs.c')
         self.assertIn('\tmemset(buf, 0, sizeof(*buf));\n\tstatfs_linux_to_bsd64(&lbuf, buf);', statfs)
         self.assertIn('lolsys_present_statfs(buf, vc.path, uargs.path);', statfs)
-        self.assertIn('buf->f_iosize = (type == LOLSYS_VFS_APFS) ? LOLSYS_APFS_IOSIZE : (int) buf->f_bsize;',
+        self.assertIn('buf->f_iosize = (v->type == LOLSYS_VFS_APFS) ? LOLSYS_APFS_IOSIZE : (int) buf->f_bsize;',
                       statfs)
+        self.assertIn('\tlolsys_guest_volume(buf, guest_path);\n}', statfs)
         self.assertIn('#define LOLSYS_APFS_IOSIZE (1024 * 1024)', statfs)
         self.assertIn('if (!lolsys_mount_covers(e->mnton, len, path) || len < max_len)', statfs)
         fstatfs = patched_file(STAT + 'fstatfs.c')
@@ -270,13 +385,41 @@ class StatfsSourceTests(unittest.TestCase):
         self.assertIn('lolsys_present_statfs(buf, host_path, path);', fstatfs)
         self.assertNotIn('buf->f_iosize = 512;', fstatfs)
 
-    def test_getfsstat_uses_the_same_names(self):
+    def test_getfsstat_lists_the_mac_volumes_with_the_statfs_names(self):
         getfsstat = patched_file(STAT + 'getfsstat.c')
-        self.assertIn('strlcpy(buf[count].f_fstypename, type, sizeof(buf[count].f_fstypename));\n'
-                      '\t\t\t/* The same macOS file system name, f_type and f_iosize statfs reports. */\n'
-                      '\t\t\tlolsys_present_volume(&buf[count]);', getfsstat)
+        body = getfsstat[getfsstat.index('long sys_getfsstat64('):]
+        # The fixed list of the Mac's volumes, each read through statfs; no Linux mount table.
+        self.assertIn('for (index = 0; index < lolsys_volume_count(); index++)', body)
+        self.assertIn('if (lolsys_listed_volume(index, buf != NULL ? &buf[count] : &sbuf) != 0)', body)
+        self.assertNotIn('/proc/self/mounts', getfsstat)
+        self.assertNotIn('"/Volumes/SystemRoot"', getfsstat)
+        statfs = patched_file(STAT + 'statfs.c')
+        listed = c_function(statfs, 'lolsys_listed_volume')
+        self.assertIn('if (sys_statfs64(lolsys_volumes[index].probe, buf) != 0)', listed)
+        self.assertIn('if (strcmp(buf->f_mntonname, lolsys_volumes[index].mnton) != 0)', listed)
         header = patched_file(EMU + 'include/xnu_syscall/bsd/impl/stat/statfs.h')
-        self.assertIn('void lolsys_present_volume(struct bsd_statfs64* buf);', header)
+        for line in ('int lolsys_volume_count(void);',
+                     'int lolsys_listed_volume(int index, struct bsd_statfs64* buf);',
+                     'int lolsys_statfs_is_sealed(const struct bsd_statfs64* buf);'):
+            self.assertIn(line, header)
+        common = patched_file(EMU + 'include/conversion/stat/common.h')
+        self.assertIn('\tunsigned int f_flags_ext; /* darling-lol: MNT_EXT_* flags, as in macOS\'s struct statfs */\n'
+                      '\tunsigned int f_reserved[7];\n};', common)
+
+    def test_getattrlist_reports_the_sealed_system_volume(self):
+        generic = patched_file(EMU + 'include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c')
+        self.assertIn('#define VOLUME_SUPPORTED (ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES)', generic)
+        self.assertIn('#define VOL_CAP_FMT_SEALED 0x02000000', generic)
+        self.assertIn('caps[1 + VOL_CAPABILITIES_FORMAT] = lolsys_statfs_is_sealed(&sfs) ? VOL_CAP_FMT_SEALED : 0;',
+                      generic)
+        # Only the sealed bit is known; every other capability stays unknown.
+        self.assertIn('caps[5 + VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_SEALED;', generic)
+        self.assertNotIn('caps[6', generic)
+        self.assertIn('lolsys_present_statfs(&sfs, vc.path, uargs.path);', generic)
+        self.assertIn('rv = sys_fstatfs64(fd, &sfs);', generic)
+        # xnu: volume attributes are requested on their own.
+        self.assertIn('if (alist->commonattr || alist->dirattr || alist->fileattr || alist->forkattr)\n'
+                      '\t\t\treturn -EINVAL;', generic)
 
 
 @unittest.skipUnless(shutil.which('cc'), 'needs a C compiler')

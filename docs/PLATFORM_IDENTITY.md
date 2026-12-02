@@ -487,10 +487,9 @@ no devices, volumes or data.
   `/proc/<pid>` from the namespace's procfs darlingserver mounts at
   `<prefix>/proc`, never the outer `/proc` a raw Linux call reaches. Darling has
   no dyld shared cache, so `lsof` lists each mapped library as `txt` where macOS
-  shows the cache. `getfsstat` lists the guest root `/` first and the host root
-  `/Volumes/SystemRoot`, not the container and host mounts stacked below them,
-  and converts mount flags to their `MNT_*` meaning, which also corrects
-  `statfs`/`fstatfs` flags.
+  shows the cache. `getfsstat` lists the volumes of the presented Mac (see the
+  storage layout below), not the host root, the container and host mounts or
+  Linux's virtual file systems, and `statfs`/`fstatfs` report `MNT_*` flags.
 - Command-line tools at their macOS 15.5 paths: `/usr/bin/pgrep` and
   `/usr/bin/pkill` are adv_cmds' pkill, which Darling did not build because
   its libsysmon was a stub; libsysmon now answers process requests from the
@@ -553,14 +552,51 @@ no devices, volumes or data.
   Names already in the file are kept, and the file is written as XML. Setting it is root-only
   (`EPERM` otherwise, `EINVAL` from 256 bytes); a name root sets lasts for the
   Darling session and never changes the host's hostname.
-- `statfs`, `fstatfs` and `getfsstat` name the guest's volumes as macOS does:
-  the prefix root and the Linux disk file systems behind `/Volumes/SystemRoot`
-  (overlay, ext4, btrfs, xfs, tmpfs and similar) report `apfs` with `f_type`
-  0x1a and APFS's 1 MiB `f_iosize`; the guest `/dev` reports `devfs` on `/dev`.
-  FAT, exFAT, NTFS, ISO 9660, NFS and SMB keep their macOS names and Linux-only
-  file systems such as procfs keep their Linux names. `f_mntonname` is the
-  guest path of the listed volume (`/` or `/Volumes/SystemRoot`), never a host
-  path; `f_mntfromname` keeps the Linux source.
+- `statfs`, `fstatfs` and `getfsstat` present the storage layout of an Intel
+  T2 Mac on macOS 15.5. The Linux disk file systems behind the prefix and behind
+  `/Volumes/SystemRoot` (overlay, ext4, btrfs, xfs, tmpfs and similar) report
+  `apfs` with `f_type` 0x1a and APFS's 1 MiB `f_iosize`. Which volume a path is
+  on follows its guest path as on a Mac: the firmlinked folders of
+  `/usr/share/firmlinks` (`/Users`, `/Applications`, `/Library`, `/private`,
+  `/Volumes`, `/usr/local`, `/opt`, `/cores`, `/System/Library/Caches`, ...) and
+  `/System/Volumes/Data` are the Data volume (`/dev/disk1s1` on
+  `/System/Volumes/Data`, flags local, journaled, nobrowse, protect and the
+  "root data" `MNT_EXT_ROOT_DATA_VOL`); `/System/Volumes/VM`, `Preboot` and
+  `Update` are `/dev/disk1s4`, `disk1s2` and `disk1s6`; every other path is
+  the sealed system snapshot `/dev/disk1s5s1` on `/` (read-only, journaled,
+  `MNT_ROOTFS`, `MNT_SNAPSHOT`); the guest `/dev` is `devfs` on `/dev` and
+  `/System/Volumes/Data/home` is the empty `map auto_home` automount. The host
+  root is reached through `/Volumes`, so `/Volumes/SystemRoot/...` reports the
+  Data volume; the path itself keeps working. Only names and flags change:
+  `f_blocks`, `f_bfree`, `f_bavail`, `f_files`, `f_ffree`, `f_bsize` and
+  `f_fsid` are the real values of the Linux file system that holds the path
+  (the auto_home automount holds nothing and reports zero). A Linux mount that is
+  read-only adds `MNT_RDONLY`. FAT, exFAT, NTFS, ISO 9660, NFS and SMB keep
+  their macOS names and their own guest mount point and source; Linux-only file
+  systems such as procfs keep their Linux names.
+  `getfsstat`, and so `mount` and `df`, lists `/`, `/dev`,
+  `/System/Volumes/VM`, `Preboot`, `Update`, `Data` and `Data/home` in that
+  order, as `mount` on an Intel Mac does, each with the `statfs` answer for its
+  mount point; a prefix without one of those directories leaves it out.
+  `getattrlist` answers `ATTR_VOL_CAPABILITIES` with only the "sealed" format
+  bit known, set for the system snapshot, so `mount` prints
+  `/dev/disk1s5s1 on / (apfs, sealed, local, read-only, journaled)`; every
+  other capability is reported unknown. Apple silicon's xarts, iSCPreboot and
+  Hardware volumes and the transient `/System/Volumes/Update/mnt1` are not
+  presented. The disk numbering is that of Intel Macs with a T2 chip on Big Sur
+  and later: `mount` listings published from them show `/dev/disk1s5s1` on
+  `/`, `disk1s4` VM, `disk1s2` Preboot, `disk1s6` Update and `disk1s1` Data,
+  and their `diskutil list` shows Data, Preboot, Recovery, VM and Macintosh HD
+  as `disk1s1` to `disk1s5` on the container `disk1` (physical store
+  `disk0s2`, EFI `disk0s1`). The flags are those the reference Mac's
+  `statfs` returns for the same volumes. Darling's base install creates
+  `/System/Volumes/{Data,VM,Preboot,Update}` and `/System/Volumes/Data/home`;
+  `/System/Volumes/Data` holds relative links to the prefix's `Applications`,
+  `Library`, `Users`, `Volumes`, `private` and `usr/local`, so
+  `ls /System/Volumes/Data/Users` lists `/Users`. Because `/` is read-only as
+  on a Mac, launchctl's System bootstrap no longer runs launchd's boot-time
+  fsck, which remounts `/` read-write or halts; macOS 15.5 never does either
+  on its sealed snapshot.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and
@@ -832,7 +868,7 @@ a network. A running session picks up host network changes the next time
 
 The guest's `/etc` no longer has Linux's `machine-id`, `nsswitch.conf` and
 `mtab` links (`gethostuuid()` reads the host machine-id through
-`/Volumes/SystemRoot` and `getfsstat()` reads `/proc/self/mounts` directly). It
+`/Volumes/SystemRoot` and `getfsstat()` reads no mount table). It
 lists macOS 15's stock `auto_master`, `auto_home`, `nfs.conf`, `ntp.conf`
 (`server time.apple.com`), an empty `hosts.equiv` and an empty `sudoers.d`, for
 services Darling does not run. The launcher no longer keeps `*.before-m325`

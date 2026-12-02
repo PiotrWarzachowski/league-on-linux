@@ -250,9 +250,45 @@ class GuestEtcInstallTests(unittest.TestCase):
             self.install(base, 'OFF')
             self.assertEqual((etc / 'nsswitch.conf').read_text(), 'hosts: files\n')
 
+    def test_system_volumes_layout(self):
+        # macOS 15.5's /System/Volumes mount points, which statfs and getfsstat report.
+        # /System/Volumes/Data shows the firmlinked folders through relative links that
+        # resolve in the guest and from the host alike.
+        cmake = self.patched('darling', CMAKE)
+        start = cmake.index("# The mount points of macOS 15.5's boot volume group")
+        end = cmake.index('DESTINATION libexec/darling/System/Volumes)', start)
+        end = cmake.index('\n', end)
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder) / 'base'
+            prefix = base / 'libexec/darling'
+            for name in ('Applications', 'Library', 'Users/Shared', 'Volumes', 'private/tmp', 'usr/local'):
+                (prefix / name).mkdir(parents=True)
+            work = Path(folder) / 'work'
+            work.mkdir()
+            (work / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.13)\nproject(volumes NONE)\n' + cmake[start:end] + '\n')
+            subprocess.run(['cmake', '-S', str(work), '-B', str(work / 'build'),
+                            '-DCMAKE_INSTALL_PREFIX=' + str(base)], check=True, capture_output=True)
+            subprocess.run(['cmake', '--install', str(work / 'build')], check=True, capture_output=True)
+            volumes = prefix / 'System/Volumes'
+            self.assertEqual(sorted(p.name for p in volumes.iterdir()), ['Data', 'Preboot', 'Update', 'VM'])
+            data = volumes / 'Data'
+            self.assertEqual(sorted(p.name for p in data.iterdir()),
+                             ['Applications', 'Library', 'Users', 'Volumes', 'home', 'private', 'usr'])
+            self.assertTrue((data / 'home').is_dir() and not (data / 'home').is_symlink())
+            for name in ('Applications', 'Library', 'Users', 'Volumes', 'private'):
+                self.assertEqual(os.readlink(data / name), '../../../' + name)
+                self.assertEqual((data / name).resolve(), (prefix / name).resolve())
+            self.assertEqual(os.readlink(data / 'usr/local'), '../../../../usr/local')
+            self.assertEqual((data / 'usr/local').resolve(), (prefix / 'usr/local').resolve())
+            self.assertTrue((data / 'Users/Shared').is_dir())
+            # The Apple silicon volumes are not part of the Intel Mac's layout.
+            for name in ('xarts', 'iSCPreboot', 'Hardware'):
+                self.assertNotIn(name, cmake[start:end])
+
     def test_no_guest_code_reads_the_removed_links(self):
         # gethostuuid() reads the host machine-id through /Volumes/SystemRoot and
-        # getfsstat() reads /proc/self/mounts; neither goes through guest /etc.
+        # getfsstat() reads no mount table; neither goes through guest /etc.
         cmake = self.patched('darling', CMAKE)
         for name in ('machine-id', 'nsswitch.conf', 'mtab'):
             self.assertNotIn('libexec/darling/private/etc/' + name + ')', cmake)

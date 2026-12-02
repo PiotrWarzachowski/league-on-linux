@@ -89,6 +89,13 @@ class InstallLayoutTests(unittest.TestCase):
         self.assertIn('{ MNT_RDONLY,       "read-only",    "rdonly",       },', flags)
 
 
+    def test_read_only_root_does_not_start_a_boot_fsck(self):
+        # statfs reports / read-only like macOS 15.5's sealed snapshot. launchctl's
+        # System bootstrap would then fsck, `mount -uw /` and halt on failure.
+        launchctl = patched_file(DARLING_PATCH, 'src/launchd/support/launchctl.c')
+        self.assertIn('\t} else {\n#ifndef DARLING\n\t\tdo_potential_fsck();\n#else\n', launchctl)
+
+
 class ProcInfoRoutingTests(unittest.TestCase):
     def setUp(self):
         self.info = patched_file(XNU_PATCH, EMU + 'src/xnu_syscall/bsd/impl/misc/proc_info.c')
@@ -203,20 +210,6 @@ int main(void)
 	assert(statfs_flags_linux_to_bsd(0, 0x6969) == 0); /* NFS is not local */
 	assert(statfs_flags_linux_to_bsd(0x1000 /* ST_RELATIME */, 0x794C7630) == LOCAL);
 
-	assert(is_linux_only_fstype("proc") && is_linux_only_fstype("cgroup2"));
-	assert(is_linux_only_fstype("sysfs") && is_linux_only_fstype("tracefs"));
-	assert(!is_linux_only_fstype("ext4") && !is_linux_only_fstype("overlay"));
-	assert(!is_linux_only_fstype("tmpfs") && !is_linux_only_fstype("devfs"));
-
-	/* Only the guest root and the host root are volumes; what is stacked below them is not. */
-	char root[] = "/", host[] = "/Volumes/SystemRoot/", tmp[] = "/Volumes/SystemRoot/tmp", proc[] = "/proc";
-	char etc[] = "/Volumes/SystemRoot/etc/hosts";
-	assert(is_listed_mount_point(root) && is_listed_mount_point(host) && strcmp(host, "/Volumes/SystemRoot") == 0);
-	assert(!is_listed_mount_point(tmp) && !is_listed_mount_point(proc) && !is_listed_mount_point(etc));
-
-	char path[] = "/media/My\\040Disk\\134x";
-	unescape_mount_field(path);
-	assert(strcmp(path, "/media/My Disk\\x") == 0);
 	return 0;
 }
 '''
@@ -238,24 +231,17 @@ class HelperBehaviourTests(unittest.TestCase):
                  'tcp_state_bsd', 'is_v4_mapped', 'to_network16', 'link_inode', 'region_is_guest_file')
         self.run_harness(HELPER_HARNESS, [c_function(fdinfo, name) for name in names])
 
-    def test_getfsstat_flags_and_mount_list(self):
+    def test_statfs_flags(self):
         common = patched_file(XNU_PATCH, EMU + 'src/conversion/stat/common.c')
-        getfsstat = patched_file(XNU_PATCH, EMU + 'src/xnu_syscall/bsd/impl/stat/getfsstat.c')
-        table_start = getfsstat.index('static const char* const linux_only_fstypes[]')
-        table = getfsstat[table_start:getfsstat.index('};', table_start) + 2]
-        self.run_harness(MOUNT_HARNESS, [
-            c_function(common, 'statfs_flags_linux_to_bsd'), table,
-            c_function(getfsstat, 'is_linux_only_fstype'), c_function(getfsstat, 'unescape_mount_field'),
-            c_function(getfsstat, 'is_listed_mount_point')])
+        self.run_harness(MOUNT_HARNESS, [c_function(common, 'statfs_flags_linux_to_bsd')])
 
     def test_getfsstat_reports_guest_mount_points(self):
         getfsstat = patched_file(XNU_PATCH, EMU + 'src/xnu_syscall/bsd/impl/stat/getfsstat.c')
-        # The root volume comes first, as on macOS.
-        self.assertIn('if ((strcmp(uargs.path, "/") == 0) != (pass == 0))', getfsstat)
-        self.assertIn('if (vchroot_unexpand(&uargs) != 0)\n\t\t\tcontinue;\n\t\tif (!is_listed_mount_point(uargs.path))',
-                      getfsstat)
-        self.assertIn('strlcpy(buf[count].f_mntonname, uargs.path, sizeof(buf[count].f_mntonname));',
-                      getfsstat)
+        # The Mac's volumes, root first, with guest mount points: no Linux mount table,
+        # no host root (the listed names are checked in test_xnu_fs_route).
+        self.assertIn('if (lolsys_listed_volume(index, buf != NULL ? &buf[count] : &sbuf) != 0)', getfsstat)
+        self.assertNotIn('/proc/self/mounts', getfsstat)
+        self.assertNotIn('is_listed_mount_point', getfsstat)
         common = patched_file(XNU_PATCH, EMU + 'src/conversion/stat/common.c')
         self.assertEqual(common.count('stat->f_flags = statfs_flags_linux_to_bsd(lstat->f_flags, '
                                       'lstat->f_type);'), 2)

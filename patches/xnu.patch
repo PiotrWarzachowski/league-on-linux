@@ -9473,10 +9473,10 @@ index fc2cdb7..9bc58e6 100644
  		ret = LINUX_SYSCALL(__NR_mknod, vc.path, mode | LINUX_S_IFIFO, 0);
  	#else
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-index a6a5162..3712eb3 100644
+index a6a5162..ee6c553 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-@@ -19,6 +19,260 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
+@@ -19,6 +19,398 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
  extern __SIZE_TYPE__ strlcpy(char* dst, const char* src, __SIZE_TYPE__ size);
  extern __SIZE_TYPE__ strlen(const char* str);
  extern int strncmp(const char* s1, const char* s2, __SIZE_TYPE__ len);
@@ -9584,15 +9584,94 @@ index a6a5162..3712eb3 100644
 + * prefix and behind /Volumes/SystemRoot (overlay, ext4, btrfs, xfs, tmpfs, ...)
 + * report "apfs", f_type 0x1a and APFS's 1 MiB f_iosize; the guest /dev reports
 + * "devfs" on /dev. FAT, exFAT, NTFS, ISO 9660, NFS and SMB keep their macOS
-+ * names. The mount point is the guest path of the volume getfsstat lists: "/"
-+ * for anything in the prefix and /Volumes/SystemRoot for the host root and what
-+ * the host or a container mounts below it. Linux-only file systems (procfs,
++ * names and their own guest mount point. Linux-only file systems (procfs,
 + * sysfs, ...) keep their Linux name and mount point; getfsstat does not list
-+ * them. */
++ * them.
++ *
++ * The APFS volumes are those of the presented Intel T2 Mac's boot volume group
++ * on macOS 15.5, as its `mount` lists them: the sealed system snapshot
++ * /dev/disk1s5s1 on /, and the Data, VM, Preboot and Update volumes of the
++ * same container under /System/Volumes. Which one a path is on follows the
++ * guest path as on a Mac: the firmlinked folders of /usr/share/firmlinks
++ * (/Users, /Applications, /Library, /private, /Volumes, /usr/local, ...)
++ * and /System/Volumes/Data are on the Data volume, everything else on the
++ * system snapshot. Only the names and flags change: the sizes, free space,
++ * inode counts, f_bsize and f_fsid stay those of the Linux file system that
++ * holds the path. */
 +#define LOLSYS_VFS_NFS 2
 +#define LOLSYS_VFS_DEVFS 19
 +#define LOLSYS_VFS_APFS 26
++#define LOLSYS_VFS_AUTOFS 29
 +#define LOLSYS_APFS_IOSIZE (1024 * 1024)
++
++/* MNT_* and MNT_EXT_* values from <sys/mount.h> */
++#define LOLSYS_MNT_RDONLY 0x00000001
++#define LOLSYS_MNT_NOEXEC 0x00000004
++#define LOLSYS_MNT_CPROTECT 0x00000080
++#define LOLSYS_MNT_LOCAL 0x00001000
++#define LOLSYS_MNT_ROOTFS 0x00004000
++#define LOLSYS_MNT_DOVOLFS 0x00008000
++#define LOLSYS_MNT_DONTBROWSE 0x00100000
++#define LOLSYS_MNT_AUTOMOUNTED 0x00400000
++#define LOLSYS_MNT_JOURNALED 0x00800000
++#define LOLSYS_MNT_MULTILABEL 0x04000000
++#define LOLSYS_MNT_NOATIME 0x10000000
++#define LOLSYS_MNT_SNAPSHOT 0x40000000
++#define LOLSYS_MNT_EXT_ROOT_DATA_VOL 0x00000001
++
++/* The flags macOS 15.5 reports for each volume (statfs f_flags/f_flags_ext). */
++#define LOLSYS_APFS_VOLUME_FLAGS (LOLSYS_MNT_LOCAL | LOLSYS_MNT_DOVOLFS | LOLSYS_MNT_DONTBROWSE | \
++	LOLSYS_MNT_JOURNALED | LOLSYS_MNT_MULTILABEL)
++
++struct lolsys_volume {
++	const char* mnton;
++	const char* mntfrom;
++	const char* fstype;
++	unsigned int type;
++	unsigned int flags;
++	unsigned int flags_ext;
++	const char* probe; /* the guest path getfsstat reads the volume's numbers from */
++};
++
++enum {
++	LOLSYS_VOL_ROOT,
++	LOLSYS_VOL_DEVFS,
++	LOLSYS_VOL_VM,
++	LOLSYS_VOL_PREBOOT,
++	LOLSYS_VOL_UPDATE,
++	LOLSYS_VOL_DATA,
++	LOLSYS_VOL_AUTO_HOME,
++	LOLSYS_VOL_COUNT,
++};
++
++/* In the order `mount` lists them on an Intel Mac with macOS 15.5. */
++static const struct lolsys_volume lolsys_volumes[LOLSYS_VOL_COUNT] = {
++	[LOLSYS_VOL_ROOT] = { "/", "/dev/disk1s5s1", "apfs", LOLSYS_VFS_APFS,
++		LOLSYS_MNT_RDONLY | LOLSYS_MNT_LOCAL | LOLSYS_MNT_ROOTFS | LOLSYS_MNT_DOVOLFS |
++		LOLSYS_MNT_JOURNALED | LOLSYS_MNT_MULTILABEL | LOLSYS_MNT_SNAPSHOT, 0, "/" },
++	[LOLSYS_VOL_DEVFS] = { "/dev", "devfs", "devfs", LOLSYS_VFS_DEVFS,
++		LOLSYS_MNT_LOCAL | LOLSYS_MNT_DONTBROWSE | LOLSYS_MNT_MULTILABEL, 0, "/dev/null" },
++	[LOLSYS_VOL_VM] = { "/System/Volumes/VM", "/dev/disk1s4", "apfs", LOLSYS_VFS_APFS,
++		LOLSYS_APFS_VOLUME_FLAGS | LOLSYS_MNT_NOEXEC | LOLSYS_MNT_NOATIME, 0, "/System/Volumes/VM" },
++	[LOLSYS_VOL_PREBOOT] = { "/System/Volumes/Preboot", "/dev/disk1s2", "apfs", LOLSYS_VFS_APFS,
++		LOLSYS_APFS_VOLUME_FLAGS, 0, "/System/Volumes/Preboot" },
++	[LOLSYS_VOL_UPDATE] = { "/System/Volumes/Update", "/dev/disk1s6", "apfs", LOLSYS_VFS_APFS,
++		LOLSYS_APFS_VOLUME_FLAGS, 0, "/System/Volumes/Update" },
++	[LOLSYS_VOL_DATA] = { "/System/Volumes/Data", "/dev/disk1s1", "apfs", LOLSYS_VFS_APFS,
++		LOLSYS_APFS_VOLUME_FLAGS | LOLSYS_MNT_CPROTECT, LOLSYS_MNT_EXT_ROOT_DATA_VOL, "/System/Volumes/Data" },
++	[LOLSYS_VOL_AUTO_HOME] = { "/System/Volumes/Data/home", "map auto_home", "autofs", LOLSYS_VFS_AUTOFS,
++		LOLSYS_MNT_AUTOMOUNTED | LOLSYS_MNT_DONTBROWSE | LOLSYS_MNT_MULTILABEL, 0, "/System/Volumes/Data/home" },
++};
++
++/* /usr/share/firmlinks of macOS 15.5: these paths are on the Data volume. */
++static const char* const lolsys_firmlinks[] = {
++	"/AppleInternal", "/Applications", "/Library",
++	"/System/Library/Caches", "/System/Library/Assets", "/System/Library/PreinstalledAssets",
++	"/System/Library/AssetsV2", "/System/Library/PreinstalledAssetsV2",
++	"/System/Library/CoreServices/CoreTypes.bundle/Contents/Library", "/System/Library/Speech",
++	"/Users", "/Volumes", "/cores", "/opt", "/private", "/usr/local", "/usr/libexec/cups",
++	"/usr/share/snmp", NULL,
++};
 +
 +struct lolsys_fstype_name {
 +	const char* linux_name;
@@ -9655,47 +9734,94 @@ index a6a5162..3712eb3 100644
 +	return strncmp(path, dir, len) == 0 && (path[len] == 0 || path[len] == '/');
 +}
 +
-+/* guest_path is the file's guest path; mnton holds the guest path of the Linux mount
-+ * point it lies on and fstype/mntfrom the Linux names. Rewrites them as macOS reports
-+ * the volume and returns the macOS f_type, or 0 to keep the Linux f_type. */
-+static unsigned int lolsys_guest_volume(const char* guest_path,
-+	char* mnton, __SIZE_TYPE__ mnton_sz, char* fstype, __SIZE_TYPE__ fstype_sz,
-+	char* mntfrom, __SIZE_TYPE__ mntfrom_sz)
++/* The volume a guest path is on, as a Mac with the volume group decides it. */
++static int lolsys_volume_index(const char* guest_path)
++{
++	int i;
++
++	if (lolsys_path_in(guest_path, "/dev"))
++		return LOLSYS_VOL_DEVFS;
++	if (lolsys_path_in(guest_path, "/System/Volumes/Data/home"))
++		return LOLSYS_VOL_AUTO_HOME;
++	if (lolsys_path_in(guest_path, "/System/Volumes/Data"))
++		return LOLSYS_VOL_DATA;
++	if (lolsys_path_in(guest_path, "/System/Volumes/VM"))
++		return LOLSYS_VOL_VM;
++	if (lolsys_path_in(guest_path, "/System/Volumes/Preboot"))
++		return LOLSYS_VOL_PREBOOT;
++	if (lolsys_path_in(guest_path, "/System/Volumes/Update"))
++		return LOLSYS_VOL_UPDATE;
++	for (i = 0; lolsys_firmlinks[i] != NULL; i++)
++	{
++		if (lolsys_path_in(guest_path, lolsys_firmlinks[i]))
++			return LOLSYS_VOL_DATA;
++	}
++	return LOLSYS_VOL_ROOT;
++}
++
++static void lolsys_set_volume(struct bsd_statfs64* buf, int index)
++{
++	const struct lolsys_volume* v = &lolsys_volumes[index];
++
++	strlcpy(buf->f_mntonname, v->mnton, sizeof(buf->f_mntonname));
++	strlcpy(buf->f_mntfromname, v->mntfrom, sizeof(buf->f_mntfromname));
++	strlcpy(buf->f_fstypename, v->fstype, sizeof(buf->f_fstypename));
++	buf->f_type = v->type;
++	/* A Linux mount that is read-only stays read-only; the rest is the Mac's. */
++	buf->f_flags = v->flags | (buf->f_flags & LOLSYS_MNT_RDONLY);
++	buf->f_flags_ext = v->flags_ext;
++	buf->f_iosize = (v->type == LOLSYS_VFS_APFS) ? LOLSYS_APFS_IOSIZE : (int) buf->f_bsize;
++	if (index == LOLSYS_VOL_AUTO_HOME)
++	{
++		/* An automount point with nothing mounted holds no blocks or files. */
++		buf->f_bsize = 1024;
++		buf->f_iosize = 512;
++		buf->f_blocks = buf->f_bfree = buf->f_bavail = 0;
++		buf->f_files = buf->f_ffree = 0;
++		buf->f_fsid = 0;
++	}
++}
++
++/* buf holds a converted Linux statfs whose f_mntonname is the guest path of the Linux
++ * mount point and f_fstypename/f_mntfromname the Linux names; guest_path is the guest
++ * path of the file. Rewrites them as macOS reports the volume. */
++static void lolsys_guest_volume(struct bsd_statfs64* buf, const char* guest_path)
 +{
 +	const char* name;
 +	unsigned int type = 0;
++	int index = lolsys_volume_index(guest_path);
 +
-+	if (lolsys_path_in(guest_path, "/dev"))
++	if (index == LOLSYS_VOL_DEVFS)
 +	{
-+		strlcpy(fstype, "devfs", fstype_sz);
-+		strlcpy(mnton, "/dev", mnton_sz);
-+		strlcpy(mntfrom, "devfs", mntfrom_sz);
-+		return LOLSYS_VFS_DEVFS;
++		lolsys_set_volume(buf, index);
++		return;
 +	}
 +
-+	name = lolsys_macos_fstype(fstype, &type);
++	name = lolsys_macos_fstype(buf->f_fstypename, &type);
 +	if (name == NULL)
-+		return 0;
-+	strlcpy(fstype, name, fstype_sz);
-+	if (type != LOLSYS_VFS_DEVFS)
-+		strlcpy(mnton, lolsys_path_in(mnton, "/Volumes/SystemRoot") ? "/Volumes/SystemRoot" : "/", mnton_sz);
-+	return type;
++	{
++		/* Linux-only file systems keep their names; getfsstat does not list them. */
++		buf->f_iosize = (int) buf->f_bsize;
++		return;
++	}
++	if (type != LOLSYS_VFS_APFS)
++	{
++		/* Removable, optical and network volumes keep their own mount point. */
++		strlcpy(buf->f_fstypename, name, sizeof(buf->f_fstypename));
++		if (type != 0)
++			buf->f_type = type;
++		buf->f_iosize = (int) buf->f_bsize;
++		return;
++	}
++	lolsys_set_volume(buf, index);
 +}
 +
-+static void lolsys_set_volume_type(struct bsd_statfs64* buf, unsigned int type)
-+{
-+	if (type != 0)
-+		buf->f_type = type;
-+	buf->f_iosize = (type == LOLSYS_VFS_APFS) ? LOLSYS_APFS_IOSIZE : (int) buf->f_bsize;
-+}
-+
-+/* Fill the names, f_type and f_iosize of a converted statfs for the file at
++/* Fill the names, flags, f_type and f_iosize of a converted statfs for the file at
 + * host_path (the Linux path) whose guest path is guest_path. */
 +VISIBLE
 +void lolsys_present_statfs(struct bsd_statfs64* buf, const char* host_path, const char* guest_path)
 +{
 +	struct vchroot_unexpand_args uargs;
-+	unsigned int type;
 +	__SIZE_TYPE__ len;
 +
 +	lolsys_fill_mount_names(host_path,
@@ -9715,29 +9841,41 @@ index a6a5162..3712eb3 100644
 +		}
 +	}
 +
-+	type = lolsys_guest_volume(guest_path,
-+	    buf->f_mntonname, sizeof(buf->f_mntonname),
-+	    buf->f_fstypename, sizeof(buf->f_fstypename),
-+	    buf->f_mntfromname, sizeof(buf->f_mntfromname));
-+	lolsys_set_volume_type(buf, type);
++	lolsys_guest_volume(buf, guest_path);
 +}
 +
-+/* getfsstat: f_fstypename holds the Linux name of a listed volume (the guest root
-+ * or /Volumes/SystemRoot, already guest paths); give it the name statfs reports. */
++/* getfsstat: the index-th volume of the Mac's list, its numbers read from the guest
++ * path that volume holds. Returns 0, or -1 when the prefix lacks that path or it is
++ * not on that volume (a prefix installed before /System/Volumes existed). */
 +VISIBLE
-+void lolsys_present_volume(struct bsd_statfs64* buf)
++int lolsys_listed_volume(int index, struct bsd_statfs64* buf)
 +{
-+	unsigned int type = 0;
-+	const char* name = lolsys_macos_fstype(buf->f_fstypename, &type);
++	if (index < 0 || index >= LOLSYS_VOL_COUNT)
++		return -1;
++	if (sys_statfs64(lolsys_volumes[index].probe, buf) != 0)
++		return -1;
++	if (strcmp(buf->f_mntonname, lolsys_volumes[index].mnton) != 0)
++		return -1;
++	return 0;
++}
 +
-+	if (name != NULL)
-+		strlcpy(buf->f_fstypename, name, sizeof(buf->f_fstypename));
-+	lolsys_set_volume_type(buf, type);
++VISIBLE
++int lolsys_volume_count(void)
++{
++	return LOLSYS_VOL_COUNT;
++}
++
++/* getattrlist ATTR_VOL_CAPABILITIES: only the system snapshot on / is sealed. */
++VISIBLE
++int lolsys_statfs_is_sealed(const struct bsd_statfs64* buf)
++{
++	return strcmp(buf->f_mntonname, "/") == 0 && strcmp(buf->f_fstypename, "apfs") == 0 &&
++		strcmp(buf->f_mntfromname, lolsys_volumes[LOLSYS_VOL_ROOT].mntfrom) == 0;
 +}
  
  long sys_statfs(const char* path, struct bsd_statfs* buf)
  {
-@@ -32,11 +286,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
+@@ -32,11 +424,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
  
  long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  {
@@ -9751,7 +9889,7 @@ index a6a5162..3712eb3 100644
  
  	struct vchroot_expand_args vc;
  	vc.flags = 0;
-@@ -56,49 +308,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+@@ -56,49 +446,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
  
@@ -16225,10 +16363,20 @@ index 8839860..51f1902 100644
 +	return min(lim.rlim_cur, DARLING_MAXFILESPERPROC);
  }
 diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h b/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h
-index e79d496..0640fd1 100644
+index e79d496..4227c2b 100644
 --- a/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h
 +++ b/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h
-@@ -146,6 +146,7 @@ struct stat64;
+@@ -122,7 +122,8 @@ struct bsd_statfs64
+ 	char f_fstypename[16];
+ 	char f_mntonname[1024];
+ 	char f_mntfromname[1024];
+-	long long f_reserved4[4];
++	unsigned int f_flags_ext; /* darling-lol: MNT_EXT_* flags, as in macOS's struct statfs */
++	unsigned int f_reserved[7];
+ };
+ 
+ struct linux_statfs64
+@@ -146,6 +147,7 @@ struct stat64;
  
  void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat);
  void stat_linux_to_bsd64(const struct linux_stat* lstat, struct stat64* stat);
@@ -16985,7 +17133,7 @@ index 0000000..1f4176e
 +	return (uint32_t) (highest + 1);
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
-index d1cdd3d..a59eb45 100644
+index d1cdd3d..5d59483 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
 @@ -1,4 +1,5 @@
@@ -16994,127 +17142,59 @@ index d1cdd3d..a59eb45 100644
  
  #include <stddef.h>
  #include <sys/fcntl.h>
-@@ -10,9 +11,12 @@
+@@ -10,9 +11,7 @@
  #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-
+-extern char *strtok_r(char *str, const char *delim, char **saveptr);
+-extern unsigned long strlcpy(char* dst, const char* src, unsigned long size);
 +#include <darling/emulation/linux_premigration/vchroot_expand.h>
- 
- extern char *strtok_r(char *str, const char *delim, char **saveptr);
- extern unsigned long strlcpy(char* dst, const char* src, unsigned long size);
-+extern int strcmp(const char* s1, const char* s2);
-+extern void* memset(void* s, int c, __SIZE_TYPE__ n);
  
  long sys_getfsstat(struct bsd_statfs* buf, int bufsize, int flags)
  {
-@@ -24,61 +28,127 @@ long sys_getfsstat(struct bsd_statfs* buf, int bufsize, int flags)
+@@ -24,61 +23,30 @@ long sys_getfsstat(struct bsd_statfs* buf, int bufsize, int flags)
  #endif
  }
  
-+/* darling-lol: getfsstat(2) as `mount` and getmntinfo(3) callers on macOS see it.
-+ * Mount points are the guest's paths (the prefix is "/", the host root
-+ * /Volumes/SystemRoot), flags are MNT_* values (statfs_flags_linux_to_bsd), and
-+ * the kernel's virtual file systems that have no macOS counterpart (procfs, sysfs,
-+ * cgroups, tracefs, ...) are left out: a macOS program never finds them mounted. */
-+static const char* const linux_only_fstypes[] = {
-+	"proc", "sysfs", "cgroup", "cgroup2", "securityfs", "pstore", "bpf", "tracefs",
-+	"debugfs", "configfs", "fusectl", "mqueue", "hugetlbfs", "binfmt_misc", "efivarfs",
-+	"nsfs", "rpc_pipefs", "devpts", "autofs", "selinuxfs", NULL,
-+};
-+
-+static int is_linux_only_fstype(const char* type)
-+{
-+	int i;
-+	for (i = 0; linux_only_fstypes[i] != NULL; i++)
-+	{
-+		if (strcmp(type, linux_only_fstypes[i]) == 0)
-+			return 1;
-+	}
-+	return 0;
-+}
-+
-+/* Only the guest's own root and the host root it reaches through /Volumes/SystemRoot are
-+ * listed, the way macOS lists its root and attached volumes. The mounts a container or the
-+ * host stacks below them (bind-mounted files, /tmp, user home, the prefix's procfs) are
-+ * reached through those two and are not volumes of their own. A trailing slash is dropped:
-+ * the host root unexpands to "/Volumes/SystemRoot/". */
-+static int is_listed_mount_point(char* path)
-+{
-+	unsigned long len = 0;
-+	while (path[len])
-+		len++;
-+	if (len > 1 && path[len - 1] == '/')
-+		path[len - 1] = 0;
-+	return strcmp(path, "/") == 0 || strcmp(path, "/Volumes/SystemRoot") == 0;
-+}
-+
-+/* /proc/self/mounts writes space, tab, newline and backslash as \ooo. */
-+static void unescape_mount_field(char* s)
-+{
-+	char* out = s;
-+	while (*s)
-+	{
-+		if (s[0] == '\\' && s[1] >= '0' && s[1] <= '7' && s[2] >= '0' && s[2] <= '7' && s[3] >= '0' && s[3] <= '7')
-+		{
-+			*out++ = (char) (((s[1] - '0') << 6) | ((s[2] - '0') << 3) | (s[3] - '0'));
-+			s += 4;
-+		}
-+		else
-+			*out++ = *s++;
-+	}
-+	*out = 0;
-+}
-+
++/* darling-lol: getfsstat(2) as `mount`, `df` and getmntinfo(3) callers on a Mac see
++ * it. An Intel Mac with macOS 15.5 lists its boot volume group and nothing of the
++ * machine below it: the sealed system snapshot on /, devfs on /dev, the VM, Preboot,
++ * Update and Data volumes under /System/Volumes, and the auto_home automount. The
++ * guest lists the same volumes in the same order with the names and flags statfs
++ * reports for them (lolsys_listed_volume in statfs.c); each volume's sizes, free
++ * space and inode counts are the Linux file system's that holds its guest path.
++ * Linux mounts (the host root behind /Volumes/SystemRoot, a container's bind
++ * mounts, procfs, sysfs, cgroups, ...) are not volumes of the guest and are not
++ * listed; /Volumes/SystemRoot stays reachable as a path. A prefix that lacks a
++ * volume's directory leaves that volume out. */
  long sys_getfsstat64(struct bsd_statfs64* buf, int bufsize, int flags)
  {
 -	int fd;
-+	int fd, pass;
- 	struct simple_readline_buf rbuf;
+-	struct simple_readline_buf rbuf;
 -	char line[512];
-+	char line[1024];
++	struct bsd_statfs64 sbuf;
++	int index;
  	int count = 0;
  
-+	/* macOS lists the root volume first: the guest root in the first pass, the rest after. */
-+	for (pass = 0; pass < 2; pass++)
-+	{
- 	fd = sys_open("/proc/self/mounts", O_RDONLY, 0);
- 	if (fd < 0)
- 		return errno_linux_to_bsd(fd);
+-	fd = sys_open("/proc/self/mounts", O_RDONLY, 0);
+-	if (fd < 0)
+-		return errno_linux_to_bsd(fd);
 -	
-+
- 	__simple_readline_init(&rbuf);
- 
- 	while (__simple_readline(fd, &rbuf, line, sizeof(line)))
+-	__simple_readline_init(&rbuf);
+-
+-	while (__simple_readline(fd, &rbuf, line, sizeof(line)))
++	for (index = 0; index < lolsys_volume_count(); index++)
  	{
 -		char* p;
-+		char* from;
-+		char* on;
-+		char* type;
- 		char* saveptr;
- 		struct linux_statfs64 lbuf;
-+		struct vchroot_unexpand_args uargs;
-+
-+		from = strtok_r(line, " ", &saveptr);
-+		on = from ? strtok_r(NULL, " ", &saveptr) : NULL;
-+		type = on ? strtok_r(NULL, " ", &saveptr) : NULL;
-+		if (type == NULL || is_linux_only_fstype(type))
-+			continue;
-+		unescape_mount_field(from);
-+		unescape_mount_field(on);
-+
-+		strlcpy(uargs.path, on, sizeof(uargs.path));
-+		if (vchroot_unexpand(&uargs) != 0)
-+			continue;
-+		if (!is_listed_mount_point(uargs.path))
-+			continue;
-+		if ((strcmp(uargs.path, "/") == 0) != (pass == 0))
-+			continue;
- 
- 		if (buf != NULL)
- 		{
- 			if (bufsize < sizeof(struct bsd_statfs64) * (count+1))
- 				break;
- 
+-		char* saveptr;
+-		struct linux_statfs64 lbuf;
+-
+-		if (buf != NULL)
+-		{
+-			if (bufsize < sizeof(struct bsd_statfs64) * (count+1))
+-				break;
+-
 -			p = strtok_r(line, " ", &saveptr);
 -			if (p == NULL)
 -				continue;
@@ -17133,30 +17213,24 @@ index d1cdd3d..a59eb45 100644
 -
 -			strlcpy(buf[count].f_fstypename, p, sizeof(buf[count].f_fstypename));
 -
- #ifdef __NR_statfs64
+-#ifdef __NR_statfs64
 -			if (LINUX_SYSCALL2(__NR_statfs64, (char*)buf[count].f_mntonname, &lbuf) < 0)
-+			if (LINUX_SYSCALL2(__NR_statfs64, on, &lbuf) < 0)
- #else
+-#else
 -			if (LINUX_SYSCALL2(__NR_statfs, (char*)buf[count].f_mntonname, &lbuf) < 0)
-+			if (LINUX_SYSCALL2(__NR_statfs, on, &lbuf) < 0)
- #endif
- 				continue;
- 
-+			memset(&buf[count], 0, sizeof(buf[count]));
- 			statfs_linux_to_bsd64(&lbuf, &buf[count]);
-+
-+			strlcpy(buf[count].f_mntonname, uargs.path, sizeof(buf[count].f_mntonname));
-+			strlcpy(buf[count].f_mntfromname, from, sizeof(buf[count].f_mntfromname));
-+			strlcpy(buf[count].f_fstypename, type, sizeof(buf[count].f_fstypename));
-+			/* The same macOS file system name, f_type and f_iosize statfs reports. */
-+			lolsys_present_volume(&buf[count]);
- 		}
- 
+-#endif
+-				continue;
+-
+-			statfs_linux_to_bsd64(&lbuf, &buf[count]);
+-		}
+-
++		if (buf != NULL && bufsize < sizeof(struct bsd_statfs64) * (count+1))
++			break;
++		if (lolsys_listed_volume(index, buf != NULL ? &buf[count] : &sbuf) != 0)
++			continue;
  		count++;
  	}
- 
- 	close_internal(fd);
-+	}
+-
+-	close_internal(fd);
  	return count;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/include/linux_premigration/vchroot_expand.h b/darling/src/libsystem_kernel/emulation/include/linux_premigration/vchroot_expand.h
@@ -17340,16 +17414,19 @@ index 0000000..aeb8b6b
 +
 +#endif // NETWORK_ROUTE_H
 diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
-index 7ea52f0..3cf65b9 100644
+index 7ea52f0..9adfa01 100644
 --- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
 +++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/stat/statfs.h
-@@ -6,4 +6,8 @@
+@@ -6,4 +6,11 @@
  long sys_statfs(const char* path, struct bsd_statfs* buf);
  long sys_statfs64(const char* path, struct bsd_statfs64* buf);
  
 +// darling-lol: the macOS view of a mount (see statfs.c)
-+void lolsys_present_volume(struct bsd_statfs64* buf);
 +void lolsys_present_statfs(struct bsd_statfs64* buf, const char* host_path, const char* guest_path);
++// getfsstat's list of the Mac's volumes and getattrlist's sealed system volume
++int lolsys_volume_count(void);
++int lolsys_listed_volume(int index, struct bsd_statfs64* buf);
++int lolsys_statfs_is_sealed(const struct bsd_statfs64* buf);
 +
  #endif // LINUX_STATFS_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
@@ -22129,3 +22206,94 @@ index 74a72ee..ffdf280 100644
  	return 0;
  };
  #endif
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 8377a32..f9cf5d8 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -11,12 +11,15 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/stat/statfs.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/stat/fstatfs.h>
++#include <darling/emulation/conversion/stat/common.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ #define ATTR_BIT_MAP_COUNT 5
+ 
+ #define COMMON_SUPPORTED (ATTR_CMN_FNDRINFO | ATTR_CMN_OBJTAG)
+-#define VOLUME_SUPPORTED 0
++#define VOLUME_SUPPORTED (ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES)
+ #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
+ #define FILE_SUPPORTED (ATTR_FILE_RSRCLENGTH)
+ #define FORK_SUPPORTED 0
+@@ -25,6 +28,10 @@
+ #define ATTR_FILE_RSRCLENGTH 0x1000
+ #define ATTR_CMN_OBJTAG 0x00000010
+ #define ATTR_DIR_ENTRYCOUNT 0x00000002
++#define ATTR_VOL_CAPABILITIES 0x00020000
++#define ATTR_VOL_INFO 0x80000000
++#define VOL_CAPABILITIES_FORMAT 0
++#define VOL_CAP_FMT_SEALED 0x02000000
+ 
+ #define XATTR_FINDER_INFO "com.apple.FinderInfo"
+ #define XATTR_RESOURCE_FORK "com.apple.ResourceFork"
+@@ -74,6 +81,58 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 	if (alist->bitmapcount < ATTR_BIT_MAP_COUNT)
+ 		return -EINVAL;
+ 
++	/* darling-lol: volume attributes describe the volume the path is on, and xnu
++	 * takes them only on their own. The one answered is ATTR_VOL_CAPABILITIES with
++	 * just the "sealed" format bit known, which `mount` reads to print "sealed" for
++	 * the system snapshot on / as macOS 15.5 does; every other capability is
++	 * reported unknown (its valid bit clear) rather than guessed. */
++	if (alist->volattr)
++	{
++		struct bsd_statfs64 sfs;
++		uint32_t caps[9];
++
++		if (alist->commonattr || alist->dirattr || alist->fileattr || alist->forkattr)
++			return -EINVAL;
++		if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
++			return -EINVAL;
++#if HAS_PATH
++		{
++			struct linux_statfs64 lbuf;
++			struct vchroot_unexpand_args uargs;
++#ifdef __NR_statfs64
++			rv = LINUX_SYSCALL2(__NR_statfs64, vc.path, &lbuf);
++#else
++			rv = LINUX_SYSCALL2(__NR_statfs, vc.path, &lbuf);
++#endif
++			if (rv < 0)
++				return errno_linux_to_bsd(rv);
++			memset(&sfs, 0, sizeof(sfs));
++			statfs_linux_to_bsd64(&lbuf, &sfs);
++			strcpy(uargs.path, vc.path);
++			if (vchroot_unexpand(&uargs) != 0)
++				uargs.path[0] = 0;
++			lolsys_present_statfs(&sfs, vc.path, uargs.path);
++		}
++#else
++		rv = sys_fstatfs64(fd, &sfs);
++		if (rv < 0)
++			return rv;
++#endif
++		memset(caps, 0, sizeof(caps));
++		spaceNeeded = 4;
++		if (alist->volattr & ATTR_VOL_CAPABILITIES)
++		{
++			/* vol_capabilities_attr_t: capabilities[4], then valid[4] */
++			caps[1 + VOL_CAPABILITIES_FORMAT] = lolsys_statfs_is_sealed(&sfs) ? VOL_CAP_FMT_SEALED : 0;
++			caps[5 + VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_SEALED;
++			spaceNeeded += 8 * sizeof(uint32_t);
++		}
++		/* The length xnu writes: what was returned, or all of it with FSOPT_REPORT_FULLSIZE. */
++		caps[0] = (options & FSOPT_REPORT_FULLSIZE) ? spaceNeeded : min(bufferSize, spaceNeeded);
++		memcpy(attributeBuffer, caps, min(bufferSize, spaceNeeded));
++		return 0;
++	}
++
+ 	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
+ 		return -EINVAL;
+ 	if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
