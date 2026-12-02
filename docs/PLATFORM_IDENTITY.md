@@ -295,6 +295,15 @@ Every data type prints as text, as `-xml` and as `-json`. `-json` has macOS
 keys sorted, two-space indents and no final newline; `-xml` wins when both are
 given. The Riot Client's crash reporter reads `machine_model` from
 `system_profiler SPHardwareDataType -json`.
+`SPStorageDataType` lists the two volumes an Intel Mac on macOS 15.5 lists:
+"Macintosh HD - Data" (`disk1s1` on `/System/Volumes/Data`, writable) and
+"Macintosh HD" (`disk1s5s1` on `/`, not writable), in the reference Mac's layout
+with the Intel internal SSD's "Protocol: PCI-Express" instead of Apple
+silicon's "Apple Fabric". Capacity and free space are the guest file system's own,
+read with `df -k -P`; a volume `df` cannot read is left out. The physical drive's
+model ("Device Name") and the volume UUIDs are left out because there is no
+source for them. Apple silicon's transient `/System/Volumes/Update/mnt1` entry
+is not listed.
 `python3 -m unittest tests.test_system_profiler` checks the output with stub
 commands.
 

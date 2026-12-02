@@ -14,12 +14,12 @@ while [ $# -gt 0 ]; do
   -xml) xml=1;;
   -json) json=1;;
   -detailLevel|-timeout) shift;;
-  -listDataTypes) printf 'Available Datatypes:\nSPAirPortDataType\nSPAudioDataType\nSPDisplaysDataType\nSPEthernetDataType\nSPHardwareDataType\nSPSoftwareDataType\n'; exit 0;;
+  -listDataTypes) printf 'Available Datatypes:\nSPAirPortDataType\nSPAudioDataType\nSPDisplaysDataType\nSPEthernetDataType\nSPHardwareDataType\nSPSoftwareDataType\nSPStorageDataType\n'; exit 0;;
   SP*DataType) types="$types $1";;
  esac
  shift
 done
-[ -n "$types" ] || types=" SPHardwareDataType SPSoftwareDataType SPDisplaysDataType SPEthernetDataType SPAirPortDataType SPAudioDataType"
+[ -n "$types" ] || types=" SPHardwareDataType SPSoftwareDataType SPDisplaysDataType SPEthernetDataType SPAirPortDataType SPAudioDataType SPStorageDataType"
 
 escape() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
@@ -709,6 +709,78 @@ audio_report() { # text|xml; macOS 15.5's layout, XML keys in its sorted order
  fi
 }
 
+storage_volumes() { # name|BSD name|mount point|writable, as an Intel T2 Mac on macOS 15.5 lists them
+ # The volumes and their device names are the ones statfs and `mount` report for the
+ # guest (the Data volume and the sealed system snapshot on /); see
+ # docs/PLATFORM_IDENTITY.md.
+ echo 'Macintosh HD - Data|disk1s1|/System/Volumes/Data|yes'
+ echo 'Macintosh HD|disk1s5s1|/|no'
+}
+
+storage_sizes() { # mount point -> "capacity free" in bytes, from the real file system
+ df -k -P "$1" 2>/dev/null | awk 'NR == 2 && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ { printf "%.0f %.0f\n", $2 * 1024, $4 * 1024 }'
+}
+
+byte_text() { # bytes -> "245.11 GB (245,107,195,904 bytes)", in decimal units as macOS prints
+ awk -v n="$1" 'BEGIN {
+  unit = "bytes"; value = n
+  if (n >= 1e12) { unit = "TB"; value = n / 1e12 } else if (n >= 1e9) { unit = "GB"; value = n / 1e9 }
+  else if (n >= 1e6) { unit = "MB"; value = n / 1e6 } else if (n >= 1e3) { unit = "KB"; value = n / 1e3 }
+  digits = sprintf("%.0f", n); grouped = ""
+  while (length(digits) > 3) { grouped = "," substr(digits, length(digits) - 2) grouped; digits = substr(digits, 1, length(digits) - 3) }
+  grouped = digits grouped
+  if (unit == "bytes") printf "%s bytes\n", grouped
+  else printf "%.2f %s (%s bytes)\n", value, unit, grouped
+ }'
+}
+
+storage_report() { # text|xml; macOS 15.5's layout, XML keys in its sorted order
+ # Sizes and free space are the guest file system's own. The internal SSD's model
+ # (Device Name) and the volume UUIDs are left out: there is no source for them.
+ storage_volumes | while IFS='|' read -r name bsd mount writable; do
+  sizes=$(storage_sizes "$mount")
+  [ -n "$sizes" ] || continue
+  capacity=${sizes% *}; free=${sizes#* }
+  if [ "$1" = xml ]; then
+   echo '   <dict>'
+   echo "    <key>_name</key><string>$name</string>"
+   echo "    <key>bsd_name</key><string>$bsd</string>"
+   echo '    <key>file_system</key><string>APFS</string>'
+   echo "    <key>free_space_in_bytes</key><integer>$free</integer>"
+   echo '    <key>ignore_ownership</key><string>no</string>'
+   echo "    <key>mount_point</key><string>$mount</string>"
+   echo '    <key>physical_drive</key>'
+   echo '    <dict>'
+   echo '     <key>is_internal_disk</key><string>yes</string>'
+   echo '     <key>media_name</key><string>AppleAPFSMedia</string>'
+   echo '     <key>medium_type</key><string>ssd</string>'
+   echo '     <key>partition_map_type</key><string>unknown_partition_map_type</string>'
+   echo '     <key>protocol</key><string>PCI-Express</string>'
+   echo '     <key>smart_status</key><string>Verified</string>'
+   echo '    </dict>'
+   echo "    <key>size_in_bytes</key><integer>$capacity</integer>"
+   echo "    <key>writable</key><string>$writable</string>"
+   echo '   </dict>'
+  else
+   printf '    %s:\n\n' "$name"
+   printf '      Free: %s\n' "$(byte_text "$free")"
+   printf '      Capacity: %s\n' "$(byte_text "$capacity")"
+   printf '      Mount Point: %s\n' "$mount"
+   printf '      File System: APFS\n'
+   [ "$writable" = yes ] && printf '      Writable: Yes\n' || printf '      Writable: No\n'
+   printf '      Ignore Ownership: No\n'
+   printf '      BSD Name: %s\n' "$bsd"
+   printf '      Physical Drive:\n'
+   printf '          Media Name: AppleAPFSMedia\n'
+   printf '          Medium Type: SSD\n'
+   printf '          Protocol: PCI-Express\n'
+   printf '          Internal: Yes\n'
+   printf '          Partition Map Type: Unknown\n'
+   printf '          S.M.A.R.T. Status: Verified\n\n'
+  fi
+ done
+}
+
 xml_report() {
  echo '<?xml version="1.0" encoding="UTF-8"?>'
  echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
@@ -724,6 +796,7 @@ xml_report() {
    SPSoftwareDataType) software | overview_xml os_overview;;
    SPDisplaysDataType) display_report xml;;
    SPAudioDataType) audio_report xml;;
+   SPStorageDataType) storage_report xml;;
    SPEthernetDataType)
     interfaces wired | while read -r name _; do
      echo '   <dict>'
@@ -857,6 +930,9 @@ for type in $types; do
    printf 'Graphics/Displays:\n\n'
    display_report text;;
   SPAudioDataType) audio_report text;;
+  SPStorageDataType)
+   printf 'Storage:\n\n'
+   storage_report text;;
   SPEthernetDataType)
    printf 'Ethernet Cards:\n\n'
    interfaces wired | while read -r name _; do

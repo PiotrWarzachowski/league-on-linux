@@ -298,8 +298,62 @@ class SystemProfilerTests(unittest.TestCase):
         self.assertIn('SPHardwareDataType', listed)
         self.assertIn('SPSoftwareDataType', listed)
         self.assertIn('SPAudioDataType', listed)
+        self.assertIn('SPStorageDataType', listed)
         types = [entry['_dataType'] for entry in plistlib.loads(self.run_profiler('-xml').encode())]
         self.assertEqual(types[:2], ['SPHardwareDataType', 'SPSoftwareDataType'])
+
+    def stub_df(self):
+        # BSD df -k -P in the guest: the real sizes of the file system holding the path.
+        self.stub('df', 'import sys\nassert sys.argv[1:3] == ["-k", "-P"], sys.argv\n'
+                  'rows = {"/System/Volumes/Data": ("/dev/disk1s1", 239362496, 187573280, 7626528),\n'
+                  '        "/": ("/dev/disk1s5s1", 239362496, 19810620, 7626528)}\n'
+                  'if sys.argv[3] not in rows: sys.exit(1)\n'
+                  'name, size, used, free = rows[sys.argv[3]]\n'
+                  'print("Filesystem 1024-blocks Used Available Capacity Mounted on")\n'
+                  'print(name, size, used, free, "97%", sys.argv[3])')
+
+    def test_storage_lists_the_intel_boot_volumes_with_real_sizes(self):
+        self.stub_df()
+        report = plistlib.loads(self.run_profiler('-xml', 'SPStorageDataType').encode())
+        self.assertEqual(report[0]['_dataType'], 'SPStorageDataType')
+        drive = {'is_internal_disk': 'yes', 'media_name': 'AppleAPFSMedia', 'medium_type': 'ssd',
+                 'partition_map_type': 'unknown_partition_map_type', 'protocol': 'PCI-Express',
+                 'smart_status': 'Verified'}
+        volume = {'file_system': 'APFS', 'free_space_in_bytes': 7626528 * 1024, 'ignore_ownership': 'no',
+                  'physical_drive': drive, 'size_in_bytes': 239362496 * 1024}
+        self.assertEqual(report[0]['_items'], [
+            dict(volume, _name='Macintosh HD - Data', bsd_name='disk1s1', mount_point='/System/Volumes/Data',
+                 writable='yes'),
+            dict(volume, _name='Macintosh HD', bsd_name='disk1s5s1', mount_point='/', writable='no'),
+        ])
+        text = self.run_profiler('SPStorageDataType')
+        self.assertTrue(text.startswith('Storage:\n\n    Macintosh HD - Data:\n\n'
+                                        '      Free: 7.81 GB (7,809,564,672 bytes)\n'
+                                        '      Capacity: 245.11 GB (245,107,195,904 bytes)\n'
+                                        '      Mount Point: /System/Volumes/Data\n'
+                                        '      File System: APFS\n'
+                                        '      Writable: Yes\n'
+                                        '      Ignore Ownership: No\n'
+                                        '      BSD Name: disk1s1\n'
+                                        '      Physical Drive:\n'
+                                        '          Media Name: AppleAPFSMedia\n'
+                                        '          Medium Type: SSD\n'
+                                        '          Protocol: PCI-Express\n'
+                                        '          Internal: Yes\n'
+                                        '          Partition Map Type: Unknown\n'
+                                        '          S.M.A.R.T. Status: Verified\n\n'
+                                        '    Macintosh HD:\n\n'), text)
+        self.assertIn('      Mount Point: /\n      File System: APFS\n      Writable: No\n', text)
+        # No Apple silicon volumes, and nothing without a source (SSD model, UUIDs).
+        for absent in ('Apple Fabric', 'mnt1', 'Device Name', 'Volume UUID', 'disk3'):
+            self.assertNotIn(absent, text)
+        report = json.loads(self.run_profiler('-json', 'SPStorageDataType'))
+        self.assertEqual(report['SPStorageDataType'][1]['size_in_bytes'], 239362496 * 1024)
+
+    def test_storage_leaves_out_a_volume_df_cannot_read(self):
+        self.stub('df', 'import sys\nsys.exit(1)')
+        self.assertEqual(plistlib.loads(self.run_profiler('-xml', 'SPStorageDataType').encode())[0]['_items'], [])
+        self.assertEqual(self.run_profiler('SPStorageDataType'), 'Storage:\n\n')
 
     def test_json_matches_the_xml_items_in_macos_layout(self):
         # The Riot Client's crash reporter runs `system_profiler SPHardwareDataType -json`
