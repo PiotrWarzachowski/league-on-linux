@@ -16596,10 +16596,41 @@ index 0000000..abedbb7
 +
 +#endif
 diff --git a/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c b/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
-index 4d1f437..dee1407 100644
+index 4d1f437..a23bf92 100644
 --- a/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
 +++ b/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
-@@ -50,6 +50,38 @@ void stat_linux_to_bsd64(const struct linux_stat* lstat, struct stat64* stat)
+@@ -8,10 +8,20 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
+ 
++/* darling-lol: macOS stores a symbolic link's mode at creation (0777 & ~umask,
++ * so lrwxr-xr-x under the usual 022 umask) and `ls -l` shows it; Linux always
++ * reports 0777. Linux keeps no mode for a link, so report the 022 result. */
++static unsigned int mode_linux_to_bsd(unsigned int mode)
++{
++	if ((mode & S_IFMT) == S_IFLNK)
++		return S_IFLNK | 0755;
++	return mode;
++}
++
+ void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat)
+ {
+ 	stat->st_dev = lstat->st_dev;
+-	stat->st_mode = lstat->st_mode;
++	stat->st_mode = mode_linux_to_bsd(lstat->st_mode);
+ 	stat->st_nlink = lstat->st_nlink;
+ 	stat->st_ino = lstat->st_ino;
+ 	stat->st_uid = /*lstat->st_uid*/ sys_getuid();
+@@ -32,7 +42,7 @@ void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat)
+ void stat_linux_to_bsd64(const struct linux_stat* lstat, struct stat64* stat)
+ {
+ 	stat->st_dev = lstat->st_dev;
+-	stat->st_mode = lstat->st_mode;
++	stat->st_mode = mode_linux_to_bsd(lstat->st_mode);
+ 	stat->st_nlink = lstat->st_nlink;
+ 	stat->st_ino = lstat->st_ino;
+ 	stat->st_uid = /*lstat->st_uid*/ sys_getuid();
+@@ -50,6 +60,38 @@ void stat_linux_to_bsd64(const struct linux_stat* lstat, struct stat64* stat)
  	stat->st_flags = 0;
  }
  
@@ -16638,7 +16669,7 @@ index 4d1f437..dee1407 100644
  void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs* stat)
  {
  	stat->f_type = lstat->f_type;
-@@ -60,7 +92,7 @@ void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs*
+@@ -60,7 +102,7 @@ void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs*
  	stat->f_files = lstat->f_files;
  	stat->f_ffree = lstat->f_ffree;
  	stat->f_fsid = lstat->f_fsid;
@@ -16647,7 +16678,7 @@ index 4d1f437..dee1407 100644
  }
  
  void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs64* stat)
-@@ -73,5 +105,5 @@ void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs
+@@ -73,5 +115,5 @@ void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs
  	stat->f_files = lstat->f_files;
  	stat->f_ffree = lstat->f_ffree;
  	stat->f_fsid = lstat->f_fsid;

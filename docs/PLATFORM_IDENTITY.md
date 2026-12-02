@@ -636,6 +636,10 @@ no devices, volumes or data.
   `trusted.*`) are left out, so `ls -l` no longer shows `@` on directories
   that have no extended attribute on the Mac, and a size query returns the
   filtered length.
+- `stat()` reports a symbolic link as `lrwxr-xr-x`, which is what macOS
+  stores for a link created under the usual 022 umask (Linux keeps no mode
+  for a link and reported `lrwxrwxrwx`). A link created under another umask
+  still reads 0755.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and
