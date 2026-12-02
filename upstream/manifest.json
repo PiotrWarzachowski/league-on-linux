@@ -441,7 +441,7 @@
       "revision": "fa29287aa2f0115271e091f1031f53c9e024005d",
       "repository": "https://github.com/darlinghq/darling-xnu.git",
       "patch": "patches/xnu.patch",
-      "modified_files": 140,
+      "modified_files": 141,
       "new_files": [
         "darling/src/libsystem_kernel/emulation/include/common/cpu_topology.h",
         "darling/src/libsystem_kernel/emulation/include/common/private_mutex.h",
@@ -475,7 +475,12 @@
         "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connectx.c",
         "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/tcpopt.h",
         "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/ifinfo.c",
-        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/tcpopt.c"
+        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/tcpopt.c",
+        "darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h",
+        "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_msg/msg.h",
+        "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_shm/shm.h",
+        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c",
+        "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c"
       ]
     },
     {

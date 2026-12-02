@@ -29,7 +29,7 @@ index e14e7ea..024981b 100644
  #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
  make_fat(system_kernel)
 diff --git a/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
-index 5b2e765..0df4484 100644
+index 5b2e765..e008a69 100644
 --- a/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 +++ b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
 @@ -6,13 +6,12 @@ enable_language(ASM)
@@ -129,7 +129,16 @@ index 5b2e765..0df4484 100644
  	src/xnu_syscall/bsd/impl/network/getpeername.c
  	src/xnu_syscall/bsd/impl/network/getsockname.c
  	src/xnu_syscall/bsd/impl/network/getsockopt.c
-@@ -359,6 +371,11 @@ set(emulation_sources
+@@ -229,6 +241,8 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
+ 	src/xnu_syscall/bsd/impl/sysv_sem/semget.c
+ 	src/xnu_syscall/bsd/impl/sysv_sem/semop.c
++	src/xnu_syscall/bsd/impl/sysv_shm/shm.c
++	src/xnu_syscall/bsd/impl/sysv_msg/msg.c
+ 	src/xnu_syscall/bsd/impl/time/futimes.c
+ 	src/xnu_syscall/bsd/impl/time/getitimer.c
+ 	src/xnu_syscall/bsd/impl/time/gettimeofday.c
+@@ -359,6 +373,11 @@ set(emulation_sources
  	${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c
  )
  
@@ -3276,7 +3285,7 @@ index 8c6d5d9..6fd1acf 100644
  }
  
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
-index 7d5ef80..95c6232 100644
+index 7d5ef80..f3ad795 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
 @@ -24,6 +24,7 @@
@@ -3311,7 +3320,31 @@ index 7d5ef80..95c6232 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/network/getpeername.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockname.h>
  #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
-@@ -427,6 +431,7 @@ void* __bsd_syscall_table[600] = {
+@@ -120,6 +124,8 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/sysv_sem/semctl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/sysv_sem/semget.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/sysv_sem/semop.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/sysv_shm/shm.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/sysv_msg/msg.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/futimes.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/getitimer.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+@@ -368,6 +374,14 @@ void* __bsd_syscall_table[600] = {
+ 	[254] = sys_semctl,
+ 	[255] = sys_semget,
+ 	[256] = sys_semop,
++	[258] = sys_msgctl,
++	[259] = sys_msgget,
++	[260] = sys_msgsnd,
++	[261] = sys_msgrcv,
++	[262] = sys_shmat,
++	[263] = sys_shmctl,
++	[264] = sys_shmdt,
++	[265] = sys_shmget,
+ 	[266] = sys_shm_open,
+ 	[267] = sys_shm_unlink,
+ 	[268] = sys_sem_open,
+@@ -427,6 +441,7 @@ void* __bsd_syscall_table[600] = {
  	[369] = sys_kevent64,
  	[372] = sys_thread_selfid,
  	[374] = sys_kevent_qos,
@@ -3319,7 +3352,16 @@ index 7d5ef80..95c6232 100644
  	[394] = sys_pselect,
  	[395] = sys_pselect_nocancel,
  	[396] = sys_read_nocancel,
-@@ -462,6 +467,9 @@ void* __bsd_syscall_table[600] = {
+@@ -450,6 +465,8 @@ void* __bsd_syscall_table[600] = {
+ 	[414] = sys_pread_nocancel,
+ 	[415] = sys_pwrite_nocancel,
+ 	[417] = sys_poll_nocancel,
++	[418] = sys_msgsnd_nocancel,
++	[419] = sys_msgrcv_nocancel,
+ 	[420] = sys_sem_wait_nocancel,
+ 	[422] = sys_sigwait_nocancel,
+ 	[423] = sys_semwait_signal_nocancel,
+@@ -462,6 +479,9 @@ void* __bsd_syscall_table[600] = {
  	[441] = sys_guarded_open_np,
  	[442] = sys_guarded_close_np,
  	[443] = sys_guarded_kqueue_np,
@@ -3329,7 +3371,7 @@ index 7d5ef80..95c6232 100644
  	[461] = sys_getattrlistbulk,
  	[462] = sys_clonefileat,
  	[463] = sys_openat,
-@@ -479,11 +487,15 @@ void* __bsd_syscall_table[600] = {
+@@ -479,11 +499,15 @@ void* __bsd_syscall_table[600] = {
  	[475] = sys_mkdirat,
  	[476] = sys_getattrlistat,
  	[478] = sys_bsdthread_ctl,
@@ -22583,14 +22625,88 @@ index e3c303a..c749315 100644
 +	return xattr_list_copy_out(tmp, lret, namebuf, size);
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
-index 4438c7e..ba13291 100644
+index 4438c7e..62bcb7a 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
-@@ -60,5 +60,7 @@ long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
- 		arg.buf->sem_ctime = orig.sem_ctime;
+@@ -17,48 +17,54 @@
+ #define IPCOP_semget	2
+ #define IPCOP_semctl	3
+ 
+-#define IPC_SET 1
+-#define IPC_STAT 2
+-
+ static const int cmd_map[] = { // bsd cmds to linux cmds
+ 	0, 1, 2, 14, 11, 12, 13, 15, 16, 17
+ };
+ 
+-extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+-
+-long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
++static long semctl_linux(int semid, int semnum, int linux_cmd, void* arg)
+ {
+-	if (cmd < 0 || cmd >= sizeof(cmd_map) / sizeof(cmd_map[0]))
+-		return -EINVAL;
+-
+-	int linux_cmd = cmd_map[cmd];
+-
+ #ifdef __NR_semctl
+-	int ret = LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, arg.buf);
++	return LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, arg);
+ #else
+-	int ret = LINUX_SYSCALL(__NR_ipc, IPCOP_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, &arg.buf);
++	return LINUX_SYSCALL(__NR_ipc, IPCOP_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, &arg);
+ #endif
++}
+ 
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
++{
++	long ret;
++
++	if (cmd < 0 || cmd >= sizeof(cmd_map) / sizeof(cmd_map[0]))
++		return -EINVAL;
+ 
+-	if (cmd == IPC_SET || cmd == IPC_STAT)
++	/* darling-lol: IPC_STAT and IPC_SET exchange a macOS semid_ds (72 bytes);
++	 * Linux reads and writes its own 104-byte semid64_ds, which overran the
++	 * caller's structure. Convert through a Linux-sized one. */
++	if (cmd == BSD_IPC_STAT || cmd == BSD_IPC_SET)
+ 	{
+-		struct linux_semid_ds orig;
++		struct linux_semid64_ds lds;
+ 
+-		memcpy(&orig, arg.buf, sizeof(orig));
++		if (arg.buf == 0)
++			return errno_linux_to_bsd(-LINUX_EFAULT);
+ 
+-		arg.buf->sem_perm.uid = orig.sem_perm.uid;
+-		arg.buf->sem_perm.gid = orig.sem_perm.gid;
+-		arg.buf->sem_perm.cuid = orig.sem_perm.cuid;
+-		arg.buf->sem_perm.cgid = orig.sem_perm.cgid;
+-		arg.buf->sem_perm.mode = orig.sem_perm.mode;
++		__builtin_memset(&lds, 0, sizeof(lds));
++		if (cmd == BSD_IPC_SET)
++			ipc_perm_bsd_to_linux(&arg.buf->sem_perm, &lds.sem_perm);
+ 
+-		arg.buf->sem_base = 0;
+-		arg.buf->sem_nsems = orig.sem_nsems;
+-		arg.buf->sem_otime = orig.sem_otime;
+-		arg.buf->sem_ctime = orig.sem_ctime;
++		ret = semctl_linux(semid, semnum, cmd_map[cmd], &lds);
++		if (ret < 0)
++			return errno_linux_to_bsd(ret);
++
++		if (cmd == BSD_IPC_STAT)
++			semid_ds_linux_to_bsd(&lds, arg.buf);
++		return 0;
  	}
  
 -	return 0;
++	ret = semctl_linux(semid, semnum, cmd_map[cmd], arg.buf);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
 +	/* darling-lol: GETVAL, GETPID, GETNCNT and GETZCNT answer through the
 +	 * return value; the other commands return 0 on both systems. */
 +	return ret;
@@ -22608,3 +22724,464 @@ index b331ea9..963a4d5 100644
 +	 * made every set look like id 0. */
 +	return ret;
  }
+diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h
+new file mode 100644
+index 0000000..e646c50
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h
+@@ -0,0 +1,205 @@
++#ifndef DARLING_CONVERSION_SYSV_IPC_DS
++#define DARLING_CONVERSION_SYSV_IPC_DS
++
++/*
++ * darling-lol: SysV IPC status structures.
++ *
++ * semctl/shmctl/msgctl IPC_STAT and IPC_SET exchange a *_ds structure. The
++ * macOS layouts (sys/ipc.h, sys/sem.h, sys/shm.h, sys/msg.h, 64-bit, packed to
++ * 4 bytes) and the Linux x86-64 ones (linux/ipc.h etc.; x86-64 always uses the
++ * IPC_64 forms) differ in size and order: 72/76/116 bytes on macOS against
++ * 104/112/120 on Linux. Offsets below were read from both systems' headers.
++ * The command numbers (IPC_RMID 0, IPC_SET 1, IPC_STAT 2) and every flag
++ * (IPC_CREAT, IPC_EXCL, IPC_NOWAIT, SEM_UNDO, SHM_RDONLY, SHM_RND,
++ * MSG_NOERROR) have the same values on both systems.
++ */
++
++#include <stdint.h>
++
++#define BSD_IPC_RMID 0
++#define BSD_IPC_SET  1
++#define BSD_IPC_STAT 2
++
++struct linux_ipc64_perm
++{
++	int32_t key;
++	uint32_t uid;
++	uint32_t gid;
++	uint32_t cuid;
++	uint32_t cgid;
++	uint32_t mode;
++	uint16_t seq;
++	uint16_t __pad2;
++	uint64_t __unused1;
++	uint64_t __unused2;
++};
++
++struct linux_semid64_ds
++{
++	struct linux_ipc64_perm sem_perm;
++	int64_t sem_otime;
++	uint64_t __unused1;
++	int64_t sem_ctime;
++	uint64_t __unused2;
++	uint64_t sem_nsems;
++	uint64_t __unused3;
++	uint64_t __unused4;
++};
++
++struct linux_shmid64_ds
++{
++	struct linux_ipc64_perm shm_perm;
++	uint64_t shm_segsz;
++	int64_t shm_atime;
++	int64_t shm_dtime;
++	int64_t shm_ctime;
++	int32_t shm_cpid;
++	int32_t shm_lpid;
++	uint64_t shm_nattch;
++	uint64_t __unused4;
++	uint64_t __unused5;
++};
++
++struct linux_msqid64_ds
++{
++	struct linux_ipc64_perm msg_perm;
++	int64_t msg_stime;
++	int64_t msg_rtime;
++	int64_t msg_ctime;
++	uint64_t msg_cbytes;
++	uint64_t msg_qnum;
++	uint64_t msg_qbytes;
++	int32_t msg_lspid;
++	int32_t msg_lrpid;
++	uint64_t __unused4;
++	uint64_t __unused5;
++};
++
++struct bsd_ipc_perm
++{
++	uint32_t uid;
++	uint32_t gid;
++	uint32_t cuid;
++	uint32_t cgid;
++	uint16_t mode;
++	uint16_t _seq;
++	int32_t _key;
++} __attribute__((packed));
++
++struct bsd_semid_ds
++{
++	struct bsd_ipc_perm sem_perm;
++	int32_t sem_base;
++	uint16_t sem_nsems;
++	uint16_t __pad0;
++	int64_t sem_otime;
++	int32_t sem_pad1;
++	int64_t sem_ctime;
++	int32_t sem_pad2;
++	int32_t sem_pad3[4];
++} __attribute__((packed));
++
++struct bsd_shmid_ds
++{
++	struct bsd_ipc_perm shm_perm;
++	uint64_t shm_segsz;
++	int32_t shm_lpid;
++	int32_t shm_cpid;
++	uint16_t shm_nattch;
++	uint16_t __pad0;
++	int64_t shm_atime;
++	int64_t shm_dtime;
++	int64_t shm_ctime;
++	uint64_t shm_internal;
++} __attribute__((packed));
++
++struct bsd_msqid_ds
++{
++	struct bsd_ipc_perm msg_perm;
++	int32_t msg_first;
++	int32_t msg_last;
++	uint64_t msg_cbytes;
++	uint64_t msg_qnum;
++	uint64_t msg_qbytes;
++	int32_t msg_lspid;
++	int32_t msg_lrpid;
++	int64_t msg_stime;
++	int32_t msg_pad1;
++	int64_t msg_rtime;
++	int32_t msg_pad2;
++	int64_t msg_ctime;
++	int32_t msg_pad3;
++	int32_t msg_pad4[4];
++} __attribute__((packed));
++
++_Static_assert(sizeof(struct linux_ipc64_perm) == 48, "Linux ipc64_perm");
++_Static_assert(sizeof(struct linux_semid64_ds) == 104, "Linux semid64_ds");
++_Static_assert(sizeof(struct linux_shmid64_ds) == 112, "Linux shmid64_ds");
++_Static_assert(sizeof(struct linux_msqid64_ds) == 120, "Linux msqid64_ds");
++_Static_assert(sizeof(struct bsd_ipc_perm) == 24, "macOS ipc_perm");
++_Static_assert(sizeof(struct bsd_semid_ds) == 72, "macOS semid_ds");
++_Static_assert(sizeof(struct bsd_shmid_ds) == 76, "macOS shmid_ds");
++_Static_assert(sizeof(struct bsd_msqid_ds) == 116, "macOS msqid_ds");
++_Static_assert(__builtin_offsetof(struct bsd_semid_ds, sem_ctime) == 44, "macOS sem_ctime");
++_Static_assert(__builtin_offsetof(struct bsd_shmid_ds, shm_atime) == 44, "macOS shm_atime");
++_Static_assert(__builtin_offsetof(struct bsd_shmid_ds, shm_internal) == 68, "macOS shm_internal");
++_Static_assert(__builtin_offsetof(struct bsd_msqid_ds, msg_rtime) == 76, "macOS msg_rtime");
++_Static_assert(__builtin_offsetof(struct bsd_msqid_ds, msg_ctime) == 88, "macOS msg_ctime");
++
++static inline void ipc_perm_linux_to_bsd(const struct linux_ipc64_perm* in, struct bsd_ipc_perm* out)
++{
++	out->uid = in->uid;
++	out->gid = in->gid;
++	out->cuid = in->cuid;
++	out->cgid = in->cgid;
++	out->mode = (uint16_t) in->mode;
++	out->_seq = in->seq;
++	out->_key = in->key;
++}
++
++/* IPC_SET reads only the owner and the permission bits on both systems. */
++static inline void ipc_perm_bsd_to_linux(const struct bsd_ipc_perm* in, struct linux_ipc64_perm* out)
++{
++	__builtin_memset(out, 0, sizeof(*out));
++	out->uid = in->uid;
++	out->gid = in->gid;
++	out->mode = in->mode;
++}
++
++static inline void semid_ds_linux_to_bsd(const struct linux_semid64_ds* in, struct bsd_semid_ds* out)
++{
++	__builtin_memset(out, 0, sizeof(*out));
++	ipc_perm_linux_to_bsd(&in->sem_perm, &out->sem_perm);
++	out->sem_nsems = (uint16_t) in->sem_nsems;
++	out->sem_otime = in->sem_otime;
++	out->sem_ctime = in->sem_ctime;
++}
++
++static inline void shmid_ds_linux_to_bsd(const struct linux_shmid64_ds* in, struct bsd_shmid_ds* out)
++{
++	__builtin_memset(out, 0, sizeof(*out));
++	ipc_perm_linux_to_bsd(&in->shm_perm, &out->shm_perm);
++	out->shm_segsz = in->shm_segsz;
++	out->shm_lpid = in->shm_lpid;
++	out->shm_cpid = in->shm_cpid;
++	out->shm_nattch = (uint16_t) in->shm_nattch;
++	out->shm_atime = in->shm_atime;
++	out->shm_dtime = in->shm_dtime;
++	out->shm_ctime = in->shm_ctime;
++}
++
++static inline void msqid_ds_linux_to_bsd(const struct linux_msqid64_ds* in, struct bsd_msqid_ds* out)
++{
++	__builtin_memset(out, 0, sizeof(*out));
++	ipc_perm_linux_to_bsd(&in->msg_perm, &out->msg_perm);
++	out->msg_cbytes = in->msg_cbytes;
++	out->msg_qnum = in->msg_qnum;
++	out->msg_qbytes = in->msg_qbytes;
++	out->msg_lspid = in->msg_lspid;
++	out->msg_lrpid = in->msg_lrpid;
++	out->msg_stime = in->msg_stime;
++	out->msg_rtime = in->msg_rtime;
++	out->msg_ctime = in->msg_ctime;
++}
++
++#endif /* DARLING_CONVERSION_SYSV_IPC_DS */
+diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/sysv_sem/semctl.h b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_sem/semctl.h
+index 79e40f3..2d7f557 100644
+--- a/darling/src/libsystem_kernel/emulation/include/conversion/sysv_sem/semctl.h
++++ b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_sem/semctl.h
+@@ -2,6 +2,7 @@
+ #define DARLING_CONVERSION_SYSV_SEM_SEMCTL
+ 
+ #include <stdint.h>
++#include <darling/emulation/conversion/sysv_ipc/ds.h>
+ 
+ union xnu_semun
+ {
+@@ -10,44 +11,6 @@ union xnu_semun
+ 	unsigned short* array;
+ };
+ 
+-struct linux_ipc_perm
+-{
+-	int32_t _key;
+-	uint32_t uid;
+-	uint32_t gid;
+-	uint32_t cuid;
+-	uint32_t cgid;
+-	short int mode;
+-};
+-
+-struct linux_semid_ds
+-{
+-	struct linux_ipc_perm sem_perm;
+-	unsigned long long sem_otime;
+-	unsigned long long sem_ctime;
+-	unsigned long sem_nsems;
+-};
+-
+-struct bsd_ipc_perm
+-{
+-	uint32_t uid;
+-	uint32_t gid;
+-	uint32_t cuid;
+-	uint32_t cgid;
+-	short int mode;
+-};
+-
+-struct bsd_semid_ds
+-{
+-	struct bsd_ipc_perm sem_perm;
+-	int32_t sem_base;
+-	unsigned short sem_nsems;
+-	unsigned long long sem_otime;
+-	uint32_t sem_pad1;
+-	unsigned long long sem_ctime;
+-	uint32_t sem_pad2;
+-};
+-
+ typedef union xnu_semun xnu_semun_t;
+ 
+ #endif // DARLING_CONVERSION_SYSV_SEM_SEMCTL
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_msg/msg.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_msg/msg.h
+new file mode 100644
+index 0000000..89bffba
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_msg/msg.h
+@@ -0,0 +1,14 @@
++#ifndef LINUX_SYSV_MSG_H
++#define LINUX_SYSV_MSG_H
++
++#include <stdint.h>
++#include <darling/emulation/conversion/sysv_ipc/ds.h>
++
++long sys_msgget(int32_t key, int msgflg);
++long sys_msgsnd(int msqid, const void* msgp, unsigned long msgsz, int msgflg);
++long sys_msgsnd_nocancel(int msqid, const void* msgp, unsigned long msgsz, int msgflg);
++long sys_msgrcv(int msqid, void* msgp, unsigned long msgsz, long msgtyp, int msgflg);
++long sys_msgrcv_nocancel(int msqid, void* msgp, unsigned long msgsz, long msgtyp, int msgflg);
++long sys_msgctl(int msqid, int cmd, struct bsd_msqid_ds* buf);
++
++#endif // LINUX_SYSV_MSG_H
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_shm/shm.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_shm/shm.h
+new file mode 100644
+index 0000000..8917df2
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/sysv_shm/shm.h
+@@ -0,0 +1,12 @@
++#ifndef LINUX_SYSV_SHM_H
++#define LINUX_SYSV_SHM_H
++
++#include <stdint.h>
++#include <darling/emulation/conversion/sysv_ipc/ds.h>
++
++long sys_shmget(int32_t key, unsigned long size, int shmflg);
++long sys_shmat(int shmid, const void* shmaddr, int shmflg);
++long sys_shmdt(const void* shmaddr);
++long sys_shmctl(int shmid, int cmd, struct bsd_shmid_ds* buf);
++
++#endif // LINUX_SYSV_SHM_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c
+new file mode 100644
+index 0000000..60794ef
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c
+@@ -0,0 +1,79 @@
++/*
++ * darling-lol: SysV message queues (msgget, msgsnd, msgrcv, msgctl).
++ *
++ * macOS provides these (syscalls 258-261, with msgsnd_nocancel 418 and
++ * msgrcv_nocancel 419); Darling had no entries for them, so every call
++ * failed. They map onto the Linux calls of the same name. A message starts
++ * with a long type on both systems, flags and command numbers match, and
++ * msgctl converts the status structure (see conversion/sysv_ipc/ds.h) and, as
++ * xnu does, accepts only IPC_RMID, IPC_SET and IPC_STAT.
++ */
++#include <darling/emulation/xnu_syscall/bsd/impl/sysv_msg/msg.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++
++long sys_msgget(int32_t key, int msgflg)
++{
++	long ret = LINUX_SYSCALL(__NR_msgget, key, msgflg);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return ret;
++}
++
++long sys_msgsnd(int msqid, const void* msgp, unsigned long msgsz, int msgflg)
++{
++	CANCELATION_POINT();
++	return sys_msgsnd_nocancel(msqid, msgp, msgsz, msgflg);
++}
++
++long sys_msgsnd_nocancel(int msqid, const void* msgp, unsigned long msgsz, int msgflg)
++{
++	long ret = LINUX_SYSCALL(__NR_msgsnd, msqid, msgp, msgsz, msgflg);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return 0;
++}
++
++long sys_msgrcv(int msqid, void* msgp, unsigned long msgsz, long msgtyp, int msgflg)
++{
++	CANCELATION_POINT();
++	return sys_msgrcv_nocancel(msqid, msgp, msgsz, msgtyp, msgflg);
++}
++
++long sys_msgrcv_nocancel(int msqid, void* msgp, unsigned long msgsz, long msgtyp, int msgflg)
++{
++	long ret = LINUX_SYSCALL(__NR_msgrcv, msqid, msgp, msgsz, msgtyp, msgflg);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return ret;
++}
++
++long sys_msgctl(int msqid, int cmd, struct bsd_msqid_ds* buf)
++{
++	struct linux_msqid64_ds lds;
++	long ret;
++
++	if (cmd != BSD_IPC_RMID && cmd != BSD_IPC_SET && cmd != BSD_IPC_STAT)
++		return errno_linux_to_bsd(-LINUX_EINVAL);
++	if (cmd != BSD_IPC_RMID && buf == 0)
++		return errno_linux_to_bsd(-LINUX_EFAULT);
++
++	__builtin_memset(&lds, 0, sizeof(lds));
++	if (cmd == BSD_IPC_SET)
++	{
++		ipc_perm_bsd_to_linux(&buf->msg_perm, &lds.msg_perm);
++		lds.msg_qbytes = buf->msg_qbytes;
++	}
++
++	ret = LINUX_SYSCALL(__NR_msgctl, msqid, cmd, &lds);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	if (cmd == BSD_IPC_STAT)
++		msqid_ds_linux_to_bsd(&lds, buf);
++	return 0;
++}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c
+new file mode 100644
+index 0000000..278869b
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c
+@@ -0,0 +1,64 @@
++/*
++ * darling-lol: SysV shared memory (shmget, shmat, shmdt, shmctl).
++ *
++ * macOS provides these (syscalls 262-265); Darling had no entries for them, so
++ * every call failed. They map onto the Linux calls of the same name. Flags
++ * and command numbers are the same on both systems; shmctl converts the
++ * status structure (see conversion/sysv_ipc/ds.h) and, as xnu does, accepts
++ * only IPC_RMID, IPC_SET and IPC_STAT.
++ */
++#include <darling/emulation/xnu_syscall/bsd/impl/sysv_shm/shm.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++long sys_shmget(int32_t key, unsigned long size, int shmflg)
++{
++	long ret = LINUX_SYSCALL(__NR_shmget, key, size, shmflg);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return ret;
++}
++
++long sys_shmat(int shmid, const void* shmaddr, int shmflg)
++{
++	/* The attach address is returned as is; a valid user address is never in
++	 * the -4095..-1 range Linux uses for errors. */
++	long ret = LINUX_SYSCALL(__NR_shmat, shmid, shmaddr, shmflg);
++	if (ret < 0 && ret >= -4095)
++		return errno_linux_to_bsd(ret);
++	return ret;
++}
++
++long sys_shmdt(const void* shmaddr)
++{
++	long ret = LINUX_SYSCALL(__NR_shmdt, shmaddr);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return 0;
++}
++
++long sys_shmctl(int shmid, int cmd, struct bsd_shmid_ds* buf)
++{
++	struct linux_shmid64_ds lds;
++	long ret;
++
++	if (cmd != BSD_IPC_RMID && cmd != BSD_IPC_SET && cmd != BSD_IPC_STAT)
++		return errno_linux_to_bsd(-LINUX_EINVAL);
++	if (cmd != BSD_IPC_RMID && buf == 0)
++		return errno_linux_to_bsd(-LINUX_EFAULT);
++
++	__builtin_memset(&lds, 0, sizeof(lds));
++	if (cmd == BSD_IPC_SET)
++		ipc_perm_bsd_to_linux(&buf->shm_perm, &lds.shm_perm);
++
++	ret = LINUX_SYSCALL(__NR_shmctl, shmid, cmd, &lds);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	if (cmd == BSD_IPC_STAT)
++		shmid_ds_linux_to_bsd(&lds, buf);
++	return 0;
++}

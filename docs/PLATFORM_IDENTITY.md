@@ -640,6 +640,12 @@ no devices, volumes or data.
   stores for a link created under the usual 022 umask (Linux keeps no mode
   for a link and reported `lrwxrwxrwx`). A link created under another umask
   still reads 0755.
+- SysV IPC behaves as on macOS: `semget()` returns the set's id and
+  `semctl()` its GET* answers; `shmget`/`shmat`/`shmdt`/`shmctl` and
+  `msgget`/`msgsnd`/`msgrcv`/`msgctl` (with the nocancel forms) map onto
+  the Linux calls. The `IPC_STAT`/`IPC_SET` structures are converted between
+  the macOS layouts (72, 76 and 116 bytes) and Linux's (104, 112 and 120), so
+  `semctl(IPC_STAT)` no longer writes past the caller's structure.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and
