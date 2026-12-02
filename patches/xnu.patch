@@ -9473,10 +9473,10 @@ index fc2cdb7..9bc58e6 100644
  		ret = LINUX_SYSCALL(__NR_mknod, vc.path, mode | LINUX_S_IFIFO, 0);
  	#else
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-index a6a5162..e1d3098 100644
+index a6a5162..91bfc46 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
-@@ -19,6 +19,408 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
+@@ -19,6 +19,423 @@ extern char *strtok_r(char *str, const char *delim, char **saveptr);
  extern __SIZE_TYPE__ strlcpy(char* dst, const char* src, __SIZE_TYPE__ size);
  extern __SIZE_TYPE__ strlen(const char* str);
  extern int strncmp(const char* s1, const char* s2, __SIZE_TYPE__ len);
@@ -9803,6 +9803,21 @@ index a6a5162..e1d3098 100644
 +
 +	if (index == LOLSYS_VOL_DEVFS)
 +	{
++		/* The prefix's /dev directory sits on the disk overlay; its numbers would be
++		 * the whole disk's. Use the device file system behind /dev/null, as
++		 * getfsstat does, so statfs("/dev") and the listed devfs agree. */
++		if (strcmp(buf->f_fstypename, "devtmpfs") != 0 && strcmp(buf->f_fstypename, "tmpfs") != 0 &&
++			strcmp(buf->f_fstypename, "devpts") != 0)
++		{
++			struct bsd_statfs64 dev;
++			if (strcmp(guest_path, "/dev/null") != 0 && sys_statfs64("/dev/null", &dev) == 0 &&
++				dev.f_type == LOLSYS_VFS_DEVFS)
++			{
++				*buf = dev;
++				return;
++			}
++			buf->f_blocks = buf->f_bfree = buf->f_bavail = buf->f_files = buf->f_ffree = 0;
++		}
 +		lolsys_set_volume(buf, index);
 +		return;
 +	}
@@ -9885,7 +9900,7 @@ index a6a5162..e1d3098 100644
  
  long sys_statfs(const char* path, struct bsd_statfs* buf)
  {
-@@ -32,11 +434,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
+@@ -32,11 +449,9 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
  
  long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  {
@@ -9899,7 +9914,7 @@ index a6a5162..e1d3098 100644
  
  	struct vchroot_expand_args vc;
  	vc.flags = 0;
-@@ -56,49 +456,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+@@ -56,49 +471,12 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
  

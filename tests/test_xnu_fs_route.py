@@ -95,6 +95,21 @@ struct bsd_statfs64
 	unsigned int f_flags_ext;
 	unsigned int f_reserved[7];
 };
+/* statfs("/dev/null") as the guest sees it: the device file system, all used. */
+static long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+{
+	memset(buf, 0, sizeof(*buf));
+	if (strcmp(path, "/dev/null") != 0)
+		return -2;
+	buf->f_bsize = 4096;
+	buf->f_files = 782;
+	buf->f_type = 19;
+	buf->f_flags = 0x04101000;
+	strcpy(buf->f_fstypename, "devfs");
+	strcpy(buf->f_mntonname, "/dev");
+	strcpy(buf->f_mntfromname, "devfs");
+	return 0;
+}
 @FUNCTIONS@
 /* A converted Linux statfs: the guest path of the Linux mount point and the Linux names. */
 static struct bsd_statfs64 linux_view(const char* path, const char* mnt, const char* type, unsigned int flags)
@@ -195,6 +210,9 @@ int main(void)
 	b = linux_view("/dev", "/", "overlay", 0x1000);
 	assert(strcmp(b.f_fstypename, "devfs") == 0 && strcmp(b.f_mntonname, "/dev") == 0);
 	assert(strcmp(b.f_mntfromname, "devfs") == 0 && b.f_type == 19 && b.f_flags == 0x04101000);
+	/* The prefix's /dev directory is on the disk overlay: its numbers come from the
+	 * device file system behind /dev/null, never the whole disk's. */
+	assert(b.f_blocks == 0 && b.f_bfree == 0 && b.f_files == 782 && b.f_ffree == 0);
 	b = linux_view("/dev/null", "/Volumes/SystemRoot/dev", "devtmpfs", 0x1000);
 	assert(b.f_type == 19 && strcmp(b.f_mntonname, "/dev") == 0);
 	/* macOS devfs is always full: the used blocks and files, nothing free. */
