@@ -521,6 +521,109 @@ int main(void)
         run_harness(self, harness)
 
 
+# `ipcs -T` on the reference Mac (macOS 15.5): the configuration ipcs reads
+# with kern.sysv.ipcs.{msg,shm,sem}'s *_CONF commands.
+MAC_IPCS_T = """msginfo:
+	msgmax:  16384	(max characters in a message)
+	msgmni:     40	(# of message queues)
+	msgmnb:   2048	(max characters in a message queue)
+	msgtql:     40	(max # of messages in system)
+	msgssz:      8	(size of a message segment)
+	msgseg:   2048	(# of message segments in system)
+
+shminfo:
+	shmmax: 4194304	(max shared memory segment size)
+	shmmin:       1	(min shared memory segment size)
+	shmmni:      32	(max number of shared memory identifiers)
+	shmseg:       8	(max shared memory segments per process)
+	shmall:    1024	(max amount of shared memory in pages)
+
+seminfo:
+	semmap:     30	(# of entries in semaphore map)
+	semmni:     32	(# of semaphore identifiers)
+	semmns:    320	(# of semaphores in system)
+	semmnu:      0	(# of undo structures in system)
+	semmsl:  87381	(max # of semaphores per id)
+	semopm:      5	(max # of operations per semop call)
+	semume:     10	(max # of undo entries per process)
+	semusz:     32	(size in bytes of undo structure)
+	semvmx:  32767	(semaphore maximum value)
+	semaem:  16384	(adjust on exit max value)
+"""
+
+
+class SysvIpcsCommandTests(unittest.TestCase):
+    """kern.sysv.ipcs.*, the command interface of ipcs(1), as XNU's IPCS_*_sysctl answer it."""
+
+    def setUp(self):
+        source = added_file(MISC + 'sysctl_kern.c')
+        start = source.index('/* darling-lol: kern.sysv.ipcs.{shm,sem,msg}, as XNU')
+        end = source.index('\n}\n', source.index('static sysctl_handler(handle_sysv_ipcs_msg)\n{')) + 3
+        self.block = source[start:end]
+
+    def test_commands_follow_xnu(self):
+        values = re.findall(r'^\t(\w+):\s+(\d+)\t', MAC_IPCS_T, re.M)
+        fields = {'msg': [], 'shm': [], 'sem': []}
+        for name, value in values:
+            fields[name[:3]].append('\tassert(%s.%s == %s);' % (name[:3], name, value))
+        harness = r"""
+#include <assert.h>
+#include <errno.h>
+#include <string.h>
+#define sysctl_handler(_hname) long _hname(const int* name, int nlen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
+#define CTLFLAG_RW 0
+@BLOCK@
+struct cmd { int magic, op, cursor, datalen; void* data; };
+static long call(long (*h)(const int*, int, void*, unsigned long*, void*, unsigned long), struct cmd* c)
+{
+	struct cmd out = *c; unsigned long outlen = sizeof(out);
+	return h(NULL, 0, &out, &outlen, c, sizeof(*c));
+}
+int main(void)
+{
+	struct darling_msginfo msg; struct darling_shminfo shm; struct darling_seminfo sem;
+	struct cmd c = { 1, 0x100, 0, sizeof(msg), &msg };
+	assert(call(handle_sysv_ipcs_msg, &c) == 0);
+	c = (struct cmd) { 1, 0x1, 0, sizeof(shm), &shm };
+	assert(call(handle_sysv_ipcs_shm, &c) == 0);
+	c = (struct cmd) { 1, 0x10, 0, sizeof(sem), &sem };
+	assert(call(handle_sysv_ipcs_sem, &c) == 0);
+@ASSERTS@
+	/* the guest has no identifiers: iteration ends at once */
+	char ds[256];
+	c = (struct cmd) { 1, 0x2, 0, 100, ds };
+	assert(call(handle_sysv_ipcs_shm, &c) == -ENOENT);
+	c = (struct cmd) { 1, 0x20, 31, 100, ds };
+	assert(call(handle_sysv_ipcs_sem, &c) == -ENOENT);
+	c = (struct cmd) { 1, 0x200, 0, 100, ds };
+	assert(call(handle_sysv_ipcs_msg, &c) == -ENOENT);
+	/* XNU's errors: a cursor past the table, a wrong length, a bad magic or op */
+	c = (struct cmd) { 1, 0x20, 32, 100, ds };
+	assert(call(handle_sysv_ipcs_sem, &c) == -ERANGE);
+	c = (struct cmd) { 1, 0x100, 0, 4, &msg };
+	assert(call(handle_sysv_ipcs_msg, &c) == -ERANGE);
+	c = (struct cmd) { 1, 0x100, 1, 4, &msg };
+	assert(call(handle_sysv_ipcs_msg, &c) == -ENOMEM);
+	c = (struct cmd) { 2, 0x100, 0, sizeof(msg), &msg };
+	assert(call(handle_sysv_ipcs_msg, &c) == -EINVAL);
+	c = (struct cmd) { 1, 0x1, 0, sizeof(shm), &shm };
+	assert(call(handle_sysv_ipcs_msg, &c) == -EINVAL);
+	/* `sysctl kern.sysv.ipcs.shm` reads without a command: EINVAL, nothing printed */
+	unsigned long len = 64;
+	assert(handle_sysv_ipcs_shm(NULL, 0, ds, &len, NULL, 0) == -EINVAL && len == 0);
+	c = (struct cmd) { 1, 0x1, 0, sizeof(shm), &shm };
+	assert(handle_sysv_ipcs_shm(NULL, 0, NULL, NULL, &c, 8) == -EINVAL);
+	return 0;
+}
+""".replace('@BLOCK@', self.block).replace('@ASSERTS@', '\n'.join(sum(fields.values(), [])))
+        self.assertEqual(len(values), 21)
+        run_harness(self, harness)
+
+    def test_iteration_is_documented_as_empty(self):
+        self.assertIn('Iteration finds none', self.block)
+        self.assertIn('return -ENOENT;', self.block)
+
+
 class IntelHwMibTests(unittest.TestCase):
     """hw.* as kern_mib.c registers it for x86_64 on macOS 15.5."""
 
@@ -1056,6 +1159,16 @@ class KernConstantTests(unittest.TestCase):
             self.assertIn('sysv_int_handler(handle_sysv_%s, %d)\n' % (name, value), self.source)
         self.assertIn('_KSYSV_SHMMAX = 101,', self.source)
         self.assertNotIn('_KERN_SEMMNS', self.source)
+
+    def test_sysv_ipcs_command_keys(self):
+        # kern.sysv.ipcs.{shm,sem,msg}: 1.42.100.{100,101,102} on the reference Mac
+        self.assertIn('_KSYSV_IPCS = 100,', self.source)
+        self.assertEqual(table_entry(self.source, 'ipcs'), ('_KSYSV_IPCS', 'CTLTYPE_NODE', 'N', 'sysctls_kern_sysv_ipcs'))
+        self.assertIn('_KSYSV_IPCS_SHM = 100,\n\t_KSYSV_IPCS_SEM,\n\t_KSYSV_IPCS_MSG,', self.source)
+        for name in ('shm', 'sem', 'msg'):
+            self.assertEqual(table_entry(self.source, name)[1:],
+                             ('CTLTYPE_STRUCT', 'S,IPCS_%s_command' % name, 'handle_sysv_ipcs_' + name))
+            self.assertEqual(table_flags(self.source, name), 'CTLFLAG_RW')
 
     def test_maxvnodes_and_memorystatus_level(self):
         functions = [c_function(self.source, name)

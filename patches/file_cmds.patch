@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 9f0dc95..64a7448 100644
+index 9f0dc95..b9c4a2d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -33,8 +33,6 @@ add_darling_executable(du du/du.c)
+@@ -33,13 +33,11 @@ add_darling_executable(du du/du.c)
  add_darling_executable(gzip gzip/gzip.c gzip/futimens.c)
  target_link_libraries(gzip lzma z bz2)
  target_compile_definitions(gzip PRIVATE -DGZIP_APPLE_VERSION="264.30.2")
@@ -11,6 +11,12 @@ index 9f0dc95..64a7448 100644
  
  add_darling_executable(install-bin install/xinstall.c)
  #set_target_properties(install-bin PROPERTIES OUTPUT_NAME install)
+ add_darling_executable(ipcrm ipcrm/ipcrm.c)
+-#add_darling_executable(ipcs ipcs/ipcs.c) # TODO: Doesn't build
++add_darling_executable(ipcs ipcs/ipcs.c)
+ add_darling_executable(ln ln/ln.c)
+ add_darling_executable(ls ls/cmp.c  ls/ls.c  ls/print.c  ls/util.c)
+ target_link_libraries(ls util ncurses)
 @@ -56,45 +54,81 @@ add_darling_executable(rmdir rmdir/rmdir.c)
  #add_darling_executable(rmt rmt/rmt.c) # Not included in OS X
  add_darling_executable(stat stat/stat.c)
@@ -58,8 +64,9 @@ index 9f0dc95..64a7448 100644
 +	ln ls mkdir mv
 +	pax rm rmdir
  	DESTINATION libexec/darling/bin)
- install(TARGETS gzip pathchk compress chflags ipcrm
+-install(TARGETS gzip pathchk compress chflags ipcrm
 -	mkfifo touch
++install(TARGETS gzip pathchk compress chflags ipcrm ipcs
 +	mkfifo touch cksum stat truncate du
  	DESTINATION libexec/darling/usr/bin)
 +install(TARGETS mknod DESTINATION libexec/darling/sbin)
@@ -658,3 +665,33 @@ index 0000000..97f7477
 +#endif
 +	exit(EXIT_FAILURE);
 +}
+diff --git a/ipcs/ipcs.c b/ipcs/ipcs.c
+index 986b229..20c0769 100644
+--- a/ipcs/ipcs.c
++++ b/ipcs/ipcs.c
+@@ -51,6 +51,25 @@
+ #include <errno.h>
+ #include "sys/ipcs.h"
+ #define KERNEL 1		/* To get new ipc_perm and __(sem|shm|msg)ds_new */
++#ifdef DARLING
++/* The SDK's <i386/types.h> declares the fixed-width user ABI types only for
++ * KERNEL, and it was already included above without it; the *_internal.h
++ * headers below use them. */
++typedef __uint64_t	user64_addr_t __attribute__((aligned(8)));
++typedef __uint64_t	user64_size_t __attribute__((aligned(8)));
++typedef __int64_t	user64_ssize_t __attribute__((aligned(8)));
++typedef __int64_t	user64_long_t __attribute__((aligned(8)));
++typedef __uint64_t	user64_ulong_t __attribute__((aligned(8)));
++typedef __int64_t	user64_time_t __attribute__((aligned(8)));
++typedef __int64_t	user64_off_t __attribute__((aligned(8)));
++typedef __uint32_t	user32_addr_t;
++typedef __uint32_t	user32_size_t;
++typedef __int32_t	user32_ssize_t;
++typedef __int32_t	user32_long_t;
++typedef __uint32_t	user32_ulong_t;
++typedef __int32_t	user32_time_t;
++typedef __int64_t	user32_off_t __attribute__((aligned(4)));
++#endif
+ #include "sys/ipc.h"
+ #include "sys/sem_internal.h"
+ #include "sys/shm_internal.h"

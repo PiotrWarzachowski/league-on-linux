@@ -106,7 +106,21 @@
         "src/frameworks/Carbon/HIToolbox/src/KeyboardLayouts.h",
         "src/tools/plutil.c",
         "src/tools/csrutil.c",
-        "src/tools/uuidgen.c"
+        "src/tools/uuidgen.c",
+        "src/cron/CMakeLists.txt",
+        "src/cron/LICENSE",
+        "src/cron/cron.deny",
+        "src/cron/cron/compat.h",
+        "src/cron/cron/config.h",
+        "src/cron/cron/cron.h",
+        "src/cron/cron/externs.h",
+        "src/cron/cron/pathnames.h",
+        "src/cron/crontab/crontab.1",
+        "src/cron/crontab/crontab.5",
+        "src/cron/crontab/crontab.c",
+        "src/cron/lib/entry.c",
+        "src/cron/lib/env.c",
+        "src/cron/lib/misc.c"
       ]
     },
     {
@@ -509,7 +523,7 @@
       "revision": "c0d72b5c98888a9d8e0b73cf8aac0df908e615f2",
       "repository": "https://github.com/darlinghq/darling-file_cmds.git",
       "patch": "patches/file_cmds.patch",
-      "modified_files": 1,
+      "modified_files": 2,
       "new_files": [
         "truncate/truncate.1",
         "truncate/truncate.c"

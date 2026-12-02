@@ -547,6 +547,25 @@ no devices, volumes or data.
   prints upper case. Install rules remove the copies earlier installs left at
   Darling's old paths. `/usr/bin/uninstaller` (Darling's package uninstaller,
   which macOS lacks) and `/sbin/rtsol` stay.
+- `/usr/bin/ipcs` is file_cmds' ipcs, as on macOS. It reads
+  `kern.sysv.ipcs.{shm,sem,msg}` (1.42.100.{100,101,102}). `ipcs -T` prints
+  the reference Mac's msginfo, shminfo and seminfo. The listings are empty,
+  with the macOS headers: Darling has no shmget or msgget, and its semget
+  returns 0 instead of an identifier.
+- `/usr/bin/crontab` is crontab from Apple's cron-50, the project macOS
+  15.5's crontab comes from. Its spool is `/usr/lib/cron` (a link to
+  `/var/at`). `cron.deny` ("Guest") comes from the runtime image, and darling
+  startup makes `tabs` and `tmp` (0700) in each prefix. `crontab -l` without
+  a crontab prints `crontab: no crontab for <user>` and exits 1. The cron
+  daemon is not built, so installed crontabs do not run. On the reference
+  Mac, `com.vix.cron` is loaded but not running.
+- `dscl` and `log` are not installed. DSTools' `dscl` calls the
+  DirectoryService C API (`dsOpenDirService`, `dsFindDirNodes`,
+  `dsGetRecordList`, ...: 42 functions) through DSTools' DSObjCWrappers.
+  Darling's DirectoryService framework stubs every one of those functions,
+  and it ships none of the `DirServicesTypes.h` / `DirServicesConst.h`
+  headers. `/usr/bin/log` comes from libtrace (libtrace-1643.120.5 on the
+  reference Mac), which Apple does not publish as open source.
 - `kern.hostname`, `gethostname()`, `uname -n` and `hostname` report
   LocalHostName plus `.local`, the name `scutil --get LocalHostName` returns,
   read from `/Library/Preferences/SystemConfiguration/preferences.plist` as

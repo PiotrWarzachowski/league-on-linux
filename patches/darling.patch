@@ -12167,7 +12167,7 @@ index 00000000..0b4e58c1
 +}
 +#endif
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 5c924b34..fe8db487 100644
+index 5c924b34..d6d5f214 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -119,6 +119,13 @@ SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_
@@ -12213,7 +12213,7 @@ index 5c924b34..fe8db487 100644
  	add_subdirectory(external/nghttp2)
  	add_subdirectory(external/passwordserver_sasl)
  	add_subdirectory(external/curl)
-@@ -262,6 +275,10 @@ if (COMPONENT_cli)
+@@ -262,6 +275,11 @@ if (COMPONENT_cli)
  	add_subdirectory(external/adv_cmds)
  	add_subdirectory(external/network_cmds)
  	add_subdirectory(external/system_cmds)
@@ -12221,6 +12221,7 @@ index 5c924b34..fe8db487 100644
 +	add_subdirectory(diskdev_cmds)
 +	add_subdirectory(caffeinate)
 +	add_subdirectory(pmset)
++	add_subdirectory(cron)
  	add_subdirectory(external/mail_cmds)
  	add_subdirectory(external/doc_cmds)
  	add_subdirectory(external/basic_cmds)
@@ -18671,7 +18672,7 @@ index 2fa56277..202636dd 100644
 +install(DIRECTORY DESTINATION libexec/darling/private/var/db/launchd.db/com.apple.launchd
 +	DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 diff --git a/src/startup/darling.c b/src/startup/darling.c
-index a3f27fbf..39d28091 100644
+index a3f27fbf..31026ecd 100644
 --- a/src/startup/darling.c
 +++ b/src/startup/darling.c
 @@ -36,6 +36,12 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
@@ -18687,7 +18688,7 @@ index a3f27fbf..39d28091 100644
  #include "../shellspawn/shellspawn.h"
  #include "darling.h"
  #include "darling-config.h"
-@@ -48,9 +54,55 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+@@ -48,9 +54,56 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  
  char *prefix;
  uid_t g_originalUid, g_originalGid;
@@ -18738,12 +18739,13 @@ index a3f27fbf..39d28091 100644
  char g_workingDirectory[4096];
  
 +static void setupLaunchdState(void);
++static void setupCronSpool(void);
 +static void loadUserLaunchAgents(void);
 +
  int main(int argc, char ** argv)
  {
  	pid_t pidInit;
-@@ -165,8 +217,12 @@ int main(int argc, char ** argv)
+@@ -165,8 +218,13 @@ int main(int argc, char ** argv)
  	}
  
  	// If prefix's init is not running, start it up
@@ -18751,12 +18753,13 @@ index a3f27fbf..39d28091 100644
  	if (pidInit == 0)
  	{
 +		setupLaunchdState();
++		setupCronSpool();
 +		sessionStarted = true;
 +
  		char socketPath[4096];
  		
  		snprintf(socketPath, sizeof(socketPath), "%s"  SHELLSPAWN_SOCKPATH, prefix);
-@@ -174,6 +230,9 @@ int main(int argc, char ** argv)
+@@ -174,6 +232,9 @@ int main(int argc, char ** argv)
  		unlink(socketPath);
  		
  		setupWorkdir();
@@ -18766,7 +18769,7 @@ index a3f27fbf..39d28091 100644
  		pidInit = spawnInitProcess();
  		putInitPid(pidInit);
  		
-@@ -186,12 +245,20 @@ int main(int argc, char ** argv)
+@@ -186,12 +247,20 @@ int main(int argc, char ** argv)
  		}
  	}
  
@@ -18787,7 +18790,7 @@ index a3f27fbf..39d28091 100644
  	if (strcmp(argv[1], "shell") == 0)
  	{
  		// Spawn the shell
-@@ -220,9 +287,7 @@ int main(int argc, char ** argv)
+@@ -220,9 +289,7 @@ int main(int argc, char ** argv)
  			return 1;
  		}
  
@@ -18798,7 +18801,7 @@ index a3f27fbf..39d28091 100644
  		free(path);
  
  		argv[argvIndex] = fullPath;
-@@ -590,13 +655,12 @@ void setupShellspawnEnv(int sockfd)
+@@ -590,13 +657,12 @@ void setupShellspawnEnv(int sockfd)
  	char buffer2[4096];
  
  	// Push environment variables
@@ -18818,7 +18821,7 @@ index a3f27fbf..39d28091 100644
  
  	const char* login = NULL;
  	struct passwd* pw = getpwuid(geteuid());
-@@ -638,14 +702,14 @@ void setupShellspawnEnv(int sockfd)
+@@ -638,14 +704,14 @@ void setupShellspawnEnv(int sockfd)
  
  void setupWorkingDir(int sockfd)
  {
@@ -18837,7 +18840,7 @@ index a3f27fbf..39d28091 100644
  	pushShellspawnCommandData(sockfd, SHELLSPAWN_SETUIDGID, ids, sizeof(ids));
  }
  
-@@ -938,6 +1002,133 @@ void createDir(const char* path)
+@@ -938,6 +1004,174 @@ void createDir(const char* path)
  	}
  }
  
@@ -18877,6 +18880,47 @@ index a3f27fbf..39d28091 100644
 +		}
 +
 +		partial[i] = saved;
++	}
++}
++
++// darling-lol: crontab(1) chdirs to /usr/lib/cron (a link to ../../var/at)
++// and keeps each user's crontab in its tabs folder, writing it through tmp;
++// macOS 15.5 has both as root-only folders (cron-50's install_misc.sh). They
++// are writable state, so they live in the prefix rather than the runtime
++// image; made when missing, as the prefix owner.
++static void setupCronSpool(void)
++{
++	char path[4096];
++	const uid_t saved_euid = geteuid();
++	const gid_t saved_egid = getegid();
++	static const struct { const char* path; mode_t mode; } dirs[] = {
++		{ "/private/var/at", 0755 },
++		{ "/private/var/at/tabs", 0700 },
++		{ "/private/var/at/tmp", 0700 },
++	};
++
++	if (setegid(g_originalGid) != 0 || seteuid(g_originalUid) != 0)
++	{
++		fprintf(stderr, "Cannot select prefix owner for the cron spool: %s\n", strerror(errno));
++		exit(1);
++	}
++
++	const mode_t saved_mask = umask(0022);
++	for (size_t i = 0; i < sizeof(dirs)/sizeof(dirs[0]); i++)
++	{
++		snprintf(path, sizeof(path), "%s%s", prefix, dirs[i].path);
++		if (mkdir(path, dirs[i].mode) != 0 && errno != EEXIST)
++		{
++			fprintf(stderr, "Warning: cannot create %s: %s; crontab cannot store crontabs.\n", path, strerror(errno));
++			break;
++		}
++	}
++	umask(saved_mask);
++
++	if (seteuid(saved_euid) != 0 || setegid(saved_egid) != 0)
++	{
++		fprintf(stderr, "Cannot restore credentials after the cron spool setup: %s\n", strerror(errno));
++		exit(1);
 +	}
 +}
 +
@@ -18971,7 +19015,7 @@ index a3f27fbf..39d28091 100644
  void setupWorkdir()
  {
  	char* workdir;
-@@ -977,12 +1168,676 @@ int checkPrefixDir()
+@@ -977,12 +1211,676 @@ int checkPrefixDir()
  	exit(1);
  }
  
@@ -19650,7 +19694,7 @@ index a3f27fbf..39d28091 100644
  	
  	const char* dirs[] = {
  		"/Volumes",
-@@ -995,10 +1850,8 @@ void setupPrefix()
+@@ -995,10 +1893,8 @@ void setupPrefix()
  		"/private/var/log",
  		"/private/var/db",
  		"/private/etc",
@@ -19663,7 +19707,7 @@ index a3f27fbf..39d28091 100644
  	};
  
  	fprintf(stderr, "Setting up a new Darling prefix at %s\n", prefix);
-@@ -1018,68 +1871,10 @@ void setupPrefix()
+@@ -1018,68 +1914,10 @@ void setupPrefix()
  		createDir(path);
  	}
  
@@ -52659,3 +52703,3692 @@ index 76fea4d3..49f67c99 100644
  }
  
  #endif
+diff --git a/src/cron/CMakeLists.txt b/src/cron/CMakeLists.txt
+new file mode 100644
+index 00000000..bb8290b4
+--- /dev/null
++++ b/src/cron/CMakeLists.txt
+@@ -0,0 +1,27 @@
++project(cron)
++
++# crontab(1) of Apple's cron-50 (apple-oss-distributions/cron), the version
++# macOS 15.5 ships at /usr/bin/crontab, with the libcron sources its Xcode
++# target links (lib/entry.c, env.c, misc.c) and libutil. The cron daemon
++# (/usr/sbin/cron, launchd's com.vix.cron) is not built.
++
++add_definitions(-nostdinc)
++
++add_darling_executable(crontab
++	crontab/crontab.c
++	lib/entry.c
++	lib/env.c
++	lib/misc.c
++)
++target_include_directories(crontab PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cron)
++target_compile_options(crontab PRIVATE -Wno-deprecated-non-prototype)
++target_link_libraries(crontab util)
++
++install(TARGETS crontab DESTINATION libexec/darling/usr/bin)
++install(FILES crontab/crontab.1 DESTINATION libexec/darling/usr/share/man/man1)
++install(FILES crontab/crontab.5 DESTINATION libexec/darling/usr/share/man/man5)
++
++# /usr/lib/cron is system_cmds' link to ../../var/at; macOS keeps cron.deny
++# ("Guest") there, which lets every other user run crontab. The tabs and tmp
++# spool folders are writable state, made in each prefix by darling startup.
++install(FILES cron.deny DESTINATION libexec/darling/private/var/at)
+diff --git a/src/cron/LICENSE b/src/cron/LICENSE
+new file mode 100644
+index 00000000..4dc4c41e
+--- /dev/null
++++ b/src/cron/LICENSE
+@@ -0,0 +1,35 @@
++Copyright 1988,1990,1993,1994 by Paul Vixie
++All rights reserved
++
++Distribute freely, except: don't remove my name from the source or
++documentation (don't take credit for my work), mark your changes (don't
++get me blamed for your possible bugs), don't alter or remove this
++notice.  May be sold if buildable source is provided to buyer.  No
++warrantee of any kind, express or implied, is included with this
++software; use at your own risk, responsibility for damages (if any) to
++anyone resulting from the use of this software rests entirely with the
++user.
++
++Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++I'll try to keep a version up to date.  I can be reached as follows:
++Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++
++=====
++
++Copyright (c) 1988 The Regents of the University of California.
++All rights reserved.
++
++This code is derived from software written by Ken Arnold and
++published in UNIX Review, Vol. 6, No. 8.
++
++Redistribution and use in source and binary forms are permitted
++provided that the above copyright notice and this paragraph are
++duplicated in all such forms and that any documentation,
++advertising materials, and other materials related to such
++distribution and use acknowledge that the software was developed
++by the University of California, Berkeley.  The name of the
++University may not be used to endorse or promote products derived
++from this software without specific prior written permission.
++THIS SOFTWARE IS PROVIDED ``AS IS'' AND WITHOUT ANY EXPRESS OR
++IMPLIED WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED
++WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
+diff --git a/src/cron/cron.deny b/src/cron/cron.deny
+new file mode 100644
+index 00000000..c344105d
+--- /dev/null
++++ b/src/cron/cron.deny
+@@ -0,0 +1 @@
++Guest
+diff --git a/src/cron/cron/compat.h b/src/cron/cron/compat.h
+new file mode 100644
+index 00000000..956920f4
+--- /dev/null
++++ b/src/cron/cron/compat.h
+@@ -0,0 +1,140 @@
++/* Copyright 1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++/*
++ * $FreeBSD: src/usr.sbin/cron/cron/compat.h,v 1.5 1999/08/28 01:15:49 peter Exp $
++ */
++
++#ifndef __P
++# ifdef __STDC__
++#  define __P(x) x
++# else
++#  define __P(x) ()
++#  define const
++# endif
++#endif
++
++#if defined(UNIXPC) || defined(unixpc)
++# define UNIXPC 1
++# define ATT 1
++#endif
++
++#if defined(hpux) || defined(_hpux) || defined(__hpux)
++# define HPUX 1
++# define seteuid(e) setresuid(-1,e,-1)
++# define setreuid(r,e)	setresuid(r,e,-1)
++#endif
++
++#if defined(_IBMR2)
++# define AIX 1
++#endif
++
++#if defined(__convex__)
++# define CONVEX 1
++#endif
++
++#if defined(sgi) || defined(_sgi) || defined(__sgi)
++# define IRIX 1
++/* IRIX 4 hdrs are broken: one cannot #include both <stdio.h>
++ * and <stdlib.h> because they disagree on system(), perror().
++ * Therefore we must zap the "const" keyword BEFORE including
++ * either of them.
++ */
++# define const
++#endif
++
++#if defined(_UNICOS)
++# define UNICOS 1
++#endif
++
++#ifndef POSIX
++# if (BSD >= 199103) || defined(__linux) || defined(ultrix) || defined(AIX) ||\
++	defined(HPUX) || defined(CONVEX) || defined(IRIX)
++#  define POSIX
++# endif
++#endif
++
++#ifndef BSD
++# if defined(ultrix)
++#  define BSD 198902
++# endif
++#endif
++
++/*****************************************************************/
++
++#if !defined(BSD) && !defined(HPUX) && !defined(CONVEX) && !defined(__linux)
++# define NEED_VFORK
++#endif
++
++#if (!defined(BSD) || (BSD < 198902)) && !defined(__linux) && \
++	!defined(IRIX) && !defined(NeXT) && !defined(HPUX)
++# define NEED_STRCASECMP
++#endif
++
++#if (!defined(BSD) || (BSD < 198911)) && !defined(__linux) &&\
++	!defined(IRIX) && !defined(UNICOS) && !defined(HPUX)
++# define NEED_STRDUP
++#endif
++
++#if (!defined(BSD) || (BSD < 198911)) && !defined(POSIX) && !defined(NeXT)
++# define NEED_STRERROR
++#endif
++
++#if defined(HPUX) || defined(AIX) || defined(UNIXPC)
++# define NEED_FLOCK
++#endif
++
++#ifndef POSIX
++# define NEED_SETSID
++#endif
++
++#if (defined(POSIX) && !defined(BSD)) && !defined(__linux)
++# define NEED_GETDTABLESIZE
++#endif
++
++#ifdef POSIX
++#include <unistd.h>
++#ifdef _POSIX_SAVED_IDS
++# define HAVE_SAVED_UIDS
++#endif
++#endif
++
++#if !defined(ATT) && !defined(__linux) && !defined(IRIX) && !defined(UNICOS)
++# define USE_SIGCHLD
++#endif
++
++#if !defined(AIX) && !defined(UNICOS)
++# define SYS_TIME_H 1
++#else
++# define SYS_TIME_H 0
++#endif
++
++#if defined(BSD) && !defined(POSIX)
++# define USE_UTIMES
++#endif
++
++#if defined(AIX) || defined(HPUX) || defined(IRIX)
++# define NEED_SETENV
++#endif
++
++#if !defined(UNICOS) && !defined(UNIXPC)
++# define HAS_FCHOWN
++#endif
++
++#if !defined(UNICOS) && !defined(UNIXPC)
++# define HAS_FCHMOD
++#endif
+diff --git a/src/cron/cron/config.h b/src/cron/cron/config.h
+new file mode 100644
+index 00000000..5e740282
+--- /dev/null
++++ b/src/cron/cron/config.h
+@@ -0,0 +1,87 @@
++/* Copyright 1988,1990,1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++/* config.h - configurables for Vixie Cron
++ *
++ * $FreeBSD: src/usr.sbin/cron/cron/config.h,v 1.8 1999/08/28 01:15:49 peter Exp $
++ */
++
++#if !defined(_PATH_SENDMAIL)
++# define _PATH_SENDMAIL "/usr/lib/sendmail"
++#endif /*SENDMAIL*/
++
++/*
++ * these are site-dependent
++ */
++
++#ifndef DEBUGGING
++#define DEBUGGING 1	/* 1 or 0 -- do you want debugging code built in? */
++#endif
++
++			/*
++			 * choose one of these MAILCMD commands.  I use
++			 * /bin/mail for speed; it makes biff bark but doesn't
++			 * do aliasing.  /usr/lib/sendmail does aliasing but is
++			 * a hog for short messages.  aliasing is not needed
++			 * if you make use of the MAILTO= feature in crontabs.
++			 * (hint: MAILTO= was added for this reason).
++			 */
++
++#define MAILCMD _PATH_SENDMAIL					/*-*/
++#define MAILARGS "%s -FCronDaemon -odi -oem -oi -t"             /*-*/
++			/* -Fx	 = set full-name of sender
++			 * -odi	 = Option Deliverymode Interactive
++			 * -oem	 = Option Errors Mailedtosender
++			 * -oi   = Option dot message terminator
++			 * -t    = read recipients from header of message
++			 */
++
++/* #define MAILCMD "/bin/mail" */		/*-*/
++/* #define MAILARGS "%s -d  %s" */		/*-*/
++			/* -d = undocumented but common flag: deliver locally?
++			 */
++
++/* #define MAILCMD "/usr/mmdf/bin/submit" */	/*-*/
++/* #define MAILARGS "%s -mlrxto %s" */		/*-*/
++
++/* #define MAIL_DATE */				/*-*/
++			/* should we include an ersatz Date: header in
++			 * generated mail?  if you are using sendmail
++			 * for MAILCMD, it is better to let sendmail
++			 * generate the Date: header.
++			 */
++
++			/* if ALLOW_FILE and DENY_FILE are not defined or are
++			 * defined but neither exists, should crontab(1) be
++			 * usable only by root?
++			 */
++/* #define ALLOW_ONLY_ROOT */			/*-*/
++
++			/* if you want to use syslog(3) instead of appending
++			 * to CRONDIR/LOG_FILE (/var/cron/log, e.g.), define
++			 * SYSLOG here.  Note that quite a bit of logging
++			 * info is written, and that you probably don't want
++			 * to use this on 4.2bsd since everything goes in
++			 * /usr/spool/mqueue/syslog.  On 4.[34]bsd you can
++			 * tell /etc/syslog.conf to send cron's logging to
++			 * a separate file.
++			 *
++			 * Note that if this and LOG_FILE in "pathnames.h"
++			 * are both defined, then logging will go to both
++			 * places.
++			 */
++#define SYSLOG	 			/*-*/
+diff --git a/src/cron/cron/cron.h b/src/cron/cron/cron.h
+new file mode 100644
+index 00000000..a8b3a0f6
+--- /dev/null
++++ b/src/cron/cron/cron.h
+@@ -0,0 +1,323 @@
++/* Copyright 1988,1990,1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++/* cron.h - header for vixie's cron
++ *
++ * $FreeBSD: src/usr.sbin/cron/cron/cron.h,v 1.16 2005/08/24 17:51:36 pjd Exp $
++ *
++ * vix 14nov88 [rest of log is in RCS]
++ * vix 14jan87 [0 or 7 can be sunday; thanks, mwm@berkeley]
++ * vix 30dec86 [written]
++ */
++
++/* reorder these #include's at your peril */
++
++#include <sys/types.h>
++#include <sys/param.h>
++#include "compat.h"
++
++#include <bitstring.h>
++#include <ctype.h>
++#include <err.h>
++#include <errno.h>
++#include <libutil.h>
++#include <pwd.h>
++#ifdef __APPLE__
++#include <grp.h>
++#include <xpc/xpc.h>
++#endif
++#include <signal.h>
++#include <stdio.h>
++#include <time.h>
++#include <sys/wait.h>
++
++#include "pathnames.h"
++#include "config.h"
++#include "externs.h"
++
++	/* these are really immutable, and are
++	 *   defined for symbolic convenience only
++	 * TRUE, FALSE, and ERR must be distinct
++	 * ERR must be < OK.
++	 */
++#define TRUE		1
++#define FALSE		0
++	/* system calls return this on success */
++#define OK		0
++	/*   or this on error */
++#define ERR		(-1)
++
++	/* turn this on to get '-x' code */
++#ifndef DEBUGGING
++#define DEBUGGING	FALSE
++#endif
++
++#define READ_PIPE	0	/* which end of a pipe pair do you read? */
++#define WRITE_PIPE	1	/*   or write to? */
++#define STDIN		0	/* what is stdin's file descriptor? */
++#define STDOUT		1	/*   stdout's? */
++#define STDERR		2	/*   stderr's? */
++#define ERROR_EXIT	1	/* exit() with this will scare the shell */
++#define	OK_EXIT		0	/* exit() with this is considered 'normal' */
++#define	MAX_FNAME	100	/* max length of internally generated fn */
++#define	MAX_COMMAND	1000	/* max length of internally generated cmd */
++#define	MAX_ENVSTR	1000	/* max length of envvar=value\0 strings */
++#define	MAX_TEMPSTR	100	/* obvious */
++#define	MAX_UNAME	256	/* max length of username, same as _UTX_USERSIZE */
++#define	ROOT_UID	0	/* don't change this, it really must be root */
++#define	ROOT_USER	"root"	/* ditto */
++
++				/* NOTE: these correspond to DebugFlagNames,
++				 *	defined below.
++				 */
++#define	DEXT		0x0001	/* extend flag for other debug masks */
++#define	DSCH		0x0002	/* scheduling debug mask */
++#define	DPROC		0x0004	/* process control debug mask */
++#define	DPARS		0x0008	/* parsing debug mask */
++#define	DLOAD		0x0010	/* database loading debug mask */
++#define	DMISC		0x0020	/* misc debug mask */
++#define	DTEST		0x0040	/* test mode: don't execute any commands */
++#define	DBIT		0x0080	/* bit twiddling shown (long) */
++
++#define	CRON_TAB(u)	"%s/%s", SPOOL_DIR, u
++#define	TMP_CRON_TAB(u)	"%s/%s", TMP_SPOOL_DIR, u
++#define	REG		register
++#define	PPC_NULL	((char **)NULL)
++
++#ifndef MAXHOSTNAMELEN
++#define MAXHOSTNAMELEN 256
++#endif
++
++#define	Skip_Blanks(c, f) \
++			while (c == '\t' || c == ' ') \
++				c = get_char(f);
++
++#define	Skip_Nonblanks(c, f) \
++			while (c!='\t' && c!=' ' && c!='\n' && c != EOF) \
++				c = get_char(f);
++
++#define	Skip_Line(c, f) \
++			do {c = get_char(f);} while (c != '\n' && c != EOF);
++
++#if DEBUGGING
++# define Debug(mask, message) \
++			if ( (DebugFlags & (mask) ) == (mask) ) \
++				printf message;
++#else /* !DEBUGGING */
++# define Debug(mask, message) \
++			;
++#endif /* DEBUGGING */
++
++#define	MkLower(ch)	(isupper(ch) ? tolower(ch) : ch)
++#define	MkUpper(ch)	(islower(ch) ? toupper(ch) : ch)
++#define	Set_LineNum(ln)	{Debug(DPARS|DEXT,("linenum=%d\n",ln)); \
++			 LineNumber = ln; \
++			}
++
++#define	FIRST_MINUTE	0
++#define	LAST_MINUTE	59
++#define	MINUTE_COUNT	(LAST_MINUTE - FIRST_MINUTE + 1)
++
++#define	FIRST_HOUR	0
++#define	LAST_HOUR	23
++#define	HOUR_COUNT	(LAST_HOUR - FIRST_HOUR + 1)
++
++#define	FIRST_DOM	1
++#define	LAST_DOM	31
++#define	DOM_COUNT	(LAST_DOM - FIRST_DOM + 1)
++
++#define	FIRST_MONTH	1
++#define	LAST_MONTH	12
++#define	MONTH_COUNT	(LAST_MONTH - FIRST_MONTH + 1)
++
++/* note on DOW: 0 and 7 are both Sunday, for compatibility reasons. */
++#define	FIRST_DOW	0
++#define	LAST_DOW	7
++#define	DOW_COUNT	(LAST_DOW - FIRST_DOW + 1)
++
++#ifdef LOGIN_CAP
++/* see init.c */
++#define RESOURCE_RC "daemon"
++#endif
++
++			/* each user's crontab will be held as a list of
++			 * the following structure.
++			 *
++			 * These are the cron commands.
++			 */
++
++typedef	struct _entry {
++	struct _entry	*next;
++#ifdef __APPLE__
++	char            uname[MAXLOGNAME];
++	char            gname[MAXLOGNAME]; /* there is no MAXGROUPNAME, but if there were, it'd probably be the same */
++#else
++	uid_t		uid;
++	gid_t		gid;
++#endif
++#ifdef LOGIN_CAP
++	char            *class;
++#endif
++	char		**envp;
++	char		*cmd;
++	bitstr_t	bit_decl(minute, MINUTE_COUNT);
++	bitstr_t	bit_decl(hour,   HOUR_COUNT);
++	bitstr_t	bit_decl(dom,    DOM_COUNT);
++	bitstr_t	bit_decl(month,  MONTH_COUNT);
++	bitstr_t	bit_decl(dow,    DOW_COUNT);
++	int		flags;
++#define	DOM_STAR	0x01
++#define	DOW_STAR	0x02
++#define	WHEN_REBOOT	0x04
++#define	RUN_AT	0x08
++#define	NOT_UNTIL	0x10
++#ifdef __APPLE__
++#define NOT_BATTERY	0x20
++#endif
++	time_t	lastrun;
++} entry;
++
++			/* the crontab database will be a list of the
++			 * following structure, one element per user
++			 * plus one for the system.
++			 *
++			 * These are the crontabs.
++			 */
++
++typedef	struct _user {
++	struct _user	*next, *prev;	/* links */
++	char		*name;
++	time_t		mtime;		/* last modtime of crontab */
++	entry		*crontab;	/* this person's crontab */
++} user;
++
++typedef	struct _cron_db {
++	user		*head, *tail;	/* links */
++	time_t		mtime;		/* last modtime on spooldir */
++} cron_db;
++
++
++void		set_cron_uid __P((void)),
++		set_cron_cwd __P((void)),
++		load_database __P((cron_db *)),
++		open_logfile __P((void)),
++		sigpipe_func __P((void)),
++		job_add __P((entry *, user *)),
++		do_command __P((entry *, user *)),
++		link_user __P((cron_db *, user *)),
++		unlink_user __P((cron_db *, user *)),
++		free_user __P((user *)),
++		env_free __P((char **)),
++		unget_char __P((int, FILE *)),
++		free_entry __P((entry *)),
++		skip_comments __P((FILE *)),
++		log_it __P((char *, int, char *, char *)),
++		log_close __P((void));
++
++#ifdef __APPLE__
++static void report_jobs __P((xpc_object_t));
++static xpc_object_t get_crontab_info __P((cron_db *));
++#endif // __APPLE__
++
++int		job_runqueue __P((void)),
++		set_debug_flags __P((char *)),
++		get_char __P((FILE *)),
++		get_string __P((char *, int, FILE *, char *)),
++		swap_uids __P((void)),
++		load_env __P((char *, FILE *)),
++		cron_pclose __P((FILE *)),
++		strcmp_until __P((char *, char *, int)),
++#ifdef __APPLE__
++		allowed __P((char *, int)),
++#else
++		allowed __P((char *)),
++#endif
++		strdtb __P((char *));
++
++char		*env_get __P((char *, char **)),
++		*arpadate __P((time_t *)),
++		*mkprints __P((unsigned char *, unsigned int)),
++		*first_word __P((char *, char *)),
++		**env_init __P((void)),
++		**env_copy __P((char **)),
++		**env_set __P((char **, char *));
++
++user		*load_user __P((int, struct passwd *, char *)),
++		*find_user __P((cron_db *, char *));
++
++entry		*load_entry __P((FILE *, void (*)(void),
++#ifdef __APPLE__
++				 char *, char **));
++#else
++				 struct passwd *, char **));
++#endif
++
++FILE		*cron_popen __P((char *, char *, entry *));
++
++
++				/* in the C tradition, we only create
++				 * variables for the main program, just
++				 * extern them elsewhere.
++				 */
++
++#ifdef MAIN_PROGRAM
++# if !defined(LINT) && !defined(lint)
++char	*copyright[] = {
++		"@(#) Copyright 1988,1989,1990,1993,1994 by Paul Vixie",
++		"@(#) All rights reserved"
++	};
++# endif
++
++char	*MonthNames[] = {
++		"Jan", "Feb", "Mar", "Apr", "May", "Jun",
++		"Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
++		NULL
++	};
++
++char	*DowNames[] = {
++		"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun",
++		NULL
++	};
++
++char	*ProgramName;
++int	LineNumber;
++unsigned Jitter,
++	RootJitter;
++time_t	TargetTime;
++
++# if DEBUGGING
++int	DebugFlags;
++char	*DebugFlagNames[] = {	/* sync with #defines */
++		"ext", "sch", "proc", "pars", "load", "misc", "test", "bit",
++		NULL		/* NULL must be last element */
++	};
++# endif /* DEBUGGING */
++#else /*MAIN_PROGRAM*/
++extern	char	*copyright[],
++		*MonthNames[],
++		*DowNames[],
++		*ProgramName;
++extern	int	LineNumber;
++extern unsigned	Jitter,
++		RootJitter;
++extern	time_t	TargetTime;
++extern struct pidfh *pfh;
++# if DEBUGGING
++extern	int	DebugFlags;
++extern	char	*DebugFlagNames[];
++# endif /* DEBUGGING */
++#endif /*MAIN_PROGRAM*/
+diff --git a/src/cron/cron/externs.h b/src/cron/cron/externs.h
+new file mode 100644
+index 00000000..3efe6058
+--- /dev/null
++++ b/src/cron/cron/externs.h
+@@ -0,0 +1,145 @@
++/* Copyright 1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++#if defined(POSIX) || defined(ATT)
++# include <stdlib.h>
++# include <unistd.h>
++# include <string.h>
++# include <dirent.h>
++# define DIR_T	struct dirent
++# define WAIT_T	int
++# define WAIT_IS_INT 1
++extern char *tzname[2];
++# define TZONE(tm) tzname[(tm).tm_isdst]
++#endif
++
++#if defined(UNIXPC)
++# undef WAIT_T
++# undef WAIT_IS_INT
++# define WAIT_T	union wait
++#endif
++
++#if defined(POSIX)
++# define SIG_T	sig_t
++# define TIME_T	time_t
++# define PID_T pid_t
++#endif
++
++#if defined(ATT)
++# define SIG_T	void
++# define TIME_T	long
++# define PID_T int
++#endif
++
++#if !defined(POSIX) && !defined(ATT)
++/* classic BSD */
++extern	time_t		time();
++extern	unsigned	sleep();
++extern	struct tm	*localtime();
++extern	struct passwd	*getpwnam();
++extern	int		errno;
++extern	void		perror(), exit(), free();
++extern	char		*getenv(), *strcpy(), *strchr(), *strtok();
++extern	void		*malloc(), *realloc();
++# define SIG_T	void
++# define TIME_T	long
++# define PID_T int
++# define WAIT_T	union wait
++# define DIR_T	struct direct
++# include <sys/dir.h>
++# define TZONE(tm) (tm).tm_zone
++#endif
++
++/* getopt() isn't part of POSIX.  some systems define it in <stdlib.h> anyway.
++ * of those that do, some complain that our definition is different and some
++ * do not.  to add to the misery and confusion, some systems define getopt()
++ * in ways that we cannot predict or comprehend, yet do not define the adjunct
++ * external variables needed for the interface.
++ */
++#if (!defined(BSD) || (BSD < 198911)) && !defined(ATT) && !defined(UNICOS)
++int	getopt __P((int, char * const *, const char *));
++#endif
++
++#if (!defined(BSD) || (BSD < 199103))
++extern	char *optarg;
++extern	int optind, opterr, optopt;
++#endif
++
++#if WAIT_IS_INT
++# ifndef WEXITSTATUS
++#  define WEXITSTATUS(x) (((x) >> 8) & 0xff)
++# endif
++# ifndef WTERMSIG
++#  define WTERMSIG(x)	((x) & 0x7f)
++# endif
++# ifndef WCOREDUMP
++#  define WCOREDUMP(x)	((x) & 0x80)
++# endif
++#else /*WAIT_IS_INT*/
++# ifndef WEXITSTATUS
++#  define WEXITSTATUS(x) ((x).w_retcode)
++# endif
++# ifndef WTERMSIG
++#  define WTERMSIG(x)	((x).w_termsig)
++# endif
++# ifndef WCOREDUMP
++#  define WCOREDUMP(x)	((x).w_coredump)
++# endif
++#endif /*WAIT_IS_INT*/
++
++#ifndef WIFSIGNALED
++#define WIFSIGNALED(x)	(WTERMSIG(x) != 0)
++#endif
++#ifndef WIFEXITED
++#define WIFEXITED(x)	(WTERMSIG(x) == 0)
++#endif
++
++#ifdef NEED_STRCASECMP
++extern	int		strcasecmp __P((char *, char *));
++#endif
++
++#ifdef NEED_STRDUP
++extern	char		*strdup __P((char *));
++#endif
++
++#ifdef NEED_STRERROR
++extern	char		*strerror __P((int));
++#endif
++
++#ifdef NEED_FLOCK
++extern	int		flock __P((int, int));
++# define LOCK_SH 1
++# define LOCK_EX 2
++# define LOCK_NB 4
++# define LOCK_UN 8
++#endif
++
++#ifdef NEED_SETSID
++extern	int		setsid __P((void));
++#endif
++
++#ifdef NEED_GETDTABLESIZE
++extern	int		getdtablesize __P((void));
++#endif
++
++#ifdef NEED_SETENV
++extern	int		setenv __P((char *, char *, int));
++#endif
++
++#ifdef NEED_VFORK
++extern	PID_T		vfork __P((void));
++#endif
+diff --git a/src/cron/cron/pathnames.h b/src/cron/cron/pathnames.h
+new file mode 100644
+index 00000000..ffecffcd
+--- /dev/null
++++ b/src/cron/cron/pathnames.h
+@@ -0,0 +1,91 @@
++/* Copyright 1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++/*
++ * $FreeBSD: src/usr.sbin/cron/cron/pathnames.h,v 1.5 1999/08/28 01:15:50 peter Exp $
++ */
++
++#if (defined(BSD)) && (BSD >= 199103) || defined(__linux) || defined(AIX)
++# include <paths.h>
++#endif /*BSD*/
++
++#ifndef CRONDIR
++			/* CRONDIR is where crond(8) and crontab(1) both chdir
++			 * to; SPOOL_DIR, ALLOW_FILE, DENY_FILE, and LOG_FILE
++			 * are all relative to this directory.
++			 */
++#ifdef __APPLE__
++#define CRONDIR		"/usr/lib/cron"
++#else
++#define CRONDIR		"/var/cron"
++#endif
++#endif
++
++			/* SPOOLDIR is where the crontabs live.
++			 * This directory will have its modtime updated
++			 * whenever crontab(1) changes a crontab; this is
++			 * the signal for crond(8) to look at each individual
++			 * crontab file and reload those whose modtimes are
++			 * newer than they were last time around (or which
++			 * didn't exist last time around...)
++			 */
++#define SPOOL_DIR	"tabs"
++#define TMP_SPOOL_DIR	"tmp"
++
++			/* undefining these turns off their features.  note
++			 * that ALLOW_FILE and DENY_FILE must both be defined
++			 * in order to enable the allow/deny code.  If neither
++			 * LOG_FILE or SYSLOG is defined, we don't log.  If
++			 * both are defined, we log both ways.
++			 */
++#ifdef __APPLE__
++#define	ALLOW_FILE	"cron.allow"		/*-*/
++#define DENY_FILE	"cron.deny"		/*-*/
++#else
++#define	ALLOW_FILE	"allow"		/*-*/
++#define DENY_FILE	"deny"		/*-*/
++#endif
++/*#define LOG_FILE        "log"*/           /*-*/
++
++			/* where should the daemon stick its PID?
++			 */
++#ifdef _PATH_VARRUN
++# define PIDDIR	_PATH_VARRUN
++#else
++# define PIDDIR "/etc/"
++#endif
++#define PIDFILE		"%scron.pid"
++
++			/* 4.3BSD-style crontab */
++#define SYSCRONTAB	"/etc/crontab"
++
++			/* what editor to use if no EDITOR or VISUAL
++			 * environment variable specified.
++			 */
++#if defined(_PATH_VI)
++# define EDITOR _PATH_VI
++#else
++# define EDITOR "/usr/ucb/vi"
++#endif
++
++#ifndef _PATH_BSHELL
++# define _PATH_BSHELL "/bin/sh"
++#endif
++
++#ifndef _PATH_DEFPATH
++# define _PATH_DEFPATH "/usr/bin:/bin"
++#endif
+diff --git a/src/cron/crontab/crontab.1 b/src/cron/crontab/crontab.1
+new file mode 100644
+index 00000000..84f95c09
+--- /dev/null
++++ b/src/cron/crontab/crontab.1
+@@ -0,0 +1,146 @@
++.\"/* Copyright 1988,1990,1993 by Paul Vixie
++.\" * All rights reserved
++.\" *
++.\" * Distribute freely, except: don't remove my name from the source or
++.\" * documentation (don't take credit for my work), mark your changes (don't
++.\" * get me blamed for your possible bugs), don't alter or remove this
++.\" * notice.  May be sold if buildable source is provided to buyer.  No
++.\" * warrantee of any kind, express or implied, is included with this
++.\" * software; use at your own risk, responsibility for damages (if any) to
++.\" * anyone resulting from the use of this software rests entirely with the
++.\" * user.
++.\" *
++.\" * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++.\" * I'll try to keep a version up to date.  I can be reached as follows:
++.\" * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++.\" */
++.\"
++.\" $FreeBSD: src/usr.sbin/cron/crontab/crontab.1,v 1.15 2005/01/18 20:02:33 ru Exp $
++.\"
++.Dd December 29, 1993
++.Dt CRONTAB 1
++.Os
++.Sh NAME
++.Nm crontab
++.Nd maintain crontab files for individual users (V3)
++.Sh SYNOPSIS
++.Nm
++.Op Fl u Ar user
++.Ar file
++.Nm
++.Op Fl u Ar user
++{
++.Fl l |
++.Fl r |
++.Fl e
++}
++.Sh DESCRIPTION
++The
++.Nm
++utility is the program used to install, deinstall or list the tables
++used to drive the
++.Xr cron 8
++daemon in Vixie Cron.
++Each user can have their own crontab, and
++they are not intended to be edited directly.
++.Pp
++(Darwin note: Although
++.Xr cron 8
++and
++.Xr crontab 5
++are officially supported under Darwin, their functionality has been
++absorbed into
++.Xr launchd 8 ,
++which provides a more flexible way of automatically executing commands.
++See
++.Xr launchctl 1
++for more information.)
++.Pp
++If the
++.Pa /usr/lib/cron/cron.allow
++file exists, then you must be listed therein in order to be allowed to use
++this command.
++If the
++.Pa /usr/lib/cron/cron.allow
++file does not exist but the
++.Pa /usr/lib/cron/cron.deny
++file does exist, then you must
++.Em not
++be listed in the
++.Pa /usr/lib/cron/cron.deny
++file in order to use this command.
++If neither of these files exists, then
++depending on site-dependent configuration parameters, only the super user
++will be allowed to use this command, or all users will be able to use this
++command.
++The format of these files is one username per line,
++with no leading or trailing whitespace.
++Lines of other formats will be ignored,
++and so can be used for comments.
++.Pp
++The first form of this command is used to install a new crontab from some
++named file or standard input if the pseudo-filename
++.Sq Fl
++is given.
++.Pp
++The following options are available:
++.Bl -tag -width indent
++.It Fl u
++Specify the name of the user whose crontab is to be
++tweaked.
++If this option is not given,
++.Nm
++examines
++.Dq your
++crontab, i.e., the crontab of the person executing the
++command.
++Note that
++.Xr su 1
++can confuse
++.Nm
++and that if you are running inside of
++.Xr su 1
++you should always use the
++.Fl u
++option for safety's sake.
++.It Fl l
++Display the current crontab on standard output.
++.It Fl r
++Remove the current crontab.
++.It Fl e
++Edit the current crontab using the editor specified by
++the
++.Ev VISUAL
++or
++.Ev EDITOR
++environment variables.
++The specified editor
++.Em must
++edit the file in place;
++any editor that unlinks the file and recreates it cannot be used.
++After you exit
++from the editor, the modified crontab will be installed automatically.
++.El
++.Sh FILES
++.Bl -tag -width /usr/lib/cron/cron.allow -compact
++.It Pa /usr/lib/cron/cron.allow
++.It Pa /usr/lib/cron/cron.deny
++.El
++.Sh DIAGNOSTICS
++A fairly informative usage message appears if you run it with a bad command
++line.
++.Sh SEE ALSO
++.Xr crontab 5 ,
++.Xr compat 5 ,
++.Xr cron 8 ,
++.Xr launchctl 1
++.Sh STANDARDS
++The
++.Nm
++command conforms to
++.St -p1003.2 .
++The new command syntax
++differs from previous versions of Vixie Cron, as well as from the classic
++SVR3 syntax.
++.Sh AUTHORS
++.An Paul Vixie Aq paul@vix.com
+diff --git a/src/cron/crontab/crontab.5 b/src/cron/crontab/crontab.5
+new file mode 100644
+index 00000000..35fdcfa4
+--- /dev/null
++++ b/src/cron/crontab/crontab.5
+@@ -0,0 +1,321 @@
++.\"/* Copyright 1988,1990,1993,1994 by Paul Vixie
++.\" * All rights reserved
++.\" *
++.\" * Distribute freely, except: don't remove my name from the source or
++.\" * documentation (don't take credit for my work), mark your changes (don't
++.\" * get me blamed for your possible bugs), don't alter or remove this
++.\" * notice.  May be sold if buildable source is provided to buyer.  No
++.\" * warrantee of any kind, express or implied, is included with this
++.\" * software; use at your own risk, responsibility for damages (if any) to
++.\" * anyone resulting from the use of this software rests entirely with the
++.\" * user.
++.\" *
++.\" * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++.\" * I'll try to keep a version up to date.  I can be reached as follows:
++.\" * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++.\" */
++.\"
++.\" $FreeBSD: src/usr.sbin/cron/crontab/crontab.5,v 1.28 2005/07/31 13:41:23 brueffer Exp $
++.\"
++.Dd July 31, 2005
++.Dt CRONTAB 5
++.Os
++.Sh NAME
++.Nm crontab
++.Nd tables for driving cron
++.Sh DESCRIPTION
++A
++.Nm
++file contains instructions to the
++.Xr cron 8
++daemon of the general form: ``run this command at this time on this date''.
++Each user has their own crontab, and commands in any given crontab will be
++executed as the user who owns the crontab.
++Uucp and News will usually have
++their own crontabs, eliminating the need for explicitly running
++.Xr su 1
++as part of a cron command.
++.Pp
++(Darwin note: Although
++.Xr cron 8
++and
++.Xr crontab 5
++are officially supported under Darwin, their functionality has been
++absorbed into
++.Xr launchd 8 ,
++which provides a more flexible way of automatically executing commands.
++See
++.Xr launchd.plist 5
++for more information.)
++.Pp
++Blank lines and leading spaces and tabs are ignored.
++Lines whose first
++non-space character is a pound-sign (#) are comments, and are ignored.
++Note that comments are not allowed on the same line as cron commands, since
++they will be taken to be part of the command.
++Similarly, comments are not
++allowed on the same line as environment variable settings.
++.Pp
++An active line in a crontab will be either an environment setting or a cron
++command.
++An environment setting is of the form,
++.Bd -literal
++    name = value
++.Ed
++.Pp
++where the spaces around the equal-sign (=) are optional, and any subsequent
++non-leading spaces in
++.Em value
++will be part of the value assigned to
++.Em name .
++The
++.Em value
++string may be placed in quotes (single or double, but matching) to preserve
++leading or trailing blanks.
++The
++.Em name
++string may also be placed in quote (single or double, but matching)
++to preserve leading, trailing or inner blanks.
++.Pp
++Several environment variables are set up
++automatically by the
++.Xr cron 8
++daemon.
++.Ev SHELL
++is set to
++.Pa /bin/sh ,
++and
++.Ev LOGNAME
++and
++.Ev HOME
++are set from the
++.Pa /etc/passwd
++line of the crontab's owner.
++.Ev HOME
++and
++.Ev SHELL
++may be overridden by settings in the crontab;
++.Ev LOGNAME
++may not.
++.Pp
++(Another note: the
++.Ev LOGNAME
++variable is sometimes called
++.Ev USER
++on
++.Bx
++systems...
++On these systems,
++.Ev USER
++will be set also).
++.Pp
++In addition to
++.Ev LOGNAME ,
++.Ev HOME ,
++and
++.Ev SHELL ,
++.Xr cron 8
++will look at
++.Ev MAILTO
++if it has any reason to send mail as a result of running
++commands in ``this'' crontab.
++If
++.Ev MAILTO
++is defined (and non-empty), mail is
++sent to the user so named.
++If
++.Ev MAILTO
++is defined but empty (MAILTO=""), no
++mail will be sent.
++Otherwise mail is sent to the owner of the crontab.
++This
++option is useful if you decide on
++.Pa /bin/mail
++instead of
++.Pa /usr/lib/sendmail
++as
++your mailer when you install cron --
++.Pa /bin/mail
++does not do aliasing, and UUCP
++usually does not read its mail.
++.Pp
++The format of a cron command is very much the V7 standard, with a number of
++upward-compatible extensions.
++Each line has five time and date fields,
++followed by a user name
++(with optional ``:<group>'' and ``/<login-class>'' suffixes)
++if this is the system crontab file,
++followed by a command.
++Commands are executed by
++.Xr cron 8
++when the minute, hour, and month of year fields match the current time,
++.Em and
++when at least one of the two day fields (day of month, or day of week)
++matches the current time (see ``Note'' below).
++.Xr cron 8
++examines cron entries once every minute.
++The time and date fields are:
++.Bd -literal -offset indent
++field         allowed values
++-----         --------------
++minute        0-59
++hour          0-23
++day of month  1-31
++month         1-12 (or names, see below)
++day of week   0-7 (0 or 7 is Sun, or use names)
++.Ed
++.Pp
++A field may be an asterisk (*), which always stands for ``first\-last''.
++.Pp
++Ranges of numbers are allowed.
++Ranges are two numbers separated
++with a hyphen.
++The specified range is inclusive.
++For example,
++8-11 for an ``hours'' entry specifies execution at hours 8, 9, 10
++and 11.
++.Pp
++Lists are allowed.
++A list is a set of numbers (or ranges)
++separated by commas.
++Examples: ``1,2,5,9'', ``0-4,8-12''.
++.Pp
++Step values can be used in conjunction with ranges.
++Following
++a range with ``/<number>'' specifies skips of the number's value
++through the range.
++For example, ``0-23/2'' can be used in the hours
++field to specify command execution every other hour (the alternative
++in the V7 standard is ``0,2,4,6,8,10,12,14,16,18,20,22'').
++Steps are
++also permitted after an asterisk, so if you want to say ``every two
++hours'', just use ``*/2''.
++.Pp
++Names can also be used for the ``month'' and ``day of week''
++fields.
++Use the first three letters of the particular
++day or month (case does not matter).
++Ranges or
++lists of names are not allowed.
++.Pp
++The ``sixth'' field (the rest of the line) specifies the command to be
++run.
++The entire command portion of the line, up to a newline or %
++character, will be executed by
++.Pa /bin/sh
++or by the shell
++specified in the
++.Ev SHELL
++variable of the cronfile.
++Percent-signs (%) in the command, unless escaped with backslash
++(\\), will be changed into newline characters, and all data
++after the first % will be sent to the command as standard
++input.
++The command can optionally be prefixed by ``@AppleNotOnBattery '' to
++tell cron not to run the command when functioning on battery power. 
++For example, the ``sixth'' field when using this option would appear
++something like ``@AppleNotOnBattery /usr/bin/touch /tmp/foo''
++.Pp
++Note: The day of a command's execution can be specified by two
++fields \(em day of month, and day of week.
++If both fields are
++restricted (ie, are not *), the command will be run when
++.Em either
++field matches the current time.
++For example,
++``30 4 1,15 * 5''
++would cause a command to be run at 4:30 am on the 1st and 15th of each
++month, plus every Friday.
++.Pp
++Instead of the first five fields,
++one of eight special strings may appear:
++.Bd -literal -offset indent
++string		meaning
++------		-------
++@reboot		Run once, at startup.
++@yearly		Run once a year, "0 0 1 1 *".
++@annually	(same as @yearly)
++@monthly	Run once a month, "0 0 1 * *".
++@weekly		Run once a week, "0 0 * * 0".
++@daily		Run once a day, "0 0 * * *".
++@midnight	(same as @daily)
++@hourly		Run once an hour, "0 * * * *".
++.Ed
++.Sh EXAMPLE CRON FILE
++.Bd -literal
++
++# use /bin/sh to run commands, overriding the default set by cron
++SHELL=/bin/sh
++# mail any output to `paul', no matter whose crontab this is
++MAILTO=paul
++#
++# run five minutes after midnight, every day
++5 0 * * *       $HOME/bin/daily.job >> $HOME/tmp/out 2>&1
++# run at 2:15pm on the first of every month -- output mailed to paul
++15 14 1 * *     $HOME/bin/monthly
++# run at 10 pm on weekdays, annoy Joe
++0 22 * * 1-5	mail -s "It's 10pm" joe%Joe,%%Where are your kids?%
++23 0-23/2 * * * echo "run 23 minutes after midn, 2am, 4am ..., everyday"
++5 4 * * sun     echo "run at 5 after 4 every sunday"
++.Ed
++.Sh SEE ALSO
++.Xr crontab 1 ,
++.Xr cron 8 ,
++.Xr launchd.plist 5 ,
++.Xr launchctl 1 ,
++.Xr launchd 8
++.Sh EXTENSIONS
++When specifying day of week, both day 0 and day 7 will be considered Sunday.
++.Bx
++and
++.Tn ATT
++seem to disagree about this.
++.Pp
++Lists and ranges are allowed to co-exist in the same field.
++"1-3,7-9" would
++be rejected by
++.Tn ATT
++or
++.Bx
++cron -- they want to see "1-3" or "7,8,9" ONLY.
++.Pp
++Ranges can include "steps", so "1-9/2" is the same as "1,3,5,7,9".
++.Pp
++Names of months or days of the week can be specified by name.
++.Pp
++Environment variables can be set in the crontab.
++In
++.Bx
++or
++.Tn ATT ,
++the
++environment handed to child processes is basically the one from
++.Pa /etc/rc .
++.Pp
++Command output is mailed to the crontab owner
++.No ( Bx
++cannot do this), can be
++mailed to a person other than the crontab owner (SysV cannot do this), or the
++feature can be turned off and no mail will be sent at all (SysV cannot do this
++either).
++.Pp
++All of the
++.Sq @
++commands that can appear in place of the first five fields
++are extensions.
++.Sh AUTHORS
++.An Paul Vixie Aq paul@vix.com
++.Sh BUGS
++If you are in one of the 70-odd countries that observe Daylight
++Savings Time, jobs scheduled during the rollback or advance will be
++affected.
++In general, it is not a good idea to schedule jobs during
++this period.
++.Pp
++For US timezones (except parts of IN, AZ, and HI) the time shift occurs at
++2AM local time.
++For others, the output of the
++.Xr zdump 8
++program's verbose
++.Fl ( v )
++option can be used to determine the moment of time shift.
+diff --git a/src/cron/crontab/crontab.c b/src/cron/crontab/crontab.c
+new file mode 100644
+index 00000000..8896489e
+--- /dev/null
++++ b/src/cron/crontab/crontab.c
+@@ -0,0 +1,719 @@
++/* Copyright 1988,1990,1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ * From Id: crontab.c,v 2.13 1994/01/17 03:20:37 vixie Exp
++ */
++
++#if !defined(lint) && !defined(LINT)
++static const char rcsid[] =
++  "$FreeBSD: src/usr.sbin/cron/crontab/crontab.c,v 1.24 2006/09/03 17:52:19 ru Exp $";
++#endif
++
++/* crontab - install and manage per-user crontab files
++ * vix 02may87 [RCS has the rest of the log]
++ * vix 26jan87 [original]
++ */
++
++#ifdef __APPLE__
++#include <get_compat.h>
++#else  /* !__APPLE__ */
++#define COMPAT_MODE(a,b) (1)
++#endif /* __APPLE__ */
++#define	MAIN_PROGRAM
++
++#include "cron.h"
++#include <errno.h>
++#include <fcntl.h>
++#ifdef __APPLE__
++#include <CommonCrypto/CommonDigest.h>
++#include <sys/mman.h>
++#else
++#include <md5.h>
++#endif
++#include <paths.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++#ifdef USE_UTIMES
++# include <sys/time.h>
++#else
++# include <time.h>
++# include <utime.h>
++#endif
++#if defined(POSIX)
++# include <locale.h>
++#endif
++
++#ifndef __APPLE__
++#define MD5_SIZE 33
++#endif
++#define NHEADER_LINES 3
++
++
++enum opt_t	{ opt_unknown, opt_list, opt_delete, opt_edit, opt_replace };
++
++#if DEBUGGING
++static char	*Options[] = { "???", "list", "delete", "edit", "replace" };
++#endif
++
++
++static	PID_T		Pid;
++static	char		User[MAX_UNAME], RealUser[MAX_UNAME];
++static	char		Filename[MAX_FNAME];
++static	FILE		*NewCrontab;
++static	int		CheckErrorCount;
++static	enum opt_t	Option;
++static	struct passwd	*pw;
++#ifdef __APPLE__
++static  int             posixly_correct;
++#endif
++static	void		list_cmd __P((void)),
++			delete_cmd __P((void)),
++			edit_cmd __P((void)),
++			poke_daemon __P((void)),
++			check_error __P((char *)),
++			parse_args __P((int c, char *v[]));
++static	int		replace_cmd __P((void));
++
++
++static void
++usage(msg)
++	char *msg;
++{
++	fprintf(stderr, "crontab: usage error: %s\n", msg);
++	fprintf(stderr, "%s\n%s\n",
++		"usage: crontab [-u user] file",
++		"       crontab [-u user] { -e | -l | -r }");
++	exit(ERROR_EXIT);
++}
++
++
++int
++main(argc, argv)
++	int	argc;
++	char	*argv[];
++{
++	int	exitstatus;
++#ifdef __APPLE__
++	posixly_correct = COMPAT_MODE("bin/crontab", "Unix2003");
++#endif /* __APPLE__ */
++	Pid = getpid();
++	ProgramName = argv[0];
++
++#if defined(POSIX)
++	setlocale(LC_ALL, "");
++#endif
++
++#if defined(BSD)
++	setlinebuf(stderr);
++#endif
++	parse_args(argc, argv);		/* sets many globals, opens a file */
++	set_cron_uid();
++	set_cron_cwd();
++#ifdef __APPLE__
++	// ALLOW_ONLY_ROOT should be defined for any option other than
++	// list when posixly_correct.
++	if (!allowed(User, (posixly_correct && Option != opt_list))) {
++#else /* __APPLE__ */
++	if (!allowed(User)) {
++#endif /* __APPLE__ */
++		warnx("you (%s) are not allowed to use this program", User);
++		log_it(RealUser, Pid, "AUTH", "crontab command not allowed");
++		exit(ERROR_EXIT);
++	}
++	exitstatus = OK_EXIT;
++	switch (Option) {
++	case opt_list:		list_cmd();
++				break;
++	case opt_delete:	delete_cmd();
++				break;
++	case opt_edit:		edit_cmd();
++				break;
++	case opt_replace:	if (replace_cmd() < 0)
++					exitstatus = ERROR_EXIT;
++				break;
++	case opt_unknown:
++				break;
++	}
++#ifdef __APPLE__
++	/*
++	 * rdar://problem/87481026 - don't ignore errors when flushing stdout.
++	 */
++	if (fflush(stdout) != 0)
++		err(1, "stdout");
++#endif
++	exit(exitstatus);
++	/*NOTREACHED*/
++}
++
++
++static void
++parse_args(argc, argv)
++	int	argc;
++	char	*argv[];
++{
++	int		argch;
++#ifndef __APPLE__
++	char		resolved_path[PATH_MAX];
++#endif
++
++	if (!(pw = getpwuid(getuid())))
++		errx(ERROR_EXIT, "your UID isn't in the passwd file, bailing out");
++	(void) strncpy(User, pw->pw_name, (sizeof User)-1);
++	User[(sizeof User)-1] = '\0';
++	strcpy(RealUser, User);
++	Filename[0] = '\0';
++	Option = opt_unknown;
++	while ((argch = getopt(argc, argv, "u:lerx:")) != -1) {
++		switch (argch) {
++		case 'x':
++			if (!set_debug_flags(optarg))
++				usage("bad debug option");
++			break;
++		case 'u':
++			if (getuid() != ROOT_UID)
++				errx(ERROR_EXIT, "must be privileged to use -u");
++			if (!(pw = getpwnam(optarg)))
++				errx(ERROR_EXIT, "user `%s' unknown", optarg);
++			(void) strncpy(User, pw->pw_name, (sizeof User)-1);
++			User[(sizeof User)-1] = '\0';
++			break;
++		case 'l':
++			if (Option != opt_unknown)
++				usage("only one operation permitted");
++			Option = opt_list;
++			break;
++		case 'r':
++			if (Option != opt_unknown)
++				usage("only one operation permitted");
++			Option = opt_delete;
++			break;
++		case 'e':
++			if (Option != opt_unknown)
++				usage("only one operation permitted");
++			Option = opt_edit;
++			break;
++		default:
++			usage("unrecognized option");
++		}
++	}
++
++	endpwent();
++
++	if (Option != opt_unknown) {
++		if (argv[optind] != NULL) {
++			usage("no arguments permitted after this option");
++		}
++	} else {
++		if (argv[optind] != NULL) {
++			Option = opt_replace;
++			(void) strncpy (Filename, argv[optind], (sizeof Filename)-1);
++			Filename[(sizeof Filename)-1] = '\0';
++
++		} else {
++#ifdef __APPLE__
++			if (posixly_correct) {
++				Option = opt_replace;
++				strcpy(Filename, "-");
++			} else
++#endif /* __APPLE__ */
++			usage("file name must be specified for replace");
++		}
++	}
++
++	if (Option == opt_replace) {
++		/* we have to open the file here because we're going to
++		 * chdir(2) into /var/cron before we get around to
++		 * reading the file.
++		 */
++		if (!strcmp(Filename, "-")) {
++			NewCrontab = stdin;
++#ifndef __APPLE__
++		} else if (realpath(Filename, resolved_path) != NULL &&
++		    !strcmp(resolved_path, SYSCRONTAB)) {
++			err(ERROR_EXIT, SYSCRONTAB " must be edited manually");
++#endif
++		} else {
++			/* relinquish the setuid status of the binary during
++			 * the open, lest nonroot users read files they should
++			 * not be able to read.  we can't use access() here
++			 * since there's a race condition.  thanks go out to
++			 * Arnt Gulbrandsen <agulbra@pvv.unit.no> for spotting
++			 * the race.
++			 */
++
++			if (swap_uids() < OK)
++				err(ERROR_EXIT, "swapping uids");
++			if (!(NewCrontab = fopen(Filename, "r")))
++				err(ERROR_EXIT, "%s", Filename);
++			if (swap_uids() < OK)
++				err(ERROR_EXIT, "swapping uids back");
++		}
++	}
++
++	Debug(DMISC, ("user=%s, file=%s, option=%s\n",
++		      User, Filename, Options[(int)Option]))
++}
++
++static void
++copy_file(FILE *in, FILE *out) {
++	int	x, ch;
++
++	Set_LineNum(1)
++	/* ignore the top few comments since we probably put them there.
++	 */
++	for (x = 0;  x < NHEADER_LINES;  x++) {
++		ch = get_char(in);
++		if (EOF == ch)
++			break;
++		if ('#' != ch) {
++			putc(ch, out);
++			break;
++		}
++		while (EOF != (ch = get_char(in)))
++			if (ch == '\n')
++				break;
++		if (EOF == ch)
++			break;
++	}
++
++	/* copy the rest of the crontab (if any) to the output file.
++	 */
++	if (EOF != ch)
++		while (EOF != (ch = get_char(in)))
++			putc(ch, out);
++}
++
++static void
++list_cmd() {
++	char	n[MAX_FNAME];
++	FILE	*f;
++
++	log_it(RealUser, Pid, "LIST", User);
++	(void) sprintf(n, CRON_TAB(User));
++	if (!(f = fopen(n, "r"))) {
++		if (errno == ENOENT)
++			errx(ERROR_EXIT, "no crontab for %s", User);
++		else
++			err(ERROR_EXIT, "%s", n);
++	}
++
++	/* file is open. copy to stdout, close.
++	 */
++	copy_file(f, stdout);
++	fclose(f);
++}
++
++
++static void
++delete_cmd() {
++	char	n[MAX_FNAME];
++	int ch, first;
++
++#ifdef __APPLE__
++	if (!posixly_correct && isatty(STDIN_FILENO)) {
++#else
++	if (isatty(STDIN_FILENO)) {
++#endif
++		(void)fprintf(stderr, "remove crontab for %s? ", User);
++		first = ch = getchar();
++		while (ch != '\n' && ch != EOF)
++			ch = getchar();
++		if (first != 'y' && first != 'Y')
++			return;
++	}
++
++	log_it(RealUser, Pid, "DELETE", User);
++	(void) sprintf(n, CRON_TAB(User));
++	if (unlink(n)) {
++		if (errno == ENOENT)
++			errx(ERROR_EXIT, "no crontab for %s", User);
++		else
++			err(ERROR_EXIT, "%s", n);
++	}
++	poke_daemon();
++}
++
++
++static void
++check_error(msg)
++	char	*msg;
++{
++	CheckErrorCount++;
++	fprintf(stderr, "\"%s\":%d: %s\n", Filename, LineNumber-1, msg);
++}
++
++
++#ifdef __APPLE__
++
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++
++/* Different semantics from libmd's MD5File: does not convert output to hex. */
++static unsigned char *
++MD5File(const char *filename, unsigned char *output)
++{
++	int fd;
++	struct stat sb;
++	void *ptr;
++	unsigned char *result =  NULL;
++
++	fd = open(filename, O_RDONLY);
++	if (fd >= 0) {
++		if (fstat(fd, &sb) == 0) {
++			if (sb.st_size == 0) {
++				result = CC_MD5(NULL, 0, output);
++			} else {
++				ptr = mmap(NULL, sb.st_size, PROT_READ, MAP_FILE | MAP_PRIVATE, fd, 0);
++				if (ptr != MAP_FAILED) {
++					result = CC_MD5(ptr, (uint32_t)sb.st_size, output);
++					(void)munmap(ptr, sb.st_size);
++				}
++			}
++		}
++		(void)close(fd);
++	}
++
++	return result;
++}
++
++#pragma clang pop
++
++#endif /* __APPLE__ */
++
++static void
++edit_cmd() {
++	char		n[MAX_FNAME], q[MAX_TEMPSTR], *editor;
++	FILE		*f;
++	int		t;
++	struct stat	statbuf, fsbuf;
++	WAIT_T		waiter;
++	PID_T		pid, xpid;
++	mode_t		um;
++	int		syntax_error = 0;
++#ifdef __APPLE__
++	unsigned char	orig_md5[CC_MD5_DIGEST_LENGTH];
++	unsigned char	new_md5[CC_MD5_DIGEST_LENGTH];
++#else
++	char		orig_md5[MD5_SIZE];
++	char		new_md5[MD5_SIZE];
++#endif
++
++	log_it(RealUser, Pid, "BEGIN EDIT", User);
++	(void) sprintf(n, CRON_TAB(User));
++	if (!(f = fopen(n, "r"))) {
++		if (errno != ENOENT)
++			err(ERROR_EXIT, "%s", n);
++		warnx("no crontab for %s - using an empty one", User);
++		if (!(f = fopen(_PATH_DEVNULL, "r")))
++			err(ERROR_EXIT, _PATH_DEVNULL);
++	}
++
++	um = umask(077);
++	(void) sprintf(Filename, "/tmp/crontab.XXXXXXXXXX");
++	if ((t = mkstemp(Filename)) == -1) {
++		warn("%s", Filename);
++		(void) umask(um);
++		goto fatal;
++	}
++	(void) umask(um);
++#ifdef HAS_FCHOWN
++	if (fchown(t, getuid(), getgid()) < 0) {
++#else
++	if (chown(Filename, getuid(), getgid()) < 0) {
++#endif
++		warn("fchown");
++		goto fatal;
++	}
++	if (!(NewCrontab = fdopen(t, "r+"))) {
++		warn("fdopen");
++		goto fatal;
++	}
++
++	copy_file(f, NewCrontab);
++	fclose(f);
++	if (fflush(NewCrontab))
++		err(ERROR_EXIT, "%s", Filename);
++	if (fstat(t, &fsbuf) < 0) {
++		warn("unable to fstat temp file");
++		goto fatal;
++	}
++ again:
++	if (stat(Filename, &statbuf) < 0) {
++		warn("stat");
++ fatal:		unlink(Filename);
++		exit(ERROR_EXIT);
++	}
++	if (statbuf.st_dev != fsbuf.st_dev || statbuf.st_ino != fsbuf.st_ino)
++		errx(ERROR_EXIT, "temp file must be edited in place");
++	if (MD5File(Filename, orig_md5) == NULL) {
++		warn("MD5");
++		goto fatal;
++	}
++
++	if ((!(editor = getenv("VISUAL")))
++	 && (!(editor = getenv("EDITOR")))
++	    ) {
++		editor = EDITOR;
++	}
++
++	/* we still have the file open.  editors will generally rewrite the
++	 * original file rather than renaming/unlinking it and starting a
++	 * new one; even backup files are supposed to be made by copying
++	 * rather than by renaming.  if some editor does not support this,
++	 * then don't use it.  the security problems are more severe if we
++	 * close and reopen the file around the edit.
++	 */
++
++	switch (pid = fork()) {
++	case -1:
++		warn("fork");
++		goto fatal;
++	case 0:
++		/* child */
++		if (setuid(getuid()) < 0)
++			err(ERROR_EXIT, "setuid(getuid())");
++		if (chdir("/tmp") < 0)
++			err(ERROR_EXIT, "chdir(/tmp)");
++		if (strlen(editor) + strlen(Filename) + 2 >= MAX_TEMPSTR)
++			errx(ERROR_EXIT, "editor or filename too long");
++		execlp(editor, editor, Filename, (char *)NULL);
++		err(ERROR_EXIT, "%s", editor);
++		/*NOTREACHED*/
++	default:
++		/* parent */
++		break;
++	}
++
++	/* parent */
++	{
++	void (*f[4])();
++	f[0] = signal(SIGHUP, SIG_IGN);
++	f[1] = signal(SIGINT, SIG_IGN);
++	f[2] = signal(SIGTERM, SIG_IGN);
++	xpid = wait(&waiter);
++	signal(SIGHUP, f[0]);
++	signal(SIGINT, f[1]);
++	signal(SIGTERM, f[2]);
++	}
++	if (xpid != pid) {
++		warnx("wrong PID (%d != %d) from \"%s\"", xpid, pid, editor);
++		goto fatal;
++	}
++	if (WIFEXITED(waiter) && WEXITSTATUS(waiter)) {
++		warnx("\"%s\" exited with status %d", editor, WEXITSTATUS(waiter));
++		goto fatal;
++	}
++	if (WIFSIGNALED(waiter)) {
++		warnx("\"%s\" killed; signal %d (%score dumped)",
++			editor, WTERMSIG(waiter), WCOREDUMP(waiter) ?"" :"no ");
++		goto fatal;
++	}
++	if (stat(Filename, &statbuf) < 0) {
++		warn("stat");
++		goto fatal;
++	}
++	if (statbuf.st_dev != fsbuf.st_dev || statbuf.st_ino != fsbuf.st_ino)
++		errx(ERROR_EXIT, "temp file must be edited in place");
++	if (MD5File(Filename, new_md5) == NULL) {
++		warn("MD5");
++		goto fatal;
++	}
++#ifdef __APPLE__
++	if (memcmp(orig_md5, new_md5, CC_MD5_DIGEST_LENGTH) == 0 && !syntax_error) {
++#else
++	if (strcmp(orig_md5, new_md5) == 0 && !syntax_error) {
++#endif
++		warnx("no changes made to crontab");
++		goto remove;
++	}
++	warnx("installing new crontab");
++	switch (replace_cmd()) {
++	case 0:			/* Success */
++		break;
++	case -1:		/* Syntax error */
++		for (;;) {
++			printf("Do you want to retry the same edit? ");
++			fflush(stdout);
++			q[0] = '\0';
++			(void) fgets(q, sizeof q, stdin);
++			switch (islower(q[0]) ? q[0] : tolower(q[0])) {
++			case 'y':
++				syntax_error = 1;
++				goto again;
++			case 'n':
++				goto abandon;
++			default:
++				fprintf(stderr, "Enter Y or N\n");
++			}
++		}
++		/*NOTREACHED*/
++	case -2:		/* Install error */
++	abandon:
++		warnx("edits left in %s", Filename);
++		goto done;
++	default:
++		warnx("panic: bad switch() in replace_cmd()");
++		goto fatal;
++	}
++ remove:
++	unlink(Filename);
++ done:
++	log_it(RealUser, Pid, "END EDIT", User);
++}
++
++
++/* returns	0	on success
++ *		-1	on syntax error
++ *		-2	on install error
++ */
++static int
++replace_cmd() {
++	char	n[MAX_FNAME], envstr[MAX_ENVSTR], tn[MAX_FNAME];
++	FILE	*tmp;
++	int	ch, eof;
++	entry	*e;
++	time_t	now = time(NULL);
++	char	**envp = env_init();
++
++	if (envp == NULL) {
++		warnx("cannot allocate memory");
++		return (-2);
++	}
++
++	(void) sprintf(n, "tmp.%d", Pid);
++	(void) sprintf(tn, TMP_CRON_TAB(n));
++	if (!(tmp = fopen(tn, "w+"))) {
++		warn("%s", tn);
++		return (-2);
++	}
++
++	/* write a signature at the top of the file.
++	 *
++	 * VERY IMPORTANT: make sure NHEADER_LINES agrees with this code.
++	 */
++	fprintf(tmp, "# DO NOT EDIT THIS FILE - edit the master and reinstall.\n");
++	fprintf(tmp, "# (%s installed on %-24.24s)\n", Filename, ctime(&now));
++	fprintf(tmp, "# (Cron version -- %s)\n", rcsid);
++
++	/* copy the crontab to the tmp
++	 */
++	rewind(NewCrontab);
++	Set_LineNum(1)
++	while (EOF != (ch = get_char(NewCrontab)))
++		putc(ch, tmp);
++	ftruncate(fileno(tmp), ftell(tmp));
++	fflush(tmp);  rewind(tmp);
++
++	if (ferror(tmp)) {
++		warnx("error while writing new crontab to %s", tn);
++		fclose(tmp);  unlink(tn);
++		return (-2);
++	}
++
++	/* check the syntax of the file being installed.
++	 */
++
++	/* BUG: was reporting errors after the EOF if there were any errors
++	 * in the file proper -- kludged it by stopping after first error.
++	 *		vix 31mar87
++	 */
++	Set_LineNum(1 - NHEADER_LINES)
++	CheckErrorCount = 0;  eof = FALSE;
++	while (!CheckErrorCount && !eof) {
++		switch (load_env(envstr, tmp)) {
++		case ERR:
++			eof = TRUE;
++			break;
++		case FALSE:
++#ifdef __APPLE__
++			e = load_entry(tmp, check_error, pw->pw_name, envp);
++#else
++			e = load_entry(tmp, check_error, pw, envp);
++#endif
++			if (e)
++				free(e);
++			break;
++		case TRUE:
++			break;
++		}
++	}
++
++	if (CheckErrorCount != 0) {
++		warnx("errors in crontab file, can't install");
++		fclose(tmp);  unlink(tn);
++		return (-1);
++	}
++
++#ifdef HAS_FCHOWN
++	if (fchown(fileno(tmp), ROOT_UID, -1) < OK)
++#else
++	if (chown(tn, ROOT_UID, -1) < OK)
++#endif
++	{
++		warn("chown");
++		fclose(tmp);  unlink(tn);
++		return (-2);
++	}
++
++#ifdef HAS_FCHMOD
++	if (fchmod(fileno(tmp), 0600) < OK)
++#else
++	if (chmod(tn, 0600) < OK)
++#endif
++	{
++		warn("chown");
++		fclose(tmp);  unlink(tn);
++		return (-2);
++	}
++
++	if (fclose(tmp) == EOF) {
++		warn("fclose");
++		unlink(tn);
++		return (-2);
++	}
++
++	(void) sprintf(n, CRON_TAB(User));
++	if (rename(tn, n)) {
++		warn("error renaming %s to %s", tn, n);
++		unlink(tn);
++		return (-2);
++	}
++	log_it(RealUser, Pid, "REPLACE", User);
++
++	poke_daemon();
++
++	return (0);
++}
++
++
++static void
++poke_daemon() {
++#ifdef USE_UTIMES
++	struct timeval tvs[2];
++	struct timezone tz;
++
++	(void) gettimeofday(&tvs[0], &tz);
++	tvs[1] = tvs[0];
++	if (utimes(SPOOL_DIR, tvs) < OK) {
++		warn("can't update mtime on spooldir %s", SPOOL_DIR);
++		return;
++	}
++#else
++	if (utime(SPOOL_DIR, NULL) < OK) {
++		warn("can't update mtime on spooldir %s", SPOOL_DIR);
++		return;
++	}
++#endif /*USE_UTIMES*/
++}
+diff --git a/src/cron/lib/entry.c b/src/cron/lib/entry.c
+new file mode 100644
+index 00000000..669f8afa
+--- /dev/null
++++ b/src/cron/lib/entry.c
+@@ -0,0 +1,686 @@
++/* Copyright 1988,1990,1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++#if !defined(lint) && !defined(LINT)
++static const char rcsid[] =
++  "$FreeBSD: src/usr.sbin/cron/lib/entry.c,v 1.17 2006/09/26 18:06:09 brian Exp $";
++#endif
++
++/* vix 26jan87 [RCS'd; rest of log is in RCS file]
++ * vix 01jan87 [added line-level error recovery]
++ * vix 31dec86 [added /step to the from-to range, per bob@acornrc]
++ * vix 30dec86 [written]
++ */
++
++
++#include "cron.h"
++#include <grp.h>
++#ifdef LOGIN_CAP
++#include <login_cap.h>
++#endif
++
++typedef	enum ecode {
++	e_none, e_minute, e_hour, e_dom, e_month, e_dow,
++	e_cmd, e_timespec, e_username, e_group, e_mem
++#ifdef LOGIN_CAP
++	, e_class
++#endif
++} ecode_e;
++
++static char	get_list __P((bitstr_t *, int, int, char *[], int, FILE *)),
++		get_range __P((bitstr_t *, int, int, char *[], int, FILE *)),
++		get_number __P((int *, int, char *[], int, FILE *));
++static int	set_element __P((bitstr_t *, int, int, int));
++
++static char *ecodes[] =
++	{
++		"no error",
++		"bad minute",
++		"bad hour",
++		"bad day-of-month",
++		"bad month",
++		"bad day-of-week",
++		"bad command",
++		"bad time specifier",
++		"bad username",
++		"bad group name",
++		"out of memory",
++#ifdef LOGIN_CAP
++		"bad class name",
++#endif
++	};
++
++
++void
++free_entry(e)
++	entry	*e;
++{
++#ifdef LOGIN_CAP
++	if (e->class != NULL)
++		free(e->class);
++#endif
++	if (e->cmd != NULL)
++		free(e->cmd);
++	if (e->envp != NULL)
++		env_free(e->envp);
++	free(e);
++}
++
++
++/* return NULL if eof or syntax error occurs;
++ * otherwise return a pointer to a new entry.
++ */
++#ifdef __APPLE__
++entry *
++load_entry(file, error_func, uname, envp)
++	FILE		*file;
++	void		(*error_func)();
++	char		*uname;
++	char		**envp;
++#else
++entry *
++load_entry(file, error_func, pw, envp)
++	FILE		*file;
++	void		(*error_func)();
++	struct passwd	*pw;
++	char		**envp;
++#endif
++{
++	/* this function reads one crontab entry -- the next -- from a file.
++	 * it skips any leading blank lines, ignores comments, and returns
++	 * EOF if for any reason the entry can't be read and parsed.
++	 *
++	 * the entry is also parsed here.
++	 *
++	 * syntax:
++	 *   user crontab:
++	 *	minutes hours doms months dows cmd\n
++	 *   system crontab (/etc/crontab):
++	 *	minutes hours doms months dows USERNAME cmd\n
++	 */
++
++	ecode_e	ecode = e_none;
++	entry	*e;
++	int	ch;
++	char	cmd[MAX_COMMAND];
++	char	envstr[MAX_ENVSTR];
++	char	**prev_env;
++
++#ifdef __APPLE__
++	// Compatibility hack to minimize source diffs below
++	struct passwd _pw, *pw = NULL;
++	memset(&_pw, 0, sizeof(_pw));
++	_pw.pw_name = uname;
++	if (uname) {
++		pw = &_pw;
++	}
++#endif /* __APPLE__ */
++
++	Debug(DPARS, ("load_entry()...about to eat comments\n"))
++
++	skip_comments(file);
++
++	ch = get_char(file);
++	if (ch == EOF)
++		return NULL;
++
++	/* ch is now the first useful character of a useful line.
++	 * it may be an @special or it may be the first character
++	 * of a list of minutes.
++	 */
++
++	e = (entry *) calloc(1, sizeof(entry));
++
++	if (e == NULL) {
++		warn("load_entry: calloc failed");
++		return NULL;
++	}
++
++	if (ch == '@') {
++		/* all of these should be flagged and load-limited; i.e.,
++		 * instead of @hourly meaning "0 * * * *" it should mean
++		 * "close to the front of every hour but not 'til the
++		 * system load is low".  Problems are: how do you know
++		 * what "low" means? (save me from /etc/cron.conf!) and:
++		 * how to guarantee low variance (how low is low?), which
++		 * means how to we run roughly every hour -- seems like
++		 * we need to keep a history or let the first hour set
++		 * the schedule, which means we aren't load-limited
++		 * anymore.  too much for my overloaded brain. (vix, jan90)
++		 * HINT
++		 */
++		Debug(DPARS, ("load_entry()...about to test shortcuts\n"))
++		ch = get_string(cmd, MAX_COMMAND, file, " \t\n");
++		if (!strcmp("reboot", cmd)) {
++			Debug(DPARS, ("load_entry()...reboot shortcut\n"))
++			e->flags |= WHEN_REBOOT;
++		} else if (!strcmp("yearly", cmd) || !strcmp("annually", cmd)){
++			Debug(DPARS, ("load_entry()...yearly shortcut\n"))
++			bit_set(e->minute, 0);
++			bit_set(e->hour, 0);
++			bit_set(e->dom, 0);
++			bit_set(e->month, 0);
++			bit_nset(e->dow, 0, (LAST_DOW-FIRST_DOW+1));
++			e->flags |= DOW_STAR;
++		} else if (!strcmp("monthly", cmd)) {
++			Debug(DPARS, ("load_entry()...monthly shortcut\n"))
++			bit_set(e->minute, 0);
++			bit_set(e->hour, 0);
++			bit_set(e->dom, 0);
++			bit_nset(e->month, 0, (LAST_MONTH-FIRST_MONTH+1));
++			bit_nset(e->dow, 0, (LAST_DOW-FIRST_DOW+1));
++			e->flags |= DOW_STAR;
++		} else if (!strcmp("weekly", cmd)) {
++			Debug(DPARS, ("load_entry()...weekly shortcut\n"))
++			bit_set(e->minute, 0);
++			bit_set(e->hour, 0);
++			bit_nset(e->dom, 0, (LAST_DOM-FIRST_DOM+1));
++			e->flags |= DOM_STAR;
++			bit_nset(e->month, 0, (LAST_MONTH-FIRST_MONTH+1));
++			bit_set(e->dow, 0);
++		} else if (!strcmp("daily", cmd) || !strcmp("midnight", cmd)) {
++			Debug(DPARS, ("load_entry()...daily shortcut\n"))
++			bit_set(e->minute, 0);
++			bit_set(e->hour, 0);
++			bit_nset(e->dom, 0, (LAST_DOM-FIRST_DOM+1));
++			bit_nset(e->month, 0, (LAST_MONTH-FIRST_MONTH+1));
++			bit_nset(e->dow, 0, (LAST_DOW-FIRST_DOW+1));
++		} else if (!strcmp("hourly", cmd)) {
++			Debug(DPARS, ("load_entry()...hourly shortcut\n"))
++			bit_set(e->minute, 0);
++			bit_nset(e->hour, 0, (LAST_HOUR-FIRST_HOUR+1));
++			bit_nset(e->dom, 0, (LAST_DOM-FIRST_DOM+1));
++			bit_nset(e->month, 0, (LAST_MONTH-FIRST_MONTH+1));
++			bit_nset(e->dow, 0, (LAST_DOW-FIRST_DOW+1));
++		} else {
++			ecode = e_timespec;
++			goto eof;
++		}
++		/* Advance past whitespace between shortcut and
++		 * username/command.
++		 */
++		Skip_Blanks(ch, file);
++		if (ch == EOF) {
++			ecode = e_cmd;
++			goto eof;
++		}
++	} else {
++		Debug(DPARS, ("load_entry()...about to parse numerics\n"))
++
++		ch = get_list(e->minute, FIRST_MINUTE, LAST_MINUTE,
++			      PPC_NULL, ch, file);
++		if (ch == EOF) {
++			ecode = e_minute;
++			goto eof;
++		}
++
++		/* hours
++		 */
++
++		ch = get_list(e->hour, FIRST_HOUR, LAST_HOUR,
++			      PPC_NULL, ch, file);
++		if (ch == EOF) {
++			ecode = e_hour;
++			goto eof;
++		}
++
++		/* DOM (days of month)
++		 */
++
++		if (ch == '*')
++			e->flags |= DOM_STAR;
++		ch = get_list(e->dom, FIRST_DOM, LAST_DOM,
++			      PPC_NULL, ch, file);
++		if (ch == EOF) {
++			ecode = e_dom;
++			goto eof;
++		}
++
++		/* month
++		 */
++
++		ch = get_list(e->month, FIRST_MONTH, LAST_MONTH,
++			      MonthNames, ch, file);
++		if (ch == EOF) {
++			ecode = e_month;
++			goto eof;
++		}
++
++		/* DOW (days of week)
++		 */
++
++		if (ch == '*')
++			e->flags |= DOW_STAR;
++		ch = get_list(e->dow, FIRST_DOW, LAST_DOW,
++			      DowNames, ch, file);
++		if (ch == EOF) {
++			ecode = e_dow;
++			goto eof;
++		}
++	}
++
++	/* make sundays equivilent */
++	if (bit_test(e->dow, 0) || bit_test(e->dow, 7)) {
++		bit_set(e->dow, 0);
++		bit_set(e->dow, 7);
++	}
++
++	/* ch is the first character of a command, or a username */
++	unget_char(ch, file);
++
++	if (!pw) {
++		char		*username = cmd;	/* temp buffer */
++		char            *s;
++#ifndef __APPLE__
++		struct group    *grp;
++#endif
++#ifdef LOGIN_CAP
++		login_cap_t *lc;
++#endif
++
++		Debug(DPARS, ("load_entry()...about to parse username\n"))
++		ch = get_string(username, MAX_COMMAND, file, " \t");
++
++		Debug(DPARS, ("load_entry()...got %s\n",username))
++		if (ch == EOF) {
++			ecode = e_cmd;
++			goto eof;
++		}
++
++#ifdef LOGIN_CAP
++		if ((s = strrchr(username, '/')) != NULL) {
++			*s = '\0';
++			e->class = strdup(s + 1);
++			if (e->class == NULL)
++				warn("strdup(\"%s\")", s + 1);
++		} else {
++			e->class = strdup(RESOURCE_RC);
++			if (e->class == NULL)
++				warn("strdup(\"%s\")", RESOURCE_RC);
++		}
++		if (e->class == NULL) {
++			ecode = e_mem;
++			goto eof;
++		}
++		if ((lc = login_getclass(e->class)) == NULL) {
++			ecode = e_class;
++			goto eof;
++		}
++		login_close(lc);
++#endif
++#ifdef __APPLE__
++		if ((s = strrchr(username, ':')) != NULL) {
++			*s = '\0';
++			strcpy(e->gname, s + 1);
++		}
++		strcpy(e->uname, username);
++                pw = &_pw;
++	} else {
++		strcpy(e->uname, uname);
++		strcpy(e->gname, "");
++	}
++	Debug(DPARS, ("load_entry()...user: %s group: %s\n",e->uname,e->gname))
++#else /* __APPLE__ */
++		grp = NULL;
++		if ((s = strrchr(username, ':')) != NULL) {
++			*s = '\0';
++			if ((grp = getgrnam(s + 1)) == NULL) {
++				ecode = e_group;
++				goto eof;
++			}
++		}
++
++		pw = getpwnam(username);
++		if (pw == NULL) {
++			ecode = e_username;
++			goto eof;
++		}
++		if (grp != NULL)
++			pw->pw_gid = grp->gr_gid;
++		Debug(DPARS, ("load_entry()...uid %d, gid %d\n",pw->pw_uid,pw->pw_gid))
++#ifdef LOGIN_CAP
++		Debug(DPARS, ("load_entry()...class %s\n",e->class))
++#endif
++	}
++
++	if (pw->pw_expire && time(NULL) >= pw->pw_expire) {
++		ecode = e_username;
++		goto eof;
++	}
++
++	e->uid = pw->pw_uid;
++	e->gid = pw->pw_gid;
++#endif /* __APPLE__ */
++
++	/* copy and fix up environment.  some variables are just defaults and
++	 * others are overrides.
++	 */
++	e->envp = env_copy(envp);
++	if (e->envp == NULL) {
++		warn("env_copy");
++		ecode = e_mem;
++		goto eof;
++	}
++	if (!env_get("SHELL", e->envp)) {
++		prev_env = e->envp;
++		sprintf(envstr, "SHELL=%s", _PATH_BSHELL);
++		e->envp = env_set(e->envp, envstr);
++		if (e->envp == NULL) {
++			warn("env_set(%s)", envstr);
++			env_free(prev_env);
++			ecode = e_mem;
++			goto eof;
++		}
++	}
++#ifndef __APPLE__
++	prev_env = e->envp;
++	sprintf(envstr, "HOME=%s", pw->pw_dir);
++	e->envp = env_set(e->envp, envstr);
++	if (e->envp == NULL) {
++		warn("env_set(%s)", envstr);
++		env_free(prev_env);
++		ecode = e_mem;
++		goto eof;
++	}
++#endif /* !__APPLE__ */
++	if (!env_get("PATH", e->envp)) {
++		prev_env = e->envp;
++		sprintf(envstr, "PATH=%s", _PATH_DEFPATH);
++		e->envp = env_set(e->envp, envstr);
++		if (e->envp == NULL) {
++			warn("env_set(%s)", envstr);
++			env_free(prev_env);
++			ecode = e_mem;
++			goto eof;
++		}
++	}
++	prev_env = e->envp;
++	sprintf(envstr, "%s=%s", "LOGNAME", pw->pw_name);
++	e->envp = env_set(e->envp, envstr);
++	if (e->envp == NULL) {
++		warn("env_set(%s)", envstr);
++		env_free(prev_env);
++		ecode = e_mem;
++		goto eof;
++	}
++#if defined(BSD)
++	prev_env = e->envp;
++	sprintf(envstr, "%s=%s", "USER", pw->pw_name);
++	e->envp = env_set(e->envp, envstr);
++	if (e->envp == NULL) {
++		warn("env_set(%s)", envstr);
++		env_free(prev_env);
++		ecode = e_mem;
++		goto eof;
++	}
++#endif
++
++	Debug(DPARS, ("load_entry()...about to parse command\n"))
++
++	/* Everything up to the next \n or EOF is part of the command...
++	 * too bad we don't know in advance how long it will be, since we
++	 * need to malloc a string for it... so, we limit it to MAX_COMMAND.
++	 * XXX - should use realloc().
++	 */
++	ch = get_string(cmd, MAX_COMMAND, file, "\n");
++
++	/* a file without a \n before the EOF is rude, so we'll complain...
++	 */
++	if (ch == EOF) {
++		ecode = e_cmd;
++		goto eof;
++	}
++
++	/* got the command in the 'cmd' string; save it in *e.
++	 */
++	e->cmd = strdup(cmd);
++	if (e->cmd == NULL) {
++		warn("strdup(\"%s\")", cmd);
++		ecode = e_mem;
++		goto eof;
++	}
++#ifdef __APPLE__
++	if( e->cmd[0] == '@' ) {
++		if( strncmp(e->cmd+1, "AppleNotOnBattery", 17) == 0 ) {
++			e->flags |= NOT_BATTERY;
++			e->cmd += 18;
++			for( ; isspace(e->cmd[0]); e->cmd++ );
++		}
++	}
++#endif /* __APPLE__ */
++	Debug(DPARS, ("load_entry()...returning successfully\n"))
++
++	/* success, fini, return pointer to the entry we just created...
++	 */
++	return e;
++
++ eof:
++	free_entry(e);
++	if (ecode != e_none && error_func)
++		(*error_func)(ecodes[(int)ecode]);
++	while (ch != EOF && ch != '\n')
++		ch = get_char(file);
++	return NULL;
++}
++
++
++static char
++get_list(bits, low, high, names, ch, file)
++	bitstr_t	*bits;		/* one bit per flag, default=FALSE */
++	int		low, high;	/* bounds, impl. offset for bitstr */
++	char		*names[];	/* NULL or *[] of names for these elements */
++	int		ch;		/* current character being processed */
++	FILE		*file;		/* file being read */
++{
++	register int	done;
++
++	/* we know that we point to a non-blank character here;
++	 * must do a Skip_Blanks before we exit, so that the
++	 * next call (or the code that picks up the cmd) can
++	 * assume the same thing.
++	 */
++
++	Debug(DPARS|DEXT, ("get_list()...entered\n"))
++
++	/* list = range {"," range}
++	 */
++
++	/* clear the bit string, since the default is 'off'.
++	 */
++	bit_nclear(bits, 0, (high-low+1));
++
++	/* process all ranges
++	 */
++	done = FALSE;
++	while (!done) {
++		ch = get_range(bits, low, high, names, ch, file);
++		if (ch == ',')
++			ch = get_char(file);
++		else
++			done = TRUE;
++	}
++
++	/* exiting.  skip to some blanks, then skip over the blanks.
++	 */
++	Skip_Nonblanks(ch, file)
++	Skip_Blanks(ch, file)
++
++	Debug(DPARS|DEXT, ("get_list()...exiting w/ %02x\n", ch))
++
++	return ch;
++}
++
++
++static char
++get_range(bits, low, high, names, ch, file)
++	bitstr_t	*bits;		/* one bit per flag, default=FALSE */
++	int		low, high;	/* bounds, impl. offset for bitstr */
++	char		*names[];	/* NULL or names of elements */
++	int		ch;		/* current character being processed */
++	FILE		*file;		/* file being read */
++{
++	/* range = number | number "-" number [ "/" number ]
++	 */
++
++	register int	i;
++	auto int	num1, num2, num3;
++
++	Debug(DPARS|DEXT, ("get_range()...entering, exit won't show\n"))
++
++	if (ch == '*') {
++		/* '*' means "first-last" but can still be modified by /step
++		 */
++		num1 = low;
++		num2 = high;
++		ch = get_char(file);
++		if (ch == EOF)
++			return EOF;
++	} else {
++		if (EOF == (ch = get_number(&num1, low, names, ch, file)))
++			return EOF;
++
++		if (ch == '/')
++			num2 = high;
++		else if (ch != '-') {
++			/* not a range, it's a single number.
++			 */
++			if (EOF == set_element(bits, low, high, num1))
++				return EOF;
++			return ch;
++		} else {
++			/* eat the dash
++			 */
++			ch = get_char(file);
++			if (ch == EOF)
++				return EOF;
++
++			/* get the number following the dash
++			 */
++			ch = get_number(&num2, low, names, ch, file);
++			if (ch == EOF)
++				return EOF;
++		}
++	}
++
++	/* check for step size
++	 */
++	if (ch == '/') {
++		/* eat the slash
++		 */
++		ch = get_char(file);
++		if (ch == EOF)
++			return EOF;
++
++		/* get the step size -- note: we don't pass the
++		 * names here, because the number is not an
++		 * element id, it's a step size.  'low' is
++		 * sent as a 0 since there is no offset either.
++		 */
++		ch = get_number(&num3, 0, PPC_NULL, ch, file);
++		if (ch == EOF || num3 == 0)
++			return EOF;
++	} else {
++		/* no step.  default==1.
++		 */
++		num3 = 1;
++	}
++
++	/* range. set all elements from num1 to num2, stepping
++	 * by num3.  (the step is a downward-compatible extension
++	 * proposed conceptually by bob@acornrc, syntactically
++	 * designed then implmented by paul vixie).
++	 */
++	for (i = num1;  i <= num2;  i += num3)
++		if (EOF == set_element(bits, low, high, i))
++			return EOF;
++
++	return ch;
++}
++
++
++static char
++get_number(numptr, low, names, ch, file)
++	int	*numptr;	/* where does the result go? */
++	int	low;		/* offset applied to result if symbolic enum used */
++	char	*names[];	/* symbolic names, if any, for enums */
++	int	ch;		/* current character */
++	FILE	*file;		/* source */
++{
++	char	temp[MAX_TEMPSTR], *pc;
++	int	len, i, all_digits;
++
++	/* collect alphanumerics into our fixed-size temp array
++	 */
++	pc = temp;
++	len = 0;
++	all_digits = TRUE;
++	while (isalnum(ch)) {
++		if (++len >= MAX_TEMPSTR)
++			return EOF;
++
++		*pc++ = ch;
++
++		if (!isdigit(ch))
++			all_digits = FALSE;
++
++		ch = get_char(file);
++	}
++	*pc = '\0';
++	if (len == 0)
++	    return (EOF);
++
++	/* try to find the name in the name list
++	 */
++	if (names) {
++		for (i = 0;  names[i] != NULL;  i++) {
++			Debug(DPARS|DEXT,
++				("get_num, compare(%s,%s)\n", names[i], temp))
++			if (!strcasecmp(names[i], temp)) {
++				*numptr = i+low;
++				return ch;
++			}
++		}
++	}
++
++	/* no name list specified, or there is one and our string isn't
++	 * in it.  either way: if it's all digits, use its magnitude.
++	 * otherwise, it's an error.
++	 */
++	if (all_digits) {
++		*numptr = atoi(temp);
++		return ch;
++	}
++
++	return EOF;
++}
++
++
++static int
++set_element(bits, low, high, number)
++	bitstr_t	*bits; 		/* one bit per flag, default=FALSE */
++	int		low;
++	int		high;
++	int		number;
++{
++	Debug(DPARS|DEXT, ("set_element(?,%d,%d,%d)\n", low, high, number))
++
++	if (number < low || number > high)
++		return EOF;
++
++	bit_set(bits, (number-low));
++	return OK;
++}
+diff --git a/src/cron/lib/env.c b/src/cron/lib/env.c
+new file mode 100644
+index 00000000..91cc2509
+--- /dev/null
++++ b/src/cron/lib/env.c
+@@ -0,0 +1,269 @@
++/* Copyright 1988,1990,1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++#if !defined(lint) && !defined(LINT)
++static const char rcsid[] =
++  "$FreeBSD: src/usr.sbin/cron/lib/env.c,v 1.12 2003/02/10 11:20:58 thomas Exp $";
++#endif
++
++
++#include "cron.h"
++
++
++char **
++env_init()
++{
++	register char	**p = (char **) malloc(sizeof(char *));
++
++	if (p)
++		p[0] = NULL;
++	return (p);
++}
++
++
++void
++env_free(envp)
++	char	**envp;
++{
++	char	**p;
++
++	if ((p = envp))
++	    for (;  *p;  p++)
++		free(*p);
++	free(envp);
++}
++
++
++char **
++env_copy(envp)
++	register char	**envp;
++{
++	register int	count, i;
++	register char	**p;
++
++	for (count = 0;  envp[count] != NULL;  count++)
++		;
++	p = (char **) malloc((count+1) * sizeof(char *)); /* 1 for the NULL */
++	if (p == NULL) {
++		errno = ENOMEM;
++		return NULL;
++	}
++	for (i = 0;  i < count;  i++)
++		if ((p[i] = strdup(envp[i])) == NULL) {
++			while (--i >= 0)
++				(void) free(p[i]);
++			free(p);
++			errno = ENOMEM;
++			return NULL;
++		}
++	p[count] = NULL;
++	return (p);
++}
++
++
++char **
++env_set(envp, envstr)
++	char	**envp;
++	char	*envstr;
++{
++	register int	count, found;
++	register char	**p;
++	char		*q;
++
++	/*
++	 * count the number of elements, including the null pointer;
++	 * also set 'found' to -1 or index of entry if already in here.
++	 */
++	found = -1;
++	for (count = 0;  envp[count] != NULL;  count++) {
++		if (!strcmp_until(envp[count], envstr, '='))
++			found = count;
++	}
++	count++;	/* for the NULL */
++
++	if (found != -1) {
++		/*
++		 * it exists already, so just free the existing setting,
++		 * save our new one there, and return the existing array.
++		 */
++		q = envp[found];
++		if ((envp[found] = strdup(envstr)) == NULL) {
++			envp[found] = q;
++			/* XXX env_free(envp); */
++			errno = ENOMEM;
++			return NULL;
++		}
++		free(q);
++		return (envp);
++	}
++
++	/*
++	 * it doesn't exist yet, so resize the array, move null pointer over
++	 * one, save our string over the old null pointer, and return resized
++	 * array.
++	 */
++	p = (char **) realloc((void *) envp,
++			      (unsigned) ((count+1) * sizeof(char *)));
++	if (p == NULL) 	{
++		/* XXX env_free(envp); */
++		errno = ENOMEM;
++		return NULL;
++	}
++	p[count] = p[count-1];
++	if ((p[count-1] = strdup(envstr)) == NULL) {
++		env_free(p);
++		errno = ENOMEM;
++		return NULL;
++	}
++	return (p);
++}
++
++
++/* return	ERR = end of file
++ *		FALSE = not an env setting (file was repositioned)
++ *		TRUE = was an env setting
++ */
++int
++load_env(envstr, f)
++	char	*envstr;
++	FILE	*f;
++{
++	long	filepos;
++	int	fileline;
++	char	name[MAX_ENVSTR], val[MAX_ENVSTR];
++	char	quotechar, *c, *str;
++	int	state;
++
++	/* The following states are traversed in order: */
++#define NAMEI	0	/* First char of NAME, may be quote */
++#define NAME	1	/* Subsequent chars of NAME */
++#define EQ1	2	/* After end of name, looking for '=' sign */
++#define EQ2	3	/* After '=', skipping whitespace */
++#define VALUEI	4	/* First char of VALUE, may be quote */
++#define VALUE	5	/* Subsequent chars of VALUE */
++#define FINI	6	/* All done, skipping trailing whitespace */
++#define ERROR	7	/* Error */
++
++	filepos = ftell(f);
++	fileline = LineNumber;
++	skip_comments(f);
++	if (EOF == get_string(envstr, MAX_ENVSTR, f, "\n"))
++		return (ERR);
++
++	Debug(DPARS, ("load_env, read <%s>\n", envstr));
++
++	bzero (name, sizeof name);
++	bzero (val, sizeof val);
++	str = name;
++	state = NAMEI;
++	quotechar = '\0';
++	c = envstr;
++	while (state != ERROR && *c) {
++		switch (state) {
++		case NAMEI:
++		case VALUEI:
++			if (*c == '\'' || *c == '"')
++				quotechar = *c++;
++			++state;
++			/* FALLTHROUGH */
++		case NAME:
++		case VALUE:
++			if (quotechar) {
++				if (*c == quotechar) {
++					state++;
++					c++;
++					break;
++				}
++				if (state == NAME && *c == '=') {
++					state = ERROR;
++					break;
++				}
++			} else {
++				if (state == NAME) {
++					if (isspace (*c)) {
++						c++;
++						state++;
++						break;
++					}
++					if (*c == '=') {
++						state++;
++						break;
++					}
++				}
++			}
++			*str++ = *c++;
++			break;
++
++		case EQ1:
++			if (*c == '=') {
++				state++;
++				str = val;
++				quotechar = '\0';
++			} else {
++				if (!isspace (*c))
++					state = ERROR;
++			}
++			c++;
++			break;
++		case EQ2:
++		case FINI:
++			if (isspace (*c))
++				c++;
++			else
++				state++;
++			break;
++		}
++	}
++	if (state != FINI && !(state == VALUE && !quotechar)) {
++		Debug(DPARS, ("load_env, parse error, state = %d\n", state))
++		fseek(f, filepos, 0);
++		Set_LineNum(fileline);
++		return (FALSE);
++	}
++	if (state == VALUE) {
++		/* End of unquoted value: trim trailing whitespace */
++		c = val + strlen (val);
++		while (c > val && isspace (*(c - 1)))
++			*(--c) = '\0';
++	}
++
++	/* 2 fields from parser; looks like an env setting */
++
++	if (strlen(name) + 1 + strlen(val) >= MAX_ENVSTR-1)
++		return (FALSE);
++	(void) sprintf(envstr, "%s=%s", name, val);
++	Debug(DPARS, ("load_env, <%s> <%s> -> <%s>\n", name, val, envstr))
++	return (TRUE);
++}
++
++
++char *
++env_get(name, envp)
++	register char	*name;
++	register char	**envp;
++{
++	register size_t	len = strlen(name);
++	register char	*p, *q;
++
++	while ((p = *envp++)) {
++		if (!(q = strchr(p, '=')))
++			continue;
++		if ((q - p) == len && !strncmp(p, name, len))
++			return (q+1);
++	}
++	return (NULL);
++}
+diff --git a/src/cron/lib/misc.c b/src/cron/lib/misc.c
+new file mode 100644
+index 00000000..c159cd6a
+--- /dev/null
++++ b/src/cron/lib/misc.c
+@@ -0,0 +1,615 @@
++/* Copyright 1988,1990,1993,1994 by Paul Vixie
++ * All rights reserved
++ *
++ * Distribute freely, except: don't remove my name from the source or
++ * documentation (don't take credit for my work), mark your changes (don't
++ * get me blamed for your possible bugs), don't alter or remove this
++ * notice.  May be sold if buildable source is provided to buyer.  No
++ * warrantee of any kind, express or implied, is included with this
++ * software; use at your own risk, responsibility for damages (if any) to
++ * anyone resulting from the use of this software rests entirely with the
++ * user.
++ *
++ * Send bug reports, bug fixes, enhancements, requests, flames, etc., and
++ * I'll try to keep a version up to date.  I can be reached as follows:
++ * Paul Vixie          <paul@vix.com>          uunet!decwrl!vixie!paul
++ */
++
++#if !defined(lint) && !defined(LINT)
++static const char rcsid[] =
++  "$FreeBSD: src/usr.sbin/cron/lib/misc.c,v 1.13 2005/08/24 17:51:36 pjd Exp $";
++#endif
++
++/* vix 26jan87 [RCS has the rest of the log]
++ * vix 30dec86 [written]
++ */
++
++
++#include "cron.h"
++#if SYS_TIME_H
++# include <sys/time.h>
++#else
++# include <time.h>
++#endif
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <err.h>
++#include <errno.h>
++#include <string.h>
++#include <fcntl.h>
++#if defined(SYSLOG)
++# include <syslog.h>
++#endif
++
++
++#if defined(LOG_DAEMON) && !defined(LOG_CRON)
++#define LOG_CRON LOG_DAEMON
++#endif
++
++
++static int		LogFD = ERR;
++
++
++int
++strcmp_until(left, right, until)
++	char	*left;
++	char	*right;
++	int	until;
++{
++	register int	diff;
++
++	while (*left && *left != until && *left == *right) {
++		left++;
++		right++;
++	}
++
++	if ((*left=='\0' || *left == until) &&
++	    (*right=='\0' || *right == until)) {
++		diff = 0;
++	} else {
++		diff = *left - *right;
++	}
++
++	return diff;
++}
++
++
++/* strdtb(s) - delete trailing blanks in string 's' and return new length
++ */
++int
++strdtb(s)
++	char	*s;
++{
++	char	*x = s;
++
++	/* scan forward to the null
++	 */
++	while (*x)
++		x++;
++
++	/* scan backward to either the first character before the string,
++	 * or the last non-blank in the string, whichever comes first.
++	 */
++	do	{x--;}
++	while (x >= s && isspace(*x));
++
++	/* one character beyond where we stopped above is where the null
++	 * goes.
++	 */
++	*++x = '\0';
++
++	/* the difference between the position of the null character and
++	 * the position of the first character of the string is the length.
++	 */
++	return (int)(x - s);
++}
++
++
++int
++set_debug_flags(flags)
++	char	*flags;
++{
++	/* debug flags are of the form    flag[,flag ...]
++	 *
++	 * if an error occurs, print a message to stdout and return FALSE.
++	 * otherwise return TRUE after setting ERROR_FLAGS.
++	 */
++
++#if !DEBUGGING
++
++	printf("this program was compiled without debugging enabled\n");
++	return FALSE;
++
++#else /* DEBUGGING */
++
++	char	*pc = flags;
++
++	DebugFlags = 0;
++
++	while (*pc) {
++		char	**test;
++		int	mask;
++
++		/* try to find debug flag name in our list.
++		 */
++		for (	test = DebugFlagNames, mask = 1;
++			*test && strcmp_until(*test, pc, ',');
++			test++, mask <<= 1
++		    )
++			;
++
++		if (!*test) {
++			fprintf(stderr,
++				"unrecognized debug flag <%s> <%s>\n",
++				flags, pc);
++			return FALSE;
++		}
++
++		DebugFlags |= mask;
++
++		/* skip to the next flag
++		 */
++		while (*pc && *pc != ',')
++			pc++;
++		if (*pc == ',')
++			pc++;
++	}
++
++	if (DebugFlags) {
++		int	flag;
++
++		fprintf(stderr, "debug flags enabled:");
++
++		for (flag = 0;  DebugFlagNames[flag];  flag++)
++			if (DebugFlags & (1 << flag))
++				fprintf(stderr, " %s", DebugFlagNames[flag]);
++		fprintf(stderr, "\n");
++	}
++
++	return TRUE;
++
++#endif /* DEBUGGING */
++}
++
++
++void
++set_cron_uid()
++{
++#if defined(BSD) || defined(POSIX)
++	if (seteuid(ROOT_UID) < OK)
++	err(ERROR_EXIT, "seteuid");
++#else
++	if (setuid(ROOT_UID) < OK)
++		err(ERROR_EXIT, "setuid");
++#endif
++}
++
++
++void
++set_cron_cwd()
++{
++	struct stat	sb;
++
++	/* first check for CRONDIR ("/var/cron" or some such)
++	 */
++	if (stat(CRONDIR, &sb) < OK && errno == ENOENT) {
++		warn("%s", CRONDIR);
++		if (OK == mkdir(CRONDIR, 0700)) {
++			warnx("%s: created", CRONDIR);
++			stat(CRONDIR, &sb);
++		} else {
++			err(ERROR_EXIT, "%s: mkdir", CRONDIR);
++		}
++	}
++	if (!(sb.st_mode & S_IFDIR))
++		err(ERROR_EXIT, "'%s' is not a directory, bailing out", CRONDIR);
++	if (chdir(CRONDIR) < OK)
++		err(ERROR_EXIT, "cannot chdir(%s), bailing out", CRONDIR);
++
++	/* CRONDIR okay (now==CWD), now look at SPOOL_DIR ("tabs" or some such)
++	 */
++	if (stat(SPOOL_DIR, &sb) < OK && errno == ENOENT) {
++		warn("%s", SPOOL_DIR);
++		if (OK == mkdir(SPOOL_DIR, 0700)) {
++			warnx("%s: created", SPOOL_DIR);
++			stat(SPOOL_DIR, &sb);
++		} else {
++			err(ERROR_EXIT, "%s: mkdir", SPOOL_DIR);
++		}
++	}
++	if (!(sb.st_mode & S_IFDIR))
++		err(ERROR_EXIT, "'%s' is not a directory, bailing out", SPOOL_DIR);
++}
++
++
++/* get_char(file) : like getc() but increment LineNumber on newlines
++ */
++int
++get_char(file)
++	FILE	*file;
++{
++	int	ch;
++
++	ch = getc(file);
++	if (ch == '\n')
++		Set_LineNum(LineNumber + 1)
++	return ch;
++}
++
++
++/* unget_char(ch, file) : like ungetc but do LineNumber processing
++ */
++void
++unget_char(ch, file)
++	int	ch;
++	FILE	*file;
++{
++	ungetc(ch, file);
++	if (ch == '\n')
++		Set_LineNum(LineNumber - 1)
++}
++
++
++/* get_string(str, max, file, termstr) : like fgets() but
++ *		(1) has terminator string which should include \n
++ *		(2) will always leave room for the null
++ *		(3) uses get_char() so LineNumber will be accurate
++ *		(4) returns EOF or terminating character, whichever
++ */
++int
++get_string(string, size, file, terms)
++	char	*string;
++	int	size;
++	FILE	*file;
++	char	*terms;
++{
++	int	ch;
++
++	while (EOF != (ch = get_char(file)) && !strchr(terms, ch)) {
++		if (size > 1) {
++			*string++ = (char) ch;
++			size--;
++		}
++	}
++
++	if (size > 0)
++		*string = '\0';
++
++	return ch;
++}
++
++
++/* skip_comments(file) : read past comment (if any)
++ */
++void
++skip_comments(file)
++	FILE	*file;
++{
++	int	ch;
++
++	while (EOF != (ch = get_char(file))) {
++		/* ch is now the first character of a line.
++		 */
++
++		while (ch == ' ' || ch == '\t')
++			ch = get_char(file);
++
++		if (ch == EOF)
++			break;
++
++		/* ch is now the first non-blank character of a line.
++		 */
++
++		if (ch != '\n' && ch != '#')
++			break;
++
++		/* ch must be a newline or comment as first non-blank
++		 * character on a line.
++		 */
++
++		while (ch != '\n' && ch != EOF)
++			ch = get_char(file);
++
++		/* ch is now the newline of a line which we're going to
++		 * ignore.
++		 */
++	}
++	if (ch != EOF)
++		unget_char(ch, file);
++}
++
++
++/* int in_file(char *string, FILE *file)
++ *	return TRUE if one of the lines in file matches string exactly,
++ *	FALSE otherwise.
++ */
++static int
++in_file(string, file)
++	char *string;
++	FILE *file;
++{
++	char line[MAX_TEMPSTR];
++
++	rewind(file);
++	while (fgets(line, MAX_TEMPSTR, file)) {
++		if (line[0] != '\0')
++			if (line[strlen(line)-1] == '\n')
++				line[strlen(line)-1] = '\0';
++		if (0 == strcmp(line, string))
++			return TRUE;
++	}
++	return FALSE;
++}
++
++
++/* int allowed(char *username)
++ *	returns TRUE if (ALLOW_FILE exists and user is listed)
++ *	or (DENY_FILE exists and user is NOT listed)
++ *	or (neither file exists but user=="root" so it's okay)
++ */
++#ifdef __APPLE__
++int allowed(char* username, int allow_only_root)
++#else
++int
++allowed(username)
++	char *username;
++#endif /* __APPLE__ */
++{
++	FILE	*allow, *deny;
++	int	isallowed;
++
++	isallowed = FALSE;
++
++	deny = NULL;
++#if defined(ALLOW_FILE) && defined(DENY_FILE)
++	if ((allow = fopen(ALLOW_FILE, "r")) == NULL && errno != ENOENT)
++		goto out;
++	if ((deny = fopen(DENY_FILE, "r")) == NULL && errno != ENOENT)
++		goto out;
++	Debug(DMISC, ("allow/deny enabled, %d/%d\n", !!allow, !!deny))
++#else
++	allow = NULL;
++#endif
++
++	if (allow)
++		isallowed = in_file(username, allow);
++	else if (deny)
++		isallowed = !in_file(username, deny);
++	else {
++#ifdef __APPLE__
++		if (allow_only_root) {
++			isallowed = (strcmp(username, ROOT_USER) == 0);
++		} else {
++			isallowed = TRUE;
++		}
++#else
++#if defined(ALLOW_ONLY_ROOT)
++		isallowed = (strcmp(username, ROOT_USER) == 0);
++#else
++		isallowed = TRUE; 
++#endif
++#endif
++	}
++out:	if (allow)
++		fclose(allow);
++	if (deny)
++		fclose(deny);
++	return (isallowed);
++}
++
++
++void
++log_it(username, xpid, event, detail)
++	char	*username;
++	int	xpid;
++	char	*event;
++	char	*detail;
++{
++	PID_T			pid = xpid;
++#if defined(LOG_FILE)
++	char			*msg;
++	TIME_T			now = time((TIME_T) 0);
++	register struct tm	*t = localtime(&now);
++#endif /*LOG_FILE*/
++
++#if defined(SYSLOG)
++	static int		syslog_open = 0;
++#endif
++
++#if defined(LOG_FILE)
++	/* we assume that MAX_TEMPSTR will hold the date, time, &punctuation.
++	 */
++	msg = malloc(strlen(username)
++		     + strlen(event)
++		     + strlen(detail)
++		     + MAX_TEMPSTR);
++
++	if (msg == NULL)
++		warnx("failed to allocate memory for log message");
++	else {
++		if (LogFD < OK) {
++			LogFD = open(LOG_FILE, O_WRONLY|O_APPEND|O_CREAT, 0600);
++			if (LogFD < OK) {
++				warn("can't open log file %s", LOG_FILE);
++			} else {
++				(void) fcntl(LogFD, F_SETFD, 1);
++			}
++		}
++
++		/* we have to sprintf() it because fprintf() doesn't always
++		 * write everything out in one chunk and this has to be
++		 * atomically appended to the log file.
++		 */
++		sprintf(msg, "%s (%02d/%02d-%02d:%02d:%02d-%d) %s (%s)\n",
++			username,
++			t->tm_mon+1, t->tm_mday, t->tm_hour, t->tm_min,
++			t->tm_sec, pid, event, detail);
++
++		/* we have to run strlen() because sprintf() returns (char*)
++		 * on old BSD.
++		 */
++		if (LogFD < OK || write(LogFD, msg, strlen(msg)) < OK) {
++			if (LogFD >= OK)
++				warn("%s", LOG_FILE);
++			warnx("can't write to log file");
++			write(STDERR, msg, strlen(msg));
++		}
++
++		free(msg);
++	}
++#endif /*LOG_FILE*/
++
++#if defined(SYSLOG)
++	if (!syslog_open) {
++		/* we don't use LOG_PID since the pid passed to us by
++		 * our client may not be our own.  therefore we want to
++		 * print the pid ourselves.
++		 */
++# ifdef LOG_DAEMON
++		openlog(ProgramName, LOG_PID, LOG_CRON);
++# else
++		openlog(ProgramName, LOG_PID);
++# endif
++		syslog_open = TRUE;		/* assume openlog success */
++	}
++
++	syslog(LOG_INFO, "(%s) %s (%s)\n", username, event, detail);
++
++#endif /*SYSLOG*/
++
++#if DEBUGGING
++	if (DebugFlags) {
++		fprintf(stderr, "log_it: (%s %d) %s (%s)\n",
++			username, pid, event, detail);
++	}
++#endif
++}
++
++
++void
++log_close() {
++	if (LogFD != ERR) {
++		close(LogFD);
++		LogFD = ERR;
++	}
++}
++
++
++/* two warnings:
++ *	(1) this routine is fairly slow
++ *	(2) it returns a pointer to static storage
++ */
++char *
++first_word(s, t)
++	register char *s;	/* string we want the first word of */
++	register char *t;	/* terminators, implicitly including \0 */
++{
++	static char retbuf[2][MAX_TEMPSTR + 1];	/* sure wish C had GC */
++	static int retsel = 0;
++	register char *rb, *rp;
++
++	/* select a return buffer */
++	retsel = 1-retsel;
++	rb = &retbuf[retsel][0];
++	rp = rb;
++
++	/* skip any leading terminators */
++	while (*s && (NULL != strchr(t, *s))) {
++		s++;
++	}
++
++	/* copy until next terminator or full buffer */
++	while (*s && (NULL == strchr(t, *s)) && (rp < &rb[MAX_TEMPSTR])) {
++		*rp++ = *s++;
++	}
++
++	/* finish the return-string and return it */
++	*rp = '\0';
++	return rb;
++}
++
++
++/* warning:
++ *	heavily ascii-dependent.
++ */
++void
++mkprint(dst, src, len)
++	register char *dst;
++	register unsigned char *src;
++	register int len;
++{
++	while (len-- > 0)
++	{
++		register unsigned char ch = *src++;
++
++		if (ch < ' ') {			/* control character */
++			*dst++ = '^';
++			*dst++ = ch + '@';
++		} else if (ch < 0177) {		/* printable */
++			*dst++ = ch;
++		} else if (ch == 0177) {	/* delete/rubout */
++			*dst++ = '^';
++			*dst++ = '?';
++		} else {			/* parity character */
++			sprintf(dst, "\\%03o", ch);
++			dst += 4;
++		}
++	}
++	*dst = '\0';
++}
++
++
++/* warning:
++ *	returns a pointer to malloc'd storage, you must call free yourself.
++ */
++char *
++mkprints(src, len)
++	register unsigned char *src;
++	register unsigned int len;
++{
++	register char *dst = malloc(len*4 + 1);
++
++	if (dst != NULL)
++		mkprint(dst, src, len);
++
++	return dst;
++}
++
++
++#ifdef MAIL_DATE
++/* Sat, 27 Feb 93 11:44:51 CST
++ * 123456789012345678901234567
++ */
++char *
++arpadate(clock)
++	time_t *clock;
++{
++	time_t t = clock ?*clock :time(0L);
++	struct tm *tm = localtime(&t);
++	static char ret[32];	/* zone name might be >3 chars */
++
++	if (tm->tm_year >= 100)
++		tm->tm_year += 1900;
++
++	(void) snprintf(ret, sizeof(ret), "%s, %2d %s %d %02d:%02d:%02d %s",
++		       DowNames[tm->tm_wday],
++		       tm->tm_mday,
++		       MonthNames[tm->tm_mon],
++		       tm->tm_year,
++		       tm->tm_hour,
++		       tm->tm_min,
++		       tm->tm_sec,
++		       TZONE(*tm));
++	return ret;
++}
++#endif /*MAIL_DATE*/
++
++
++#ifdef HAVE_SAVED_UIDS
++static int save_euid;
++int swap_uids() { save_euid = geteuid(); return seteuid(getuid()); }
++int swap_uids_back() { return seteuid(save_euid); }
++#else /*HAVE_SAVED_UIDS*/
++int swap_uids() { return setreuid(geteuid(), getuid()); }
++int swap_uids_back() { return swap_uids(); }
++#endif /*HAVE_SAVED_UIDS*/

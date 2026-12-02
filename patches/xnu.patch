@@ -4244,7 +4244,7 @@ index f273989..7cc2306 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..643318c 100644
+index bd9cdc2..a7a3ff5 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -4269,7 +4269,7 @@ index bd9cdc2..643318c 100644
  #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
  
  #include <darling-config.h>
-@@ -23,13 +28,122 @@
+@@ -23,13 +28,123 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -4361,7 +4361,8 @@ index bd9cdc2..643318c 100644
 +	_KTIMER_SCAN_PAUSES,
 +	_KTIMER_SCAN_POSTPONES,
 +};
-+
+ 
+-	_KERN_SEMMNS = 1000,
 +enum {
 +	_KTIMER_LONGTERM_THRESHOLD = 100,
 +	_KTIMER_LONGTERM_SCAN_LIMIT,
@@ -4369,11 +4370,11 @@ index bd9cdc2..643318c 100644
 +	_KTIMER_LONGTERM_QLEN,
 +	_KTIMER_LONGTERM_SCAN_PAUSES,
 +};
- 
--	_KERN_SEMMNS = 1000,
++
 +/* darling-lol: kern.sysv children in XNU's order (their OID_AUTO numbers on
-+ * macOS 15.5 are 101..110) */
++ * macOS 15.5 are 101..110; the kern.sysv.ipcs node is 100) */
 +enum {
++	_KSYSV_IPCS = 100,
 +	_KSYSV_SHMMAX = 101,
 +	_KSYSV_SHMMIN,
 +	_KSYSV_SHMMNI,
@@ -4394,7 +4395,7 @@ index bd9cdc2..643318c 100644
  static sysctl_handler(handle_argmax);
  static sysctl_handler(handle_boottime);
  static sysctl_handler(handle_ostype);
-@@ -38,7 +152,6 @@ static sysctl_handler(handle_domainname);
+@@ -38,7 +153,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -4402,7 +4403,7 @@ index bd9cdc2..643318c 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,37 +159,428 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,37 +160,448 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -4479,6 +4480,9 @@ index bd9cdc2..643318c 100644
 +static sysctl_handler(handle_sysv_semmnu);
 +static sysctl_handler(handle_sysv_semmsl);
 +static sysctl_handler(handle_sysv_semume);
++static sysctl_handler(handle_sysv_ipcs_shm);
++static sysctl_handler(handle_sysv_ipcs_sem);
++static sysctl_handler(handle_sysv_ipcs_msg);
  
  extern int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen);
 -extern int _sysctl_procargs(int pid, char* buf, unsigned long* buflen);
@@ -4490,10 +4494,27 @@ index bd9cdc2..643318c 100644
 +extern int strcmp(const char* a, const char* b);
 +extern int strncmp(const char* a, const char* b, __SIZE_TYPE__ n);
  
++/* darling-lol: kern.sysv.ipcs, the command interface ipcs(1) reads (XNU's
++ * IPCS_*_sysctl; on macOS 15.5 shm, sem and msg are 1.42.100.{100,101,102},
++ * read-write struct keys that `sysctl -a` cannot print) */
++enum {
++	_KSYSV_IPCS_SHM = 100,
++	_KSYSV_IPCS_SEM,
++	_KSYSV_IPCS_MSG,
++};
++
++static const struct known_sysctl sysctls_kern_sysv_ipcs[] = {
++	{ .oid = _KSYSV_IPCS_SHM, .type = CTLTYPE_STRUCT, .exttype = "S,IPCS_shm_command", .name = "shm", .handler = handle_sysv_ipcs_shm, .flags = CTLFLAG_RW },
++	{ .oid = _KSYSV_IPCS_SEM, .type = CTLTYPE_STRUCT, .exttype = "S,IPCS_sem_command", .name = "sem", .handler = handle_sysv_ipcs_sem, .flags = CTLFLAG_RW },
++	{ .oid = _KSYSV_IPCS_MSG, .type = CTLTYPE_STRUCT, .exttype = "S,IPCS_msg_command", .name = "msg", .handler = handle_sysv_ipcs_msg, .flags = CTLFLAG_RW },
++	{ .oid = -1 }
++};
++
 +/* darling-lol: the System V IPC limits of macOS 15.5 (bsd/kern/sysv_shm.c and
 + * sysv_sem.c defaults; Darling reported only semmns, as -1) */
  const struct known_sysctl sysctls_kern_sysv[] = {
 -	{ .oid = _KERN_SEMMNS, .type = CTLTYPE_INT, .exttype = "I", .name = "semmns", .handler = handle_sysv_semmns },
++	{ .oid = _KSYSV_IPCS, .type = CTLTYPE_NODE, .exttype = "N", .name = "ipcs", .subctls = sysctls_kern_sysv_ipcs, .flags = CTLFLAG_RW },
 +	{ .oid = _KSYSV_SHMMAX, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmmax", .handler = handle_sysv_shmmax },
 +	{ .oid = _KSYSV_SHMMIN, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmmin", .handler = handle_sysv_shmmin },
 +	{ .oid = _KSYSV_SHMMNI, .type = CTLTYPE_QUAD, .exttype = "Q", .name = "shmmni", .handler = handle_sysv_shmmni },
@@ -4841,7 +4862,7 @@ index bd9cdc2..643318c 100644
  	{ .oid = -1 }
  };
  
-@@ -111,25 +615,30 @@ sysctl_handler(handle_proc)
+@@ -111,25 +636,30 @@ sysctl_handler(handle_proc)
  	return _sysctl_proc(name[2], name[3], (struct kinfo_proc*) old, oldlen);
  }
  
@@ -4882,7 +4903,7 @@ index bd9cdc2..643318c 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +648,37 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +669,37 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -4926,7 +4947,7 @@ index bd9cdc2..643318c 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -208,21 +736,255 @@ struct linux_utsname* need_uname(void)
+@@ -208,21 +757,255 @@ struct linux_utsname* need_uname(void)
  	return &lu;
  }
  
@@ -5193,7 +5214,7 @@ index bd9cdc2..643318c 100644
  }
  
  sysctl_handler(handle_domainname)
-@@ -230,7 +992,13 @@ sysctl_handler(handle_domainname)
+@@ -230,7 +1013,13 @@ sysctl_handler(handle_domainname)
  	int rv = 0;
  	
  	need_uname();
@@ -5208,7 +5229,7 @@ index bd9cdc2..643318c 100644
  	
  	if (_new && newlen > 0)
  	{
-@@ -242,49 +1010,397 @@ sysctl_handler(handle_domainname)
+@@ -242,32 +1031,393 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -5422,10 +5443,9 @@ index bd9cdc2..643318c 100644
 +
 +	get_scaled_limits(&limits);
 +	*((int*) old) = num_files_value(allocated, limits.maxfiles);
- 	return 0;
- }
- 
--sysctl_handler(handle_netboot)
++	return 0;
++}
++
 +/* darling-lol: constant keys. Generic XNU defaults, which the reference Mac
 + * (macOS 15.5) reports: kern.clockrate's hz 100, AIO limits 90/16/4
 + * (bsd/kern/kern_aio.c), POSIX semaphores 10000, 511 ptys, workqueue limits
@@ -5472,18 +5492,12 @@ index bd9cdc2..643318c 100644
 +// kern.posix.sem.max is a long ("L"): XNU's sysctl_handle_long copies out
 +// all 8 bytes, so an int buffer is ENOMEM.
 +static sysctl_handler(handle_posix_sem_max)
- {
--	int* ovalue = (int*) old;
--	if (!oldlen)
--		return -EINVAL;
++{
 +	sysctl_handle_size(sizeof(long));
 +	*((long*) old) = 10000;
 +	return 0;
 +}
- 
--	if (*oldlen >= sizeof(int))
--		*ovalue = 0;
--	*oldlen = sizeof(int);
++
 +// struct clockinfo from <sys/time.h>
 +struct darling_clockinfo
 +{
@@ -5497,17 +5511,16 @@ index bd9cdc2..643318c 100644
 +static sysctl_handler(handle_clockrate)
 +{
 +	struct darling_clockinfo* info = (struct darling_clockinfo*) old;
- 
++
 +	sysctl_handle_size(sizeof(*info));
 +	info->hz = 100;
 +	info->tick = 1000000 / 100;
 +	info->tickadj = 0;
 +	info->stathz = 100;
 +	info->profhz = 100;
- 	return 0;
- }
- 
--sysctl_handler(handle_safeboot)
++	return 0;
++}
++
 +static sysctl_handler(handle_corefile)
 +{
 +	copyout_string("/cores/core.%P", (char*) old, oldlen);
@@ -5624,32 +5637,14 @@ index bd9cdc2..643318c 100644
 +static sysctl_handler(handle_iossupportversion)
 +{
 +	copyout_string("18.5", (char*) old, oldlen);
-+	return 0;
-+}
-+
-+sysctl_handler(handle_netboot)
- {
- 	int* ovalue = (int*) old;
- 	if (!oldlen)
-@@ -297,17 +1413,38 @@ sysctl_handler(handle_safeboot)
+ 	return 0;
+ }
+ 
+@@ -297,15 +1447,115 @@ sysctl_handler(handle_safeboot)
  	return 0;
  }
  
 -sysctl_handler(handle_sysv_semmns)
-+sysctl_handler(handle_safeboot)
- {
- 	int* ovalue = (int*) old;
- 	if (!oldlen)
- 		return -EINVAL;
-+
- 	if (*oldlen >= sizeof(int))
--		*ovalue = -1;
-+		*ovalue = 0;
- 	*oldlen = sizeof(int);
-+
- 	return 0;
- }
- 
 +/* darling-lol: macOS 15.5's System V IPC defaults (kern.sysv.* on the
 + * reference Mac; XNU's SHMMAX 4 MiB, SHMMIN 1, SHMMNI 32, SHMSEG 8, SHMALL 1024
 + * pages and seminfo's 87381 / 10). Darling reported kern.sysv.semmns as -1. */
@@ -5669,10 +5664,106 @@ index bd9cdc2..643318c 100644
 +sysv_int_handler(handle_sysv_semmsl, 87381)
 +sysv_int_handler(handle_sysv_semume, 10)
 +
- sysctl_handler(handle_usrstack32)
++/* darling-lol: kern.sysv.ipcs.{shm,sem,msg}, as XNU's IPCS_shm_sysctl(),
++ * IPCS_sem_sysctl() and IPCS_msg_sysctl() answer them. The command comes in
++ * as the new value: IPCS_MAGIC, an op, a cursor and a data buffer. *_CONF
++ * copies the facility's configuration (struct shminfo, seminfo or msginfo as
++ * `ipcs -T` prints it on the reference Mac) to the buffer; *_ITER returns the
++ * next allocated identifier at or after the cursor, ENOENT after the last one.
++ *
++ * Iteration finds none: Darling's syscall table has no shmget/shmat or msgget
++ * (so no segment or queue can exist), and its semget answers 0 rather than an
++ * identifier, so a guest semaphore set is not addressable either. Listing
++ * Linux's sets would also need SEM_STAT's ids mapped to XNU's (seq << 16 | ix). */
++struct darling_shminfo { long long shmmax, shmmin, shmmni, shmseg, shmall; };
++struct darling_seminfo { int semmap, semmni, semmns, semmnu, semmsl, semopm, semume, semusz, semvmx, semaem; };
++struct darling_msginfo { int msgmax, msgmni, msgmnb, msgtql, msgssz, msgseg; };
++
++static const struct darling_shminfo ipcs_shminfo = { 4194304, 1, 32, 8, 1024 };
++static const struct darling_seminfo ipcs_seminfo = { 30, 32, 320, 0, 87381, 5, 10, 32, 32767, 16384 };
++static const struct darling_msginfo ipcs_msginfo = { 16384, 40, 2048, 40, 8, 2048 };
++
++#define DARLING_IPCS_MAGIC 0x00000001
++
++// user_IPCS_command for 64-bit processes, user32_IPCS_command for 32-bit ones
++struct darling_ipcs_command
  {
- 	unsigned int* ovalue = (unsigned int*) old;
-@@ -342,3 +1479,39 @@ static sysctl_handler(handle_osrevision) {
+-	int* ovalue = (int*) old;
+-	if (!oldlen)
++	int ipcs_magic;
++	int ipcs_op;
++	int ipcs_cursor;
++	int ipcs_datalen;
++	unsigned long long ipcs_data;
++};
++
++static long ipcs_command(void* old, unsigned long* oldlen, void* _new, unsigned long newlen,
++		int conf_op, int iter_op, const void* conf, int conf_size, int identifiers)
++{
++	struct darling_ipcs_command ipcs = { 0 };
++	const unsigned long size32 = 4 * sizeof(int) + sizeof(unsigned int);
++
++	// XNU's SYSCTL_IN: a missing command leaves it zeroed (bad magic), a
++	// short one is EINVAL
++	if (_new != NULL)
++	{
++		if (newlen < (sizeof(void*) == 8 ? sizeof(ipcs) : size32))
++			return -EINVAL;
++		__builtin_memcpy(&ipcs, _new, 4 * sizeof(int));
++		if (sizeof(void*) == 8)
++			ipcs.ipcs_data = *(const unsigned long long*) ((const char*) _new + 4 * sizeof(int));
++		else
++			ipcs.ipcs_data = *(const unsigned int*) ((const char*) _new + 4 * sizeof(int));
++	}
++	// nothing is copied out unless an iteration finds an identifier
++	if (oldlen != NULL)
++		*oldlen = 0;
++
++	if (ipcs.ipcs_magic != DARLING_IPCS_MAGIC)
+ 		return -EINVAL;
+-	if (*oldlen >= sizeof(int))
+-		*ovalue = -1;
+-	*oldlen = sizeof(int);
+-	return 0;
++
++	if (ipcs.ipcs_op == conf_op)
++	{
++		if (ipcs.ipcs_datalen != conf_size)
++			return (ipcs.ipcs_cursor != 0) ? -ENOMEM : -ERANGE;
++		if (ipcs.ipcs_data == 0)
++			return -EFAULT;
++		__builtin_memcpy((void*) (unsigned long) ipcs.ipcs_data, conf, conf_size);
++		return 0;
++	}
++	if (ipcs.ipcs_op == iter_op)
++	{
++		if (ipcs.ipcs_cursor < 0 || ipcs.ipcs_cursor >= identifiers)
++			return -ERANGE;
++		return -ENOENT;
++	}
++	return -EINVAL;
++}
++
++static sysctl_handler(handle_sysv_ipcs_shm)
++{
++	return ipcs_command(old, oldlen, _new, newlen, 0x00000001 /* IPCS_SHM_CONF */, 0x00000002 /* IPCS_SHM_ITER */,
++		&ipcs_shminfo, sizeof(ipcs_shminfo), (int) ipcs_shminfo.shmmni);
++}
++
++static sysctl_handler(handle_sysv_ipcs_sem)
++{
++	return ipcs_command(old, oldlen, _new, newlen, 0x00000010 /* IPCS_SEM_CONF */, 0x00000020 /* IPCS_SEM_ITER */,
++		&ipcs_seminfo, sizeof(ipcs_seminfo), ipcs_seminfo.semmni);
++}
++
++static sysctl_handler(handle_sysv_ipcs_msg)
++{
++	return ipcs_command(old, oldlen, _new, newlen, 0x00000100 /* IPCS_MSG_CONF */, 0x00000200 /* IPCS_MSG_ITER */,
++		&ipcs_msginfo, sizeof(ipcs_msginfo), ipcs_msginfo.msgmni);
+ }
+ 
+ sysctl_handler(handle_usrstack32)
+@@ -342,3 +1592,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }

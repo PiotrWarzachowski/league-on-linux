@@ -2,8 +2,8 @@
 
 The install rules in the component patches (file_cmds, text_cmds,
 shell_cmds, bzip2, grep, installer, dtrace, cups, network_cmds, system_cmds,
-sqlite, libxml2, libiconv, DSTools) and darling.patch's src/tools are read
-back into the layout they install: every path, whether it is its own file, a
+sqlite, libxml2, libiconv, DSTools) and darling.patch's src/tools and src/cron
+are read back into the layout they install: every path, whether it is its own file, a
 hard link or a symlink, and which old paths an install clears. The layout is
 compared with the reference Mac's.
 
@@ -100,6 +100,8 @@ MAC = {
     '/usr/bin/dscacheutil': 'file',
     '/usr/bin/csrutil': 'file',
     '/usr/bin/uuidgen': 'file',
+    '/usr/bin/ipcs': 'file',
+    '/usr/bin/crontab': 'file',
 }
 
 # Darling's own tools that macOS lacks, kept on purpose.
@@ -164,8 +166,9 @@ def cmake_texts():
         for path, section in sections((PATCHES / f'{name}.patch').read_text()).items():
             if path.endswith('CMakeLists.txt'):
                 found.append((name, path, new_side(section)))
-    section = sections((PATCHES / 'darling.patch').read_text())['src/tools/CMakeLists.txt']
-    found.append(('darling', 'src/tools/CMakeLists.txt', new_side(section)))
+    darling = sections((PATCHES / 'darling.patch').read_text())
+    for path in ('src/tools/CMakeLists.txt', 'src/cron/CMakeLists.txt'):
+        found.append(('darling', path, new_side(darling[path])))
     return found
 
 
@@ -294,6 +297,7 @@ class LayoutTests(unittest.TestCase):
         self.assertIn('target_link_libraries(xmllint xml2)', text)
         self.assertIn('target_link_libraries(iconv-bin iconv)', text)
         self.assertIn('target_link_libraries(dscacheutil Foundation OpenDirectory)', text)
+        self.assertIn('target_link_libraries(crontab util)', text)
 
 
 # Other tools the touched components install, at their (unchanged) macOS paths.
@@ -648,6 +652,57 @@ class SourceTests(unittest.TestCase):
         libmd = new_file('text_cmds.patch', 'md5/libmd/libmd.c')
         for name in ('CC_MD5', 'CC_SHA1', 'CC_SHA224', 'CC_SHA256', 'CC_SHA384', 'CC_SHA512'):
             self.assertIn(name + ',', libmd)
+
+    def test_ipcs_builds_with_the_user_abi_types(self):
+        # file_cmds left ipcs out ("Doesn't build"): the SDK declares the
+        # user32_/user64_ types its *_internal.h headers use only for KERNEL.
+        cmake = dict((p, t) for n, p, t in cmake_texts() if n == 'file_cmds')['CMakeLists.txt']
+        self.assertIn('add_darling_executable(ipcs ipcs/ipcs.c)\n', strip_comments(cmake))
+        section = sections((PATCHES / 'file_cmds.patch').read_text())['ipcs/ipcs.c']
+        added = '\n'.join(l[1:] for l in section.splitlines() if l.startswith('+') and not l.startswith('+++'))
+        self.assertTrue(added.startswith('#ifdef DARLING'))
+        self.assertTrue(added.endswith('#endif'))
+        for name in ('user64_time_t', 'user64_ulong_t', 'user32_time_t', 'user32_ulong_t', 'user32_addr_t'):
+            self.assertRegex(added, r'(?m)^typedef __u?int(32|64)_t\t' + name + r'\b')
+        # only additions: Apple's ipcs.c is otherwise untouched
+        self.assertEqual([l for l in section.splitlines() if l.startswith('-') and not l.startswith('---')], [])
+
+    def test_crontab_is_cron_50(self):
+        crontab = new_file('darling.patch', 'src/cron/crontab/crontab.c')
+        self.assertIn('"usage: crontab [-u user] file",\n\t\t"       crontab [-u user] { -e | -l | -r }"', crontab)
+        self.assertIn('errx(ERROR_EXIT, "no crontab for %s", User);', crontab)
+        self.assertIn('posixly_correct = COMPAT_MODE("bin/crontab", "Unix2003");', crontab)
+        pathnames = new_file('darling.patch', 'src/cron/cron/pathnames.h')
+        self.assertIn('#define CRONDIR\t\t"/usr/lib/cron"', pathnames)
+        self.assertIn('#define DENY_FILE\t"cron.deny"', pathnames)
+        self.assertIn('Paul Vixie', new_file('darling.patch', 'src/cron/LICENSE'))
+        # the libcron sources crontab's Xcode target links, and no daemon
+        cmake = dict((p, t) for n, p, t in cmake_texts() if n == 'darling')['src/cron/CMakeLists.txt']
+        self.assertIn('add_darling_executable(crontab\n\tcrontab/crontab.c\n\tlib/entry.c\n\tlib/env.c\n\tlib/misc.c\n)',
+                      cmake)
+        self.assertNotIn('add_darling_executable(cron\n', cmake)
+        src = new_side(sections((PATCHES / 'darling.patch').read_text())['src/CMakeLists.txt'])
+        self.assertIn('\tadd_subdirectory(pmset)\n\tadd_subdirectory(cron)\n', src)
+
+    def test_cron_deny_lets_users_run_crontab_as_on_macos(self):
+        # Without cron.allow or cron.deny, Unix2003 crontab lets only root edit.
+        self.assertEqual(new_file('darling.patch', 'src/cron/cron.deny'), 'Guest\n')
+        cmake = dict((p, t) for n, p, t in cmake_texts() if n == 'darling')['src/cron/CMakeLists.txt']
+        self.assertIn('install(FILES cron.deny DESTINATION libexec/darling/private/var/at)', cmake)
+
+    def test_startup_makes_the_cron_spool_in_the_prefix(self):
+        section = sections((PATCHES / 'darling.patch').read_text())['src/startup/darling.c']
+        text = new_side(section)
+        for line in ('{ "/private/var/at", 0755 },', '{ "/private/var/at/tabs", 0700 },',
+                     '{ "/private/var/at/tmp", 0700 },'):
+            self.assertIn(line, text)
+        self.assertIn('\t\tsetupLaunchdState();\n\t\tsetupCronSpool();\n', text)
+        body = text[text.index('static void setupCronSpool(void)\n{'):]
+        body = body[:body.index('\n}\n')]
+        # made as the prefix owner, credentials restored after
+        self.assertLess(body.index('seteuid(g_originalUid)'), body.index('mkdir(path, dirs[i].mode)'))
+        self.assertLess(body.index('mkdir(path, dirs[i].mode)'), body.index('seteuid(saved_euid)'))
+        self.assertIn('errno != EEXIST', body)
 
     def test_bzdiff_is_the_macos_script(self):
         section = sections((PATCHES / 'bzip2.patch').read_text())['bzip2/bzdiff']
