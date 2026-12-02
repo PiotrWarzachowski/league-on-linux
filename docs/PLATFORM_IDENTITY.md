@@ -650,6 +650,10 @@ no devices, volumes or data.
   system call stubs (libsystem_c's legacy pre-UNIX03 wrappers are i386-only),
   and `shmget` keeps macOS's `kern.sysv` limits: a segment over `shmmax`
   (4 MiB) fails with `EINVAL` and a process's ninth attachment with `EMFILE`.
+  Identifiers take the XNU form (`seq << 16 | slot`, the first one 65536 as
+  after a Mac boots), `IPC_STAT` reports the macOS allocated mode bits, owners
+  read as the macOS user, a new message queue holds 2048 bytes, and `ipcs`
+  lists the guest's segments, semaphore sets and queues.
 - `route get` and `netstat -rn` read the host's IPv4 routing table. A
   `socket(PF_ROUTE, SOCK_RAW, 0)` answers `RTM_GET` from `/proc/net/route` and
   is read-only (other messages fail with `EPERM`; nothing is broadcast), and

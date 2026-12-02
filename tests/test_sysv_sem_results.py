@@ -27,7 +27,8 @@ class SysvSemResultTests(unittest.TestCase):
     def test_semget_returns_the_id(self):
         text = section('semget.c')
         self.assertIn('-\treturn 0;', text)
-        self.assertIn('+\treturn ret;', text)
+        # in the XNU id form, see test_sysv_ipc
+        self.assertIn('+\treturn ipc_id_linux_to_bsd(ret);', text)
 
     def test_semctl_returns_the_linux_result(self):
         text = section('semctl.c')

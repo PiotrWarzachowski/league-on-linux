@@ -4338,7 +4338,7 @@ index f273989..7cc2306 100644
 +	return 0;
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
-index bd9cdc2..a7a3ff5 100644
+index bd9cdc2..057e696 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
 @@ -3,6 +3,7 @@
@@ -4349,8 +4349,11 @@ index bd9cdc2..a7a3ff5 100644
  #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
  #include <darling/emulation/linux_premigration/ext/sysinfo.h>
  #include <darling/emulation/linux_premigration/ext/syslog.h>
-@@ -13,9 +14,13 @@
+@@ -11,11 +12,16 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
  #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/sysv_ipc/ds.h>
  #include <darling/emulation/conversion/fcntl/open.h>
  #include <darling/emulation/common/simple.h>
 +#include <darling/emulation/common/cpu_identity.h>
@@ -4363,7 +4366,7 @@ index bd9cdc2..a7a3ff5 100644
  #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
  
  #include <darling-config.h>
-@@ -23,13 +28,123 @@
+@@ -23,13 +29,123 @@
  enum {
  	_KERN_MSGBUF = 1000,
  	_KERN_OSPRODUCTVERSION,
@@ -4455,8 +4458,7 @@ index bd9cdc2..a7a3ff5 100644
 +	_KTIMER_SCAN_PAUSES,
 +	_KTIMER_SCAN_POSTPONES,
 +};
- 
--	_KERN_SEMMNS = 1000,
++
 +enum {
 +	_KTIMER_LONGTERM_THRESHOLD = 100,
 +	_KTIMER_LONGTERM_SCAN_LIMIT,
@@ -4464,7 +4466,8 @@ index bd9cdc2..a7a3ff5 100644
 +	_KTIMER_LONGTERM_QLEN,
 +	_KTIMER_LONGTERM_SCAN_PAUSES,
 +};
-+
+ 
+-	_KERN_SEMMNS = 1000,
 +/* darling-lol: kern.sysv children in XNU's order (their OID_AUTO numbers on
 + * macOS 15.5 are 101..110; the kern.sysv.ipcs node is 100) */
 +enum {
@@ -4489,7 +4492,7 @@ index bd9cdc2..a7a3ff5 100644
  static sysctl_handler(handle_argmax);
  static sysctl_handler(handle_boottime);
  static sysctl_handler(handle_ostype);
-@@ -38,7 +153,6 @@ static sysctl_handler(handle_domainname);
+@@ -38,7 +154,6 @@ static sysctl_handler(handle_domainname);
  static sysctl_handler(handle_osrelease);
  static sysctl_handler(handle_version);
  static sysctl_handler(handle_osversion);
@@ -4497,7 +4500,7 @@ index bd9cdc2..a7a3ff5 100644
  static sysctl_handler(handle_netboot);
  static sysctl_handler(handle_safeboot);
  static sysctl_handler(handle_usrstack32);
-@@ -46,37 +160,448 @@ static sysctl_handler(handle_usrstack64);
+@@ -46,37 +161,448 @@ static sysctl_handler(handle_usrstack64);
  static sysctl_handler(handle_sysv_semmns);
  static sysctl_handler(handle_osproductversion);
  static sysctl_handler(handle_osrevision);
@@ -4956,7 +4959,7 @@ index bd9cdc2..a7a3ff5 100644
  	{ .oid = -1 }
  };
  
-@@ -111,25 +636,30 @@ sysctl_handler(handle_proc)
+@@ -111,25 +637,30 @@ sysctl_handler(handle_proc)
  	return _sysctl_proc(name[2], name[3], (struct kinfo_proc*) old, oldlen);
  }
  
@@ -4997,7 +5000,7 @@ index bd9cdc2..a7a3ff5 100644
  	*oldlen = sizeof(int);
  	return 0;
  }
-@@ -139,18 +669,37 @@ sysctl_handler(handle_boottime)
+@@ -139,18 +670,37 @@ sysctl_handler(handle_boottime)
  	// Fill in struct timeval { tv_sec, tv_usec }
  	struct sysinfo info;
  	struct bsd_timeval* tv;
@@ -5041,7 +5044,7 @@ index bd9cdc2..a7a3ff5 100644
  
  		// we don't want the microseconds to be constantly jumping around
  		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
-@@ -208,21 +757,255 @@ struct linux_utsname* need_uname(void)
+@@ -208,21 +758,255 @@ struct linux_utsname* need_uname(void)
  	return &lu;
  }
  
@@ -5308,7 +5311,7 @@ index bd9cdc2..a7a3ff5 100644
  }
  
  sysctl_handler(handle_domainname)
-@@ -230,7 +1013,13 @@ sysctl_handler(handle_domainname)
+@@ -230,7 +1014,13 @@ sysctl_handler(handle_domainname)
  	int rv = 0;
  	
  	need_uname();
@@ -5323,7 +5326,7 @@ index bd9cdc2..a7a3ff5 100644
  	
  	if (_new && newlen > 0)
  	{
-@@ -242,32 +1031,393 @@ sysctl_handler(handle_domainname)
+@@ -242,32 +1032,393 @@ sysctl_handler(handle_domainname)
  	return rv;
  }
  
@@ -5734,7 +5737,7 @@ index bd9cdc2..a7a3ff5 100644
  	return 0;
  }
  
-@@ -297,15 +1447,115 @@ sysctl_handler(handle_safeboot)
+@@ -297,17 +1448,217 @@ sysctl_handler(handle_safeboot)
  	return 0;
  }
  
@@ -5765,10 +5768,10 @@ index bd9cdc2..a7a3ff5 100644
 + * `ipcs -T` prints it on the reference Mac) to the buffer; *_ITER returns the
 + * next allocated identifier at or after the cursor, ENOENT after the last one.
 + *
-+ * Iteration finds none: Darling's syscall table has no shmget/shmat or msgget
-+ * (so no segment or queue can exist), and its semget answers 0 rather than an
-+ * identifier, so a guest semaphore set is not addressable either. Listing
-+ * Linux's sets would also need SEM_STAT's ids mapped to XNU's (seq << 16 | ix). */
++ * Iteration walks Linux's slots in Darling's IPC namespace with *_STAT_ANY
++ * (falling back to *_STAT before Linux 4.17) and copies each allocated
++ * entry out in the macOS layout, its perm._seq the XNU sequence, so ipcs(1)
++ * prints the id programs see (seq << 16 | slot, see sysv_ipc/ds.h). */
 +struct darling_shminfo { long long shmmax, shmmin, shmmni, shmseg, shmall; };
 +struct darling_seminfo { int semmap, semmni, semmns, semmnu, semmsl, semopm, semume, semusz, semvmx, semaem; };
 +struct darling_msginfo { int msgmax, msgmni, msgmnb, msgtql, msgssz, msgseg; };
@@ -5784,6 +5787,10 @@ index bd9cdc2..a7a3ff5 100644
  {
 -	int* ovalue = (int*) old;
 -	if (!oldlen)
+-		return -EINVAL;
+-	if (*oldlen >= sizeof(int))
+-		*ovalue = -1;
+-	*oldlen = sizeof(int);
 +	int ipcs_magic;
 +	int ipcs_op;
 +	int ipcs_cursor;
@@ -5791,8 +5798,76 @@ index bd9cdc2..a7a3ff5 100644
 +	unsigned long long ipcs_data;
 +};
 +
++/* Highest used Linux slot of a facility (its *_INFO answer, 0 when none is
++ * used), and one slot's entry in the macOS layout (0 when allocated). */
++struct ipcs_facility
++{
++	long (*max_slot)(void);
++	int (*slot)(int ix, void* out);
++	int ds_size;
++};
++
++static long ipcs_shm_max(void)
++{
++	unsigned long info[16];
++	return LINUX_SYSCALL(__NR_shmctl, 0, 14 /* SHM_INFO */, info);
++}
++
++static int ipcs_shm_slot(int ix, void* out)
++{
++	struct linux_shmid64_ds lds;
++	long id = LINUX_SYSCALL(__NR_shmctl, ix, 15 /* SHM_STAT_ANY */, &lds);
++	if (id < 0)
++		id = LINUX_SYSCALL(__NR_shmctl, ix, 13 /* SHM_STAT */, &lds);
++	if (id < 0)
++		return -1;
++	shmid_ds_linux_to_bsd(&lds, (struct bsd_shmid_ds*) out);
++	return 0;
++}
++
++static long ipcs_sem_max(void)
++{
++	int info[16];
++	return LINUX_SYSCALL(__NR_semctl, 0, 0, 19 /* SEM_INFO */, info);
++}
++
++static int ipcs_sem_slot(int ix, void* out)
++{
++	struct linux_semid64_ds lds;
++	long id = LINUX_SYSCALL(__NR_semctl, ix, 0, 20 /* SEM_STAT_ANY */, &lds);
++	if (id < 0)
++		id = LINUX_SYSCALL(__NR_semctl, ix, 0, 18 /* SEM_STAT */, &lds);
++	if (id < 0)
++		return -1;
++	semid_ds_linux_to_bsd(&lds, (struct bsd_semid_ds*) out);
++	return 0;
++}
++
++static long ipcs_msg_max(void)
++{
++	int info[16];
++	return LINUX_SYSCALL(__NR_msgctl, 0, 12 /* MSG_INFO */, info);
++}
++
++static int ipcs_msg_slot(int ix, void* out)
++{
++	struct linux_msqid64_ds lds;
++	long id = LINUX_SYSCALL(__NR_msgctl, ix, 13 /* MSG_STAT_ANY */, &lds);
++	if (id < 0)
++		id = LINUX_SYSCALL(__NR_msgctl, ix, 11 /* MSG_STAT */, &lds);
++	if (id < 0)
++		return -1;
++	msqid_ds_linux_to_bsd(&lds, (struct bsd_msqid_ds*) out);
+ 	return 0;
+ }
+ 
++static const struct ipcs_facility ipcs_shm = { ipcs_shm_max, ipcs_shm_slot, sizeof(struct bsd_shmid_ds) };
++static const struct ipcs_facility ipcs_sem = { ipcs_sem_max, ipcs_sem_slot, sizeof(struct bsd_semid_ds) };
++static const struct ipcs_facility ipcs_msg = { ipcs_msg_max, ipcs_msg_slot, sizeof(struct bsd_msqid_ds) };
++
 +static long ipcs_command(void* old, unsigned long* oldlen, void* _new, unsigned long newlen,
-+		int conf_op, int iter_op, const void* conf, int conf_size, int identifiers)
++		int conf_op, int iter_op, const void* conf, int conf_size, int identifiers,
++		const struct ipcs_facility* facility)
 +{
 +	struct darling_ipcs_command ipcs = { 0 };
 +	const unsigned long size32 = 4 * sizeof(int) + sizeof(unsigned int);
@@ -5814,11 +5889,7 @@ index bd9cdc2..a7a3ff5 100644
 +		*oldlen = 0;
 +
 +	if (ipcs.ipcs_magic != DARLING_IPCS_MAGIC)
- 		return -EINVAL;
--	if (*oldlen >= sizeof(int))
--		*ovalue = -1;
--	*oldlen = sizeof(int);
--	return 0;
++		return -EINVAL;
 +
 +	if (ipcs.ipcs_op == conf_op)
 +	{
@@ -5831,9 +5902,41 @@ index bd9cdc2..a7a3ff5 100644
 +	}
 +	if (ipcs.ipcs_op == iter_op)
 +	{
-+		if (ipcs.ipcs_cursor < 0 || ipcs.ipcs_cursor >= identifiers)
++		long last = facility->max_slot();
++		int cursor = ipcs.ipcs_cursor;
++
++		if (last < 0)
++			last = 0;
++		// XNU's bound is the facility's table size; Linux slots past it
++		// still count
++		if (cursor < 0 || (cursor >= identifiers && cursor > last))
 +			return -ERANGE;
-+		return -ENOENT;
++		if (ipcs.ipcs_datalen != facility->ds_size)
++			return -EINVAL;
++		if (ipcs.ipcs_data == 0)
++			return -EFAULT;
++
++		for (; cursor <= last; cursor++)
++		{
++			if (facility->slot(cursor, (void*) (unsigned long) ipcs.ipcs_data) == 0)
++				break;
++		}
++		if (cursor > last)
++			return -ENOENT;
++
++		// XNU copies the command back with the cursor past the entry
++		ipcs.ipcs_cursor = cursor + 1;
++		if (old != NULL && oldlen != NULL)
++		{
++			const unsigned long size = (sizeof(void*) == 8) ? sizeof(ipcs) : size32;
++			__builtin_memcpy(old, &ipcs, 4 * sizeof(int));
++			if (sizeof(void*) == 8)
++				*(unsigned long long*) ((char*) old + 4 * sizeof(int)) = ipcs.ipcs_data;
++			else
++				*(unsigned int*) ((char*) old + 4 * sizeof(int)) = (unsigned int) ipcs.ipcs_data;
++			*oldlen = size;
++		}
++		return 0;
 +	}
 +	return -EINVAL;
 +}
@@ -5841,23 +5944,25 @@ index bd9cdc2..a7a3ff5 100644
 +static sysctl_handler(handle_sysv_ipcs_shm)
 +{
 +	return ipcs_command(old, oldlen, _new, newlen, 0x00000001 /* IPCS_SHM_CONF */, 0x00000002 /* IPCS_SHM_ITER */,
-+		&ipcs_shminfo, sizeof(ipcs_shminfo), (int) ipcs_shminfo.shmmni);
++		&ipcs_shminfo, sizeof(ipcs_shminfo), (int) ipcs_shminfo.shmmni, &ipcs_shm);
 +}
 +
 +static sysctl_handler(handle_sysv_ipcs_sem)
 +{
 +	return ipcs_command(old, oldlen, _new, newlen, 0x00000010 /* IPCS_SEM_CONF */, 0x00000020 /* IPCS_SEM_ITER */,
-+		&ipcs_seminfo, sizeof(ipcs_seminfo), ipcs_seminfo.semmni);
++		&ipcs_seminfo, sizeof(ipcs_seminfo), ipcs_seminfo.semmni, &ipcs_sem);
 +}
 +
 +static sysctl_handler(handle_sysv_ipcs_msg)
 +{
 +	return ipcs_command(old, oldlen, _new, newlen, 0x00000100 /* IPCS_MSG_CONF */, 0x00000200 /* IPCS_MSG_ITER */,
-+		&ipcs_msginfo, sizeof(ipcs_msginfo), ipcs_msginfo.msgmni);
- }
- 
++		&ipcs_msginfo, sizeof(ipcs_msginfo), ipcs_msginfo.msgmni, &ipcs_msg);
++}
++
  sysctl_handler(handle_usrstack32)
-@@ -342,3 +1592,39 @@ static sysctl_handler(handle_osrevision) {
+ {
+ 	unsigned int* ovalue = (unsigned int*) old;
+@@ -342,3 +1693,39 @@ static sysctl_handler(handle_osrevision) {
  	*oldlen = sizeof(*ovalue);
  	return 0;
  }
@@ -22625,10 +22730,10 @@ index e3c303a..c749315 100644
 +	return xattr_list_copy_out(tmp, lret, namebuf, size);
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
-index 4438c7e..62bcb7a 100644
+index 4438c7e..fde3675 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
-@@ -17,48 +17,54 @@
+@@ -17,48 +17,56 @@
  #define IPCOP_semget	2
  #define IPCOP_semctl	3
  
@@ -22640,32 +22745,33 @@ index 4438c7e..62bcb7a 100644
  };
  
 -extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
--
--long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
 +static long semctl_linux(int semid, int semnum, int linux_cmd, void* arg)
- {
--	if (cmd < 0 || cmd >= sizeof(cmd_map) / sizeof(cmd_map[0]))
--		return -EINVAL;
--
--	int linux_cmd = cmd_map[cmd];
--
- #ifdef __NR_semctl
--	int ret = LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, arg.buf);
++{
++#ifdef __NR_semctl
 +	return LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, arg);
- #else
--	int ret = LINUX_SYSCALL(__NR_ipc, IPCOP_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, &arg.buf);
++#else
 +	return LINUX_SYSCALL(__NR_ipc, IPCOP_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, &arg);
- #endif
++#endif
 +}
  
--	if (ret < 0)
--		return errno_linux_to_bsd(ret);
-+long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
-+{
+ long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
+ {
 +	long ret;
 +
-+	if (cmd < 0 || cmd >= sizeof(cmd_map) / sizeof(cmd_map[0]))
-+		return -EINVAL;
+ 	if (cmd < 0 || cmd >= sizeof(cmd_map) / sizeof(cmd_map[0]))
+ 		return -EINVAL;
+ 
+-	int linux_cmd = cmd_map[cmd];
+-
+-#ifdef __NR_semctl
+-	int ret = LINUX_SYSCALL(__NR_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, arg.buf);
+-#else
+-	int ret = LINUX_SYSCALL(__NR_ipc, IPCOP_semctl, semid, semnum, linux_cmd | LINUX_IPC_64, &arg.buf);
+-#endif
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++	semid = ipc_id_bsd_to_linux(semid); // darling-lol: XNU id form
  
 -	if (cmd == IPC_SET || cmd == IPC_STAT)
 +	/* darling-lol: IPC_STAT and IPC_SET exchange a macOS semid_ds (72 bytes);
@@ -22712,24 +22818,32 @@ index 4438c7e..62bcb7a 100644
 +	return ret;
  }
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c
-index b331ea9..963a4d5 100644
+index b331ea9..23fdee5 100644
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c
-@@ -18,5 +18,7 @@ long sys_semget(int32_t key, int n, int fl)
+@@ -3,6 +3,7 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/sysv_ipc/ds.h>
+ 
+ #define IPCOP_semop	1
+ #define IPCOP_semget	2
+@@ -18,5 +19,7 @@ long sys_semget(int32_t key, int n, int fl)
  
  	if (ret < 0)
  		return errno_linux_to_bsd(ret);
 -	return 0;
-+	/* darling-lol: the caller needs the semaphore set's id; returning 0
-+	 * made every set look like id 0. */
-+	return ret;
++	/* darling-lol: the caller needs the semaphore set's id (returning 0 made
++	 * every set look like id 0), in the XNU form (see sysv_ipc/ds.h). */
++	return ipc_id_linux_to_bsd(ret);
  }
 diff --git a/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h
 new file mode 100644
-index 0000000..61bccd1
+index 0000000..0c8ff3e
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/include/conversion/sysv_ipc/ds.h
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,270 @@
 +#ifndef DARLING_CONVERSION_SYSV_IPC_DS
 +#define DARLING_CONVERSION_SYSV_IPC_DS
 +
@@ -22884,6 +22998,34 @@ index 0000000..61bccd1
 +_Static_assert(__builtin_offsetof(struct bsd_msqid_ds, msg_ctime) == 88, "macOS msg_ctime");
 +
 +/*
++ * Identifiers. XNU builds an id as seq << 16 | slot, a slot's sequence
++ * starting at 1 (the first set after boot is 65536); Linux builds it as
++ * seq * 32768 + slot, starting at 0 (Darling's own IPC namespace starts fresh
++ * with each session). Guest programs see the XNU form; anything that is not a
++ * valid XNU id goes to Linux as -1, which Linux rejects with EINVAL.
++ */
++#define LINUX_IPC_SEQ_MULTIPLIER 32768
++
++static inline long ipc_id_linux_to_bsd(long id)
++{
++	if (id < 0)
++		return id;
++	return (((id / LINUX_IPC_SEQ_MULTIPLIER) + 1) << 16) | (id % LINUX_IPC_SEQ_MULTIPLIER);
++}
++
++static inline int ipc_id_bsd_to_linux(int id)
++{
++	if (id < 0x10000 || (id & 0xffff) >= LINUX_IPC_SEQ_MULTIPLIER)
++		return -1;
++	return ((id >> 16) - 1) * LINUX_IPC_SEQ_MULTIPLIER + (id & 0xffff);
++}
++
++/* Mode bits XNU keeps in an allocated entry and reports with IPC_STAT
++ * (SHMSEG_ALLOCATED, SEM_ALLOC); ipcs(1) lists only entries that have them. */
++#define BSD_SHMSEG_ALLOCATED 0x0800
++#define BSD_SEM_ALLOC 0x0200
++
++/*
 + * Owners: the guest's own Linux uid and gid (e.g. 1000) are its macOS uid and
 + * gid (501/20, what getuid() returns), as for file ownership, so a program
 + * finds itself as the owner and creator. Other ids pass through.
@@ -22916,8 +23058,8 @@ index 0000000..61bccd1
 +	out->gid = ipc_id_map(in->gid, o.linux_gid, o.bsd_gid);
 +	out->cuid = ipc_id_map(in->cuid, o.linux_uid, o.bsd_uid);
 +	out->cgid = ipc_id_map(in->cgid, o.linux_gid, o.bsd_gid);
-+	out->mode = (uint16_t) in->mode;
-+	out->_seq = in->seq;
++	out->mode = (uint16_t) (in->mode & 0777);
++	out->_seq = (uint16_t) (in->seq + 1);
 +	out->_key = in->key;
 +}
 +
@@ -22930,13 +23072,14 @@ index 0000000..61bccd1
 +	__builtin_memset(out, 0, sizeof(*out));
 +	out->uid = ipc_id_map(in->uid, o.bsd_uid, o.linux_uid);
 +	out->gid = ipc_id_map(in->gid, o.bsd_gid, o.linux_gid);
-+	out->mode = in->mode;
++	out->mode = in->mode & 0777;
 +}
 +
 +static inline void semid_ds_linux_to_bsd(const struct linux_semid64_ds* in, struct bsd_semid_ds* out)
 +{
 +	__builtin_memset(out, 0, sizeof(*out));
 +	ipc_perm_linux_to_bsd(&in->sem_perm, &out->sem_perm);
++	out->sem_perm.mode |= BSD_SEM_ALLOC;
 +	out->sem_nsems = (uint16_t) in->sem_nsems;
 +	out->sem_otime = in->sem_otime;
 +	out->sem_ctime = in->sem_ctime;
@@ -22946,6 +23089,7 @@ index 0000000..61bccd1
 +{
 +	__builtin_memset(out, 0, sizeof(*out));
 +	ipc_perm_linux_to_bsd(&in->shm_perm, &out->shm_perm);
++	out->shm_perm.mode |= BSD_SHMSEG_ALLOCATED;
 +	out->shm_segsz = in->shm_segsz;
 +	out->shm_lpid = in->shm_lpid;
 +	out->shm_cpid = in->shm_cpid;
@@ -23067,10 +23211,10 @@ index 0000000..8917df2
 +#endif // LINUX_SYSV_SHM_H
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c
 new file mode 100644
-index 0000000..60794ef
+index 0000000..bac303d
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_msg/msg.c
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,92 @@
 +/*
 + * darling-lol: SysV message queues (msgget, msgsnd, msgrcv, msgctl).
 + *
@@ -23079,7 +23223,9 @@ index 0000000..60794ef
 + * failed. They map onto the Linux calls of the same name. A message starts
 + * with a long type on both systems, flags and command numbers match, and
 + * msgctl converts the status structure (see conversion/sysv_ipc/ds.h) and, as
-+ * xnu does, accepts only IPC_RMID, IPC_SET and IPC_STAT.
++ * xnu does, accepts only IPC_RMID, IPC_SET and IPC_STAT. Identifiers use the
++ * XNU form (see conversion/sysv_ipc/ds.h), and a new queue holds msgmnb
++ * (2048) bytes as on macOS 15.5, where Linux allows 16384.
 + */
 +#include <darling/emulation/xnu_syscall/bsd/impl/sysv_msg/msg.h>
 +
@@ -23089,12 +23235,23 @@ index 0000000..60794ef
 +#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 +#include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
 +
++#define BSD_MSGMNB 2048
++
 +long sys_msgget(int32_t key, int msgflg)
 +{
++	struct linux_msqid64_ds lds;
 +	long ret = LINUX_SYSCALL(__NR_msgget, key, msgflg);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
-+	return ret;
++
++	/* A queue nobody has used yet gets macOS's capacity. */
++	if (LINUX_SYSCALL(__NR_msgctl, ret, BSD_IPC_STAT, &lds) == 0 && lds.msg_qbytes > BSD_MSGMNB &&
++	    lds.msg_qnum == 0 && lds.msg_stime == 0 && lds.msg_rtime == 0)
++	{
++		lds.msg_qbytes = BSD_MSGMNB;
++		LINUX_SYSCALL(__NR_msgctl, ret, BSD_IPC_SET, &lds);
++	}
++	return ipc_id_linux_to_bsd(ret);
 +}
 +
 +long sys_msgsnd(int msqid, const void* msgp, unsigned long msgsz, int msgflg)
@@ -23105,7 +23262,7 @@ index 0000000..60794ef
 +
 +long sys_msgsnd_nocancel(int msqid, const void* msgp, unsigned long msgsz, int msgflg)
 +{
-+	long ret = LINUX_SYSCALL(__NR_msgsnd, msqid, msgp, msgsz, msgflg);
++	long ret = LINUX_SYSCALL(__NR_msgsnd, ipc_id_bsd_to_linux(msqid), msgp, msgsz, msgflg);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
 +	return 0;
@@ -23119,7 +23276,7 @@ index 0000000..60794ef
 +
 +long sys_msgrcv_nocancel(int msqid, void* msgp, unsigned long msgsz, long msgtyp, int msgflg)
 +{
-+	long ret = LINUX_SYSCALL(__NR_msgrcv, msqid, msgp, msgsz, msgtyp, msgflg);
++	long ret = LINUX_SYSCALL(__NR_msgrcv, ipc_id_bsd_to_linux(msqid), msgp, msgsz, msgtyp, msgflg);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
 +	return ret;
@@ -23142,7 +23299,7 @@ index 0000000..60794ef
 +		lds.msg_qbytes = buf->msg_qbytes;
 +	}
 +
-+	ret = LINUX_SYSCALL(__NR_msgctl, msqid, cmd, &lds);
++	ret = LINUX_SYSCALL(__NR_msgctl, ipc_id_bsd_to_linux(msqid), cmd, &lds);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
 +
@@ -23152,10 +23309,10 @@ index 0000000..60794ef
 +}
 diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c
 new file mode 100644
-index 0000000..c5a38ff
+index 0000000..5f17720
 --- /dev/null
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_shm/shm.c
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,94 @@
 +/*
 + * darling-lol: SysV shared memory (shmget, shmat, shmdt, shmctl).
 + *
@@ -23168,6 +23325,7 @@ index 0000000..c5a38ff
 + * The limits are the ones kern.sysv reports, as macOS 15.5 enforces them: a
 + * segment larger than shmmax (4 MiB) fails with EINVAL and a process's ninth
 + * attachment (shmseg 8) with EMFILE. Linux allows far more of both.
++ * Identifiers use the XNU form (see conversion/sysv_ipc/ds.h).
 + */
 +#include <darling/emulation/xnu_syscall/bsd/impl/sysv_shm/shm.h>
 +
@@ -23194,7 +23352,7 @@ index 0000000..c5a38ff
 +	ret = LINUX_SYSCALL(__NR_shmget, key, size, shmflg);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
-+	return ret;
++	return ipc_id_linux_to_bsd(ret);
 +}
 +
 +long sys_shmat(int shmid, const void* shmaddr, int shmflg)
@@ -23209,7 +23367,7 @@ index 0000000..c5a38ff
 +		return -BSD_EMFILE;
 +	}
 +
-+	ret = LINUX_SYSCALL(__NR_shmat, shmid, shmaddr, shmflg);
++	ret = LINUX_SYSCALL(__NR_shmat, ipc_id_bsd_to_linux(shmid), shmaddr, shmflg);
 +	if (ret < 0 && ret >= -4095)
 +	{
 +		__atomic_sub_fetch(&shm_attached, 1, __ATOMIC_RELAXED);
@@ -23241,7 +23399,7 @@ index 0000000..c5a38ff
 +	if (cmd == BSD_IPC_SET)
 +		ipc_perm_bsd_to_linux(&buf->shm_perm, &lds.shm_perm);
 +
-+	ret = LINUX_SYSCALL(__NR_shmctl, shmid, cmd, &lds);
++	ret = LINUX_SYSCALL(__NR_shmctl, ipc_id_bsd_to_linux(shmid), cmd, &lds);
 +	if (ret < 0)
 +		return errno_linux_to_bsd(ret);
 +
@@ -23249,3 +23407,23 @@ index 0000000..c5a38ff
 +		shmid_ds_linux_to_bsd(&lds, buf);
 +	return 0;
 +}
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semop.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semop.c
+index 5b6410e..6a48d0a 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semop.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semop.c
+@@ -2,6 +2,7 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/sysv_ipc/ds.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ #define IPCOP_semop	1
+@@ -10,6 +11,7 @@
+ 
+ long sys_semop(int semid, struct sembuf *sops, int nsops)
+ {
++	semid = ipc_id_bsd_to_linux(semid); // darling-lol: XNU id form
+ #ifdef __NR_semop
+ 	int ret = LINUX_SYSCALL(__NR_semop, semid, sops, nsops);
+ #else

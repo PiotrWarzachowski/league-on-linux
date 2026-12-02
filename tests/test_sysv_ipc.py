@@ -143,7 +143,35 @@ class SysvIpcLayoutTests(unittest.TestCase):
 	       (long long) b.shm_ctime, (unsigned long long) b.shm_internal);
 '''
         self.assertEqual(self.run_c(body).split(),
-                         ['77', '501', '0', '20', '600', '3', '8192', '10', '11', '2', '1700000000', '0'])
+                         # SHMSEG_ALLOCATED is set as XNU reports it; _seq is XNU's (Linux's + 1)
+                         ['77', '501', '0', '20', '4600', '4', '8192', '10', '11', '2', '1700000000', '0'])
+
+    def test_ids_take_the_xnu_form(self):
+        # Linux: seq * 32768 + slot from seq 0; XNU: seq << 16 | slot from seq 1,
+        # so the first id after boot is 65536 as on the reference Mac.
+        body = r'''
+	long linux_ids[] = { 0, 1, 31, 32768, 32769, 5 * 32768 + 7 };
+	for (unsigned i = 0; i < sizeof(linux_ids) / sizeof(linux_ids[0]); i++) {
+		long bsd = ipc_id_linux_to_bsd(linux_ids[i]);
+		printf("%ld %d\n", bsd, ipc_id_bsd_to_linux((int) bsd));
+	}
+	printf("%d %d %d %ld\n", ipc_id_bsd_to_linux(0), ipc_id_bsd_to_linux(12345), ipc_id_bsd_to_linux(0x18000),
+	       ipc_id_linux_to_bsd(-22));
+'''
+        self.assertEqual(self.run_c(body).splitlines(), [
+            '65536 0', '65537 1', '65567 31', '131072 32768', '131073 32769', '393223 163847',
+            '-1 -1 -1 -22',
+        ])
+
+    def test_semaphore_stat_reports_sem_alloc(self):
+        body = r'''
+	struct linux_semid64_ds l = {0};
+	struct bsd_semid_ds b;
+	l.sem_perm.mode = 0600; l.sem_nsems = 3;
+	semid_ds_linux_to_bsd(&l, &b);
+	printf("%o %u\n", b.sem_perm.mode, b.sem_nsems);
+'''
+        self.assertEqual(self.run_c(body).split(), ['1600', '3'])
 
     def test_ipc_set_maps_the_owner_back(self):
         body = r'''
@@ -224,6 +252,43 @@ class SysvIpcSyscallTests(unittest.TestCase):
         self.assertEqual(text.count('__atomic_sub_fetch(&shm_attached, 1, __ATOMIC_RELAXED);'), 3)
         sysctl = PATCH[PATCH.index('sysv_quad_handler(handle_sysv_shmmax'):][:80]
         self.assertIn('4194304', sysctl)
+
+    def test_every_call_uses_the_xnu_id_form(self):
+        calls = {
+            'src/xnu_syscall/bsd/impl/sysv_shm/shm.c': ['return ipc_id_linux_to_bsd(ret);',
+                                                        'LINUX_SYSCALL(__NR_shmat, ipc_id_bsd_to_linux(shmid),',
+                                                        'LINUX_SYSCALL(__NR_shmctl, ipc_id_bsd_to_linux(shmid),'],
+            'src/xnu_syscall/bsd/impl/sysv_msg/msg.c': ['return ipc_id_linux_to_bsd(ret);',
+                                                        'LINUX_SYSCALL(__NR_msgsnd, ipc_id_bsd_to_linux(msqid),',
+                                                        'LINUX_SYSCALL(__NR_msgrcv, ipc_id_bsd_to_linux(msqid),',
+                                                        'LINUX_SYSCALL(__NR_msgctl, ipc_id_bsd_to_linux(msqid),'],
+            'src/xnu_syscall/bsd/impl/sysv_sem/semop.c': ['semid = ipc_id_bsd_to_linux(semid);'],
+            'src/xnu_syscall/bsd/impl/sysv_sem/semctl.c': ['semid = ipc_id_bsd_to_linux(semid);'],
+        }
+        for path, needles in calls.items():
+            text = added(BASE + path)
+            for needle in needles:
+                with self.subTest(path=path, needle=needle):
+                    self.assertIn(needle, text)
+
+    def test_new_queues_hold_msgmnb(self):
+        # A new queue on the reference Mac reports msg_qbytes 2048.
+        text = added(BASE + 'src/xnu_syscall/bsd/impl/sysv_msg/msg.c')
+        self.assertIn('#define BSD_MSGMNB 2048', text)
+        self.assertIn('lds.msg_qbytes = BSD_MSGMNB;', text)
+        self.assertIn('lds.msg_qnum == 0 && lds.msg_stime == 0 && lds.msg_rtime == 0', text)
+
+    def test_ipcs_iterates_linux_slots(self):
+        text = added(BASE + 'src/xnu_syscall/bsd/helper/misc/sysctl_kern.c')
+        for stat_any, stat in (('15 /* SHM_STAT_ANY */', '13 /* SHM_STAT */'),
+                               ('20 /* SEM_STAT_ANY */', '18 /* SEM_STAT */'),
+                               ('13 /* MSG_STAT_ANY */', '11 /* MSG_STAT */')):
+            self.assertIn(stat_any, text)
+            self.assertIn(stat, text)
+        self.assertIn('ipcs.ipcs_cursor = cursor + 1;', text)
+        self.assertIn('if (cursor > last)\n\t\t\treturn -ENOENT;', text)
+        for facility in ('&ipcs_shm);', '&ipcs_sem);', '&ipcs_msg);'):
+            self.assertIn(facility, text)
 
     def test_message_calls_are_cancellation_points(self):
         text = added(BASE + 'src/xnu_syscall/bsd/impl/sysv_msg/msg.c')

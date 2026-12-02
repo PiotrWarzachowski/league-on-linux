@@ -552,6 +552,12 @@ seminfo:
 """
 
 
+def ds_header():
+    """conversion/sysv_ipc/ds.h without its emulation includes (the harness stubs them)."""
+    text = added_file(EMULATION + 'include/conversion/sysv_ipc/ds.h')
+    return re.sub(r'^#include <darling/emulation/[^>]+>\n', '', text, flags=re.M)
+
+
 class SysvIpcsCommandTests(unittest.TestCase):
     """kern.sysv.ipcs.*, the command interface of ipcs(1), as XNU's IPCS_*_sysctl answer it."""
 
@@ -569,9 +575,48 @@ class SysvIpcsCommandTests(unittest.TestCase):
         harness = r"""
 #include <assert.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <string.h>
 #define sysctl_handler(_hname) long _hname(const int* name, int nlen, void* old, unsigned long* oldlen, void* _new, unsigned long newlen)
 #define CTLFLAG_RW 0
+#define __NR_getuid 102
+#define __NR_getgid 104
+#define __NR_shmctl 31
+#define __NR_semctl 66
+#define __NR_msgctl 71
+/* A fake Linux IPC namespace: one shared memory segment in slot FAKE_SHM_SLOT
+ * (sequence 0), no semaphore sets or queues. */
+static int fake_shm_slot = -1;
+static long fake_syscall(long nr, ...);
+#define LINUX_SYSCALL(...) fake_syscall(__VA_ARGS__, 0L, 0L, 0L, 0L)
+static long sys_getuid(void) { return 501; }
+static long sys_getgid(void) { return 20; }
+@DS_H@
+static long fake_syscall(long nr, ...)
+{
+	va_list ap;
+	va_start(ap, nr);
+	long a = va_arg(ap, long), b = va_arg(ap, long), c = va_arg(ap, long);
+	va_end(ap);
+	switch (nr)
+	{
+	case __NR_getuid: case __NR_getgid: return 1000;
+	case __NR_shmctl:
+		if (b == 14) /* SHM_INFO: highest used slot */
+			return fake_shm_slot < 0 ? 0 : fake_shm_slot;
+		if ((b == 15 || b == 13) && a == fake_shm_slot)
+		{
+			struct linux_shmid64_ds* l = (struct linux_shmid64_ds*) c;
+			memset(l, 0, sizeof(*l));
+			l->shm_perm.uid = 1000; l->shm_perm.mode = 0600; l->shm_segsz = 4096;
+			return a;
+		}
+		return -22;
+	case __NR_semctl: return c == 19 ? 0 : -22;
+	case __NR_msgctl: return b == 12 ? 0 : -22;
+	}
+	return -38;
+}
 @BLOCK@
 struct cmd { int magic, op, cursor, datalen; void* data; };
 static long call(long (*h)(const int*, int, void*, unsigned long*, void*, unsigned long), struct cmd* c)
@@ -589,17 +634,31 @@ int main(void)
 	c = (struct cmd) { 1, 0x10, 0, sizeof(sem), &sem };
 	assert(call(handle_sysv_ipcs_sem, &c) == 0);
 @ASSERTS@
-	/* the guest has no identifiers: iteration ends at once */
+	/* no identifiers: iteration ends at once */
 	char ds[256];
-	c = (struct cmd) { 1, 0x2, 0, 100, ds };
+	c = (struct cmd) { 1, 0x2, 0, 76, ds };
 	assert(call(handle_sysv_ipcs_shm, &c) == -ENOENT);
-	c = (struct cmd) { 1, 0x20, 31, 100, ds };
+	c = (struct cmd) { 1, 0x20, 31, 72, ds };
 	assert(call(handle_sysv_ipcs_sem, &c) == -ENOENT);
-	c = (struct cmd) { 1, 0x200, 0, 100, ds };
+	c = (struct cmd) { 1, 0x200, 0, 116, ds };
 	assert(call(handle_sysv_ipcs_msg, &c) == -ENOENT);
+	/* one segment in slot 2: found from cursor 0, copied out in the macOS
+	 * layout with XNU's sequence, the cursor past it; then the end */
+	fake_shm_slot = 2;
+	struct bsd_shmid_ds seg;
+	struct cmd it = { 1, 0x2, 0, sizeof(seg), &seg }, back = it;
+	unsigned long backlen = sizeof(back);
+	assert(handle_sysv_ipcs_shm(NULL, 0, &back, &backlen, &it, sizeof(it)) == 0);
+	assert(backlen == sizeof(back) && back.cursor == 3 && back.data == &seg);
+	assert(seg.shm_perm.mode == 04600 && seg.shm_perm._seq == 1 && seg.shm_perm.uid == 501 && seg.shm_segsz == 4096);
+	assert(((seg.shm_perm._seq << 16) | (back.cursor - 1)) == 65538);
+	it.cursor = 3;
+	assert(call(handle_sysv_ipcs_shm, &it) == -ENOENT);
 	/* XNU's errors: a cursor past the table, a wrong length, a bad magic or op */
-	c = (struct cmd) { 1, 0x20, 32, 100, ds };
+	c = (struct cmd) { 1, 0x20, 32, 72, ds };
 	assert(call(handle_sysv_ipcs_sem, &c) == -ERANGE);
+	c = (struct cmd) { 1, 0x2, 0, 100, ds };
+	assert(call(handle_sysv_ipcs_shm, &c) == -EINVAL);
 	c = (struct cmd) { 1, 0x100, 0, 4, &msg };
 	assert(call(handle_sysv_ipcs_msg, &c) == -ERANGE);
 	c = (struct cmd) { 1, 0x100, 1, 4, &msg };
@@ -616,12 +675,14 @@ int main(void)
 	return 0;
 }
 """.replace('@BLOCK@', self.block).replace('@ASSERTS@', '\n'.join(sum(fields.values(), [])))
+        harness = harness.replace('@DS_H@', ds_header())
         self.assertEqual(len(values), 21)
         run_harness(self, harness)
 
-    def test_iteration_is_documented_as_empty(self):
-        self.assertIn('Iteration finds none', self.block)
+    def test_iteration_walks_linux_slots(self):
+        self.assertIn("Iteration walks Linux's slots", self.block)
         self.assertIn('return -ENOENT;', self.block)
+        self.assertIn('#include <darling/emulation/conversion/sysv_ipc/ds.h>', added_file(MISC + 'sysctl_kern.c'))
 
 
 class IntelHwMibTests(unittest.TestCase):
