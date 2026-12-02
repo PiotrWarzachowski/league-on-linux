@@ -22582,3 +22582,29 @@ index e3c303a..c749315 100644
 -	return ret;
 +	return xattr_list_copy_out(tmp, lret, namebuf, size);
  }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
+index 4438c7e..ba13291 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semctl.c
+@@ -60,5 +60,7 @@ long sys_semctl(int semid, int semnum, int cmd, union xnu_semun arg)
+ 		arg.buf->sem_ctime = orig.sem_ctime;
+ 	}
+ 
+-	return 0;
++	/* darling-lol: GETVAL, GETPID, GETNCNT and GETZCNT answer through the
++	 * return value; the other commands return 0 on both systems. */
++	return ret;
+ }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c
+index b331ea9..963a4d5 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/sysv_sem/semget.c
+@@ -18,5 +18,7 @@ long sys_semget(int32_t key, int n, int fl)
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+-	return 0;
++	/* darling-lol: the caller needs the semaphore set's id; returning 0
++	 * made every set look like id 0. */
++	return ret;
+ }
